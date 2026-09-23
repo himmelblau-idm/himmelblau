@@ -63,7 +63,7 @@ class GeneratorTests(unittest.TestCase):
                     self.assertEqual(unit["Service"].get("RuntimeDirectory"), "himmelblaud")
                 # Stable package metadata requires these files even when inactive.
                 for name in sockets.split():
-                    self.assertTrue((output / name).is_file())
+                    self.assertTrue((Path(tmp) / "platform/systemd" / name).is_file())
 
     def test_fd_store_version_gating(self):
         for version in (229, 234, 249, 252, 253, 254, 255, 256, 257, 260):
