@@ -206,6 +206,7 @@ jobs:
           python3 scripts/test_collabora_packaging.py
           python3 scripts/test_collabora_distribution_packaging.py
           python3 scripts/test_sso_policies_scripts.py
+          python3 -m unittest discover -s scripts -p test_backport_cache.py
           python3 .github/scripts/ci_resources.py -- cargo test
         continue-on-error: false
       - name: "Test time compatibility overrides"
