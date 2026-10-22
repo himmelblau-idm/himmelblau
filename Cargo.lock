@@ -3728,6 +3728,7 @@ dependencies = [
  "libc",
  "libnss",
  "tracing",
+ "serde_json",
  "uuid",
 ]
 
