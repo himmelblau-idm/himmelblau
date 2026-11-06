@@ -43,7 +43,8 @@ NixOS-specific requirements and intentional deviations from the generated units:
   Hide its sockets only inside himmelblaud so the daemon's NSS recursion guard
   also covers systems using a host NSS proxy.
   Supply the configured NSS module library path to the daemon for direct lookups.
-- Keep the daemon's Type=notify because it does not implement notify-reload.
+- Keep Type=notify for the daemon and tasks services, without reload
+  propagation, because the NixOS module does not wire up configuration reloads.
 - Retain the tasks service's BindsTo dependency instead of Requires, while
   ordering it after the daemon.
 - Use configurable Nix package/configuration paths and Nix-provided tools,
@@ -99,7 +100,7 @@ NIXOS_DIRECTIVE_DIFFERENCES = {
             "WantedBy": ("add", "accounts-daemon.service"),
         },
         "Service": {
-            # The daemon implements notify, not notify-reload.
+            # The NixOS module does not wire up configuration reloads.
             "Type": ("set", "notify"),
             # Explicit local TPM access in the default NixOS configuration.
             "DeviceAllow": ("set", "char-tpm rw"),
@@ -111,6 +112,10 @@ NIXOS_DIRECTIVE_DIFFERENCES = {
             "Requires": ("remove", "himmelblaud.service"),
             "BindsTo": ("add", "himmelblaud.service"),
             "Wants": ("add", "network-online.target"),
+            "ReloadPropagatedFrom": ("remove", "himmelblaud.service"),
+        },
+        "Service": {
+            "Type": ("set", "notify"),
         },
     },
     "himmelblau-hsm-pin-init.service": {
