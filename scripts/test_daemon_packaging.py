@@ -9,6 +9,11 @@ import sys
 import tempfile
 import unittest
 
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "src/daemon/scripts"
 MOCK = r'''
@@ -113,7 +118,7 @@ class DaemonPackagingTests(unittest.TestCase):
         profile = self.enable_debian()
         for directive in (
             "includedir /etc/krb5.conf.d",
-            "  includedir\t/etc/krb5.conf.d/  # local settings",
+            "  includedir\t/etc/krb5.conf.d/",
         ):
             with self.subTest(directive=directive):
                 before = directive + "\n[libdefaults]\n    default_realm = EXAMPLE.COM\n"
@@ -121,6 +126,32 @@ class DaemonPackagingTests(unittest.TestCase):
                 result = self.run_script("postinst", "configure")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(profile.read_text(), before)
+
+    def test_debian_does_not_accept_invalid_include_suffixes(self):
+        profile = self.enable_debian()
+        for suffix in ("   ", "\t", "  # local settings", " ; local settings"):
+            with self.subTest(suffix=suffix):
+                before = "includedir /etc/krb5.conf.d/" + suffix + "\n"
+                profile.write_text(before)
+                for _ in range(2):
+                    result = self.run_script("postinst", "configure")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                # Preserve administrator content, even when malformed; adding
+                # an include does not repair the pre-existing invalid line.
+                self.assertEqual(profile.read_text(), before + "\nincludedir /etc/krb5.conf.d\n")
+
+    def test_keyring_default_is_packaged_only_for_debian(self):
+        manifest = SCRIPTS.parent / "Cargo.toml"
+        metadata = tomllib.loads(manifest.read_text())["package"]["metadata"]
+        snippet = "etc/krb5.conf.d/00-himmelblau-cache.conf"
+        assets = [asset for asset in metadata["deb"]["assets"] if asset[1] == snippet]
+        self.assertEqual(len(assets), 1)
+        self.assertTrue((manifest.parent / assets[0][0]).is_file())
+        self.assertIn("krb5-config", metadata["deb"]["depends"])
+        self.assertFalse(any(
+            asset["dest"].lstrip("/") == snippet
+            for asset in metadata["generate-rpm"]["assets"]
+        ))
 
     def test_debian_creates_missing_profile(self):
         profile = self.enable_debian()
