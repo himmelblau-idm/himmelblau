@@ -709,6 +709,43 @@ class NixosServiceTests(unittest.TestCase):
         self.assertIn("nscd.service", daemon["After"].split())
         self.assertNotIn("nscd.service", daemon.get("Conflicts", "").split())
 
+    def test_nixos_default_shell_is_a_registered_bash(self):
+        self.assertEqual(
+            self.evaluated["defaultShell"],
+            "/run/current-system/sw/bin/bash",
+        )
+        self.assertIn(
+            self.evaluated["defaultShell"],
+            self.evaluated["allowedShells"].splitlines(),
+        )
+
+    def test_default_shell_survives_empty_core_packages(self):
+        evaluated = evaluate(emptyCorePackages=True)
+        self.assertEqual(evaluated["corePackages"], [])
+        self.assertEqual(evaluated["defaultShell"], "/run/current-system/sw/bin/bash")
+        self.assertIn(evaluated["bashPackage"], evaluated["systemPackages"])
+        self.assertIn(
+            evaluated["defaultShell"], evaluated["allowedShells"].splitlines()
+        )
+
+    def test_explicit_shell_overrides_nixos_default(self):
+        self.assertEqual(
+            evaluate(shell="/bin/custom-shell")["defaultShell"],
+            "/bin/custom-shell",
+        )
+
+    def test_explicit_shell_override_with_empty_core_packages(self):
+        # An administrator's override must still win when Bash is supplied
+        # independently of corePackages for the NixOS default.
+        evaluated = evaluate(shell="/bin/custom-shell", emptyCorePackages=True)
+        self.assertEqual(evaluated["defaultShell"], "/bin/custom-shell")
+        self.assertEqual(evaluated["corePackages"], [])
+        self.assertIn(evaluated["bashPackage"], evaluated["systemPackages"])
+        self.assertIn(
+            "/run/current-system/sw/bin/bash",
+            evaluated["allowedShells"].splitlines(),
+        )
+
     def test_network_online_ordering_has_explicit_dependencies(self):
         for name, unit in self.units.items():
             if "network-online.target" not in unit["Unit"].get("After", "").split():
