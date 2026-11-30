@@ -92,7 +92,9 @@ def runtime_containerfile(target, authentication=False):
             "STOPSIGNAL SIGRTMIN+3\nCMD [\"/usr/lib/systemd/systemd\"]\n")
 
 
-def smoke(target, artifacts, diagnostics, authentication=False):
+def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback"):
+    if authentication_scenario not in ("normal", "fallback"):
+        raise ValueError("Unknown authentication scenario")
     _, _, fmt = TARGETS[target]
     name = "himmelblau-smoke-" + target
     image = name + ":runtime"
@@ -120,7 +122,7 @@ def smoke(target, artifacts, diagnostics, authentication=False):
             # Entra hosts resolve to loopback, with normal TLS validation.
             run("podman", "network", "disconnect", "podman", name)
             run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py")
-            run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", timeout=660)
+            run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", authentication_scenario, timeout=660)
             message = "Authentication integration checks passed\n"
         else:
             run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
@@ -146,14 +148,19 @@ def main():
     parser.add_argument("command", choices=["build", "smoke"])
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("--authentication", action="store_true", help="Test TAP, Hello and native SSO with fake Entra")
+    parser.add_argument("--authentication-scenario", choices=("normal", "fallback"), default="fallback")
     args = parser.parse_args()
     artifacts = (ROOT / "smoke-artifacts").resolve()
     if args.command == "build":
         build(args.target, artifacts, args.authentication)
     else:
-        smoke(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve(), args.authentication)
+        diagnostics = (ROOT / "smoke-diagnostics").resolve()
+        if args.authentication:
+            diagnostics /= args.authentication_scenario
+        smoke(args.target, artifacts, diagnostics, args.authentication, args.authentication_scenario)
 
 
 if __name__ == "__main__":
     main()
+
 

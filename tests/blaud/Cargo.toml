@@ -11,4 +11,5 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1"
-mittelblau = { git = "https://github.com/himmelblau-idm/mittelblau", rev = "57ab40dd4830d98c810882af3e95bb5baf6ca1a2", features = ["test-support"] }
+mittelblau = { git = "https://github.com/himmelblau-idm/mittelblau", rev = "d39004d108efbb6f0d7f461ab086d15a06ec2b79", features = ["test-support"] }
+

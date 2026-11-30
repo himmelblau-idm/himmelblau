@@ -35,7 +35,10 @@ jobs:
       - name: Build candidate authentication packages
         run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --authentication
       - name: Test installed authentication stack
-        run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication
+        run: |
+          for scenario in normal fallback; do
+            sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication --authentication-scenario "$scenario"
+          done
       - name: Remove test container
         if: always()
         env:
@@ -52,3 +55,4 @@ jobs:
           path: smoke-diagnostics/
           if-no-files-found: warn
           retention-days: 7
+

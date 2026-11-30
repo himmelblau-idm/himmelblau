@@ -1040,7 +1040,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "mittelblau"
 version = "0.1.0"
-source = "git+https://github.com/himmelblau-idm/mittelblau?rev=57ab40dd4830d98c810882af3e95bb5baf6ca1a2#57ab40dd4830d98c810882af3e95bb5baf6ca1a2"
+source = "git+https://github.com/himmelblau-idm/mittelblau?rev=d39004d108efbb6f0d7f461ab086d15a06ec2b79#d39004d108efbb6f0d7f461ab086d15a06ec2b79"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2093,3 +2093,4 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+

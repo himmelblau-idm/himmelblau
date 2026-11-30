@@ -10,9 +10,47 @@ from unittest.mock import patch
 
 import package_smoke as smoke
 import package_smoke_guest as guest
+from auth_smoke_assertions import assert_pam_result, assert_new_events
 
 
 class SmokeTests(unittest.TestCase):
+    def test_pam_failure_requires_authentication_denial(self):
+        for result in (6, 7):
+            assert_pam_result(result, False, False, False)
+        for result in (19, 26):
+            assert_pam_result(result, False, True, True)
+            for denied, cancelled in ((False, False), (True, False), (False, True)):
+                with self.assertRaises(AssertionError):
+                    assert_pam_result(result, False, denied, cancelled)
+        for result in (0, 4, 9, 10, 19, 26):
+            with self.assertRaises(AssertionError):
+                assert_pam_result(result, False, False, False)
+        assert_pam_result(0, True, False, False)
+        with self.assertRaises(AssertionError):
+            assert_pam_result(7, True, True, False)
+
+    def test_observation_requires_events_from_this_operation(self):
+        with self.assertRaises(AssertionError):
+            assert_new_events(["prt_access_token"], ["prt_access_token"], ["prt_access_token"])
+        assert_new_events(["prt_access_token"], ["prt_access_token", "prt_access_token"], ["prt_access_token"])
+
+    def test_authentication_scenario_is_forwarded_and_rejected_if_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / "packages"
+            artifacts.mkdir()
+            (artifacts / "blaud").write_bytes(b"CI executable")
+            for name in smoke.AUTH_PACKAGES:
+                (artifacts / (name + ".deb")).write_bytes(b"candidate")
+            for scenario in ("normal", "fallback"):
+                with patch.object(smoke, "run") as run, patch.object(smoke.subprocess, "run"):
+                    smoke.smoke("ubuntu26.04", artifacts, root / scenario, True, scenario)
+                calls = [c.args for c in run.call_args_list]
+                auth = next(c for c in calls if "/smoke/auth_smoke_guest.py" in c)
+                self.assertEqual(auth[-1], scenario)
+            with self.assertRaises(ValueError):
+                smoke.smoke("ubuntu26.04", artifacts, root / "invalid", True, "typo")
+
     def test_authentication_uses_candidate_pam_broker_and_sso_packages(self):
         self.assertEqual(smoke.AUTH_PACKAGES, {
             'himmelblau', 'nss-himmelblau', 'pam-himmelblau',
@@ -175,5 +213,6 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 

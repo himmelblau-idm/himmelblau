@@ -103,3 +103,21 @@ The normal container/journal diagnostics are collected on failures, too.
 When the locked library changes, update the fixture only for wire behavior
 actually needed by Himmelblau. Keep meaningful cryptography and client behavior
 assertions; do not make unknown requests succeed to keep the test green.
+
+
+## Provisioning scenarios
+
+CI builds the packages once per distribution, then runs `normal` and `fallback`
+in separate fresh guests. Normal provisioning has no injected token failure;
+fallback deliberately rejects post-provision PRT reuse to require a registered
+Hello assertion. To run either explicitly, append
+`--authentication-scenario normal` or `--authentication-scenario fallback` to
+`package_smoke.py smoke ... --authentication`. Diagnostics are kept separately
+under `smoke-diagnostics/<scenario>/`.
+
+The server now paginates membership with an unrelated group on the first page
+and the allowed group on the second. The installed client must follow the next
+link for account authorization to succeed. SSO assertions require new server
+events from each individual operation. Negative PAM checks reject unavailable
+services and unrelated PAM errors; intentional conversation cancellation is
+accepted only after observing an authentication denial.

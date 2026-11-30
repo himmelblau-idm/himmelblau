@@ -22,6 +22,7 @@ _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
+from auth_smoke_assertions import assert_pam_result, assert_new_events
 
 PIN = "58294716"
 
@@ -113,7 +114,9 @@ def pam(responses, success=True, account=USER):
     assert lib.pam_start(b"himmelblau-ci", account.encode(), C.byref(conv), C.byref(handle)) == 0
     try:
         result = lib.pam_authenticate(handle, 0)
-        assert (result == 0) == success, f"PAM result {result}, expected success={success}; prompts={prompts!r}"
+        denied = any(any(word in text.lower() for word in ("failed", "incorrect", "invalid", "denied"))
+                     for text in notices)
+        assert_pam_result(result, success, denied, bool(cancelled_after_denial))
         assert not errors, "unexpected PAM conversation: " + repr(prompts)
         assert next(pending, None) is None, "PAM did not consume expected prompts"
         if success:
@@ -209,6 +212,8 @@ def main():
     if sys.argv[1] == "sso-child":
         sso_child(len(sys.argv) > 2)
         return
+    scenario = sys.argv[2] if len(sys.argv) > 2 else "fallback"
+    assert scenario in ("normal", "fallback"), "unknown authentication scenario"
     os.environ["LC_ALL"] = "C"
     signal.alarm(600)
     config = Path("/etc/himmelblau/himmelblau.conf")
@@ -223,19 +228,28 @@ def main():
     assert "tap_rejected" in events() and "device_joined" not in events()
     # Force the post-enrollment cached-PRT fallback so a registered Hello key
     # actually signs an assertion, rather than only unlocking an existing PRT.
-    control("/__control", {"failure": "post-provision"})
+    if scenario == "fallback":
+        control("/__control", {"failure": "post-provision"})
     pam([("Temporary Access Pass", TAP), ("New PIN", "12"),
          ("New PIN", PIN), ("Confirm PIN", "mismatch"),
          ("New PIN", PIN), ("Confirm PIN", PIN)])
     control("/__control", {"failure": None})
     initial = events()
-    for event in ("tap_accepted", "device_joined", "prt_issued", "hello_registered", "hello_authenticated", "groups_read", "post_provision_prt_rejected"):
-        assert event in initial, "missing " + event
+    required = ["tap_accepted", "device_joined", "prt_issued", "hello_registered", "groups_read"]
+    if scenario == "fallback":
+        required += ["hello_authenticated", "post_provision_prt_rejected"]
+    else:
+        assert "post_provision_prt_rejected" not in initial
+    assert_new_events([], initial, required)
+    # The allowed group is deliberately on the second Graph membership page.
+    assert initial.count("groups_read") >= 2, "Graph membership pagination was not followed"
     account = pwd.getpwnam(USER)
     assert account.pw_uid > 0 and account.pw_gid > 0
     group = command("getent", "group", GROUP).stdout.strip().split(":")
     assert len(group) == 4 and group[0] == "ci-users" and USER in group[3].split(",")
+    before = events()
     sso()
+    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
     before = events()
     pam([("PIN", "96825470")], success=False)
     assert events() == before, "wrong PIN reached Entra"
@@ -247,7 +261,9 @@ def main():
     command("systemctl", "restart", "himmelblaud", timeout=120)
     wait_for(ready)
     pam([("PIN", PIN)])
+    before = events()
     sso()
+    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
     assert events().count("hello_registered") == 1
     # A full stop/start drops the FD store. The PIN must restore persisted SSO
     # material rather than depending on the surviving in-memory broker cache.
@@ -256,10 +272,14 @@ def main():
     wait_for(ready)
     pam([("PIN", PIN)])
     assert pwd.getpwnam(USER).pw_uid == account.pw_uid
+    before = events()
     sso()
+    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
     assert events().count("hello_registered") == 1
     control("/__control", {"failure": "token"})
+    before = events()
     sso(expect_failure=True)
+    assert_new_events(before, events(), ["token_rejected"])
     control("/__control", {"failure": None})
     observed = control("/__events")
     Path("/run/auth-events.json").write_text(json.dumps(observed, indent=2))
@@ -278,3 +298,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
