@@ -9,6 +9,7 @@
   tryUnseal ? false,
   dropInTarget ? "himmelblau/himmelblau.conf.d/90-test.conf",
   customPinentry ? false,
+  shell ? null,
 }:
 let
   pkgs = import nixpkgs { };
@@ -26,8 +27,10 @@ let
           pinentryPackage = pkgs.lib.mkIf customPinentry pkgs.pinentry-qt;
           pamPackage = pkgs.emptyDirectory // { lib = pkgs.emptyDirectory; };
           nssPackage = pkgs.emptyDirectory;
-          settings.tpm_tcti_name = tcti;
-          settings.hsm_pin_path = pinPath;
+          settings = {
+            tpm_tcti_name = tcti;
+            hsm_pin_path = pinPath;
+          } // pkgs.lib.optionalAttrs (shell != null) { inherit shell; };
           tryUnsealFlag = tryUnseal;
         };
         security.tpm2 = {
@@ -63,6 +66,7 @@ in
     daemon = map toString cfg.systemd.services.himmelblaud.restartTriggers;
     tasks = map toString cfg.systemd.services.himmelblaud-tasks.restartTriggers;
   };
+  defaultShell = cfg.services.himmelblau.settings.shell;
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
   chromiumPolicies = pkgs.lib.genAttrs [
     "chromium/policies/managed/default.json"
