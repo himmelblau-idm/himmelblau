@@ -73,7 +73,7 @@ def build(target, artifacts, with_policy=False):
                     destination.mkdir(exist_ok=True)
                     shutil.copyfile(path, destination / path.name)
             if found != selected:
-                raise ValueError("Missing daemon/NSS packages: " + repr(selected - found))
+                raise ValueError("Missing required packages: " + repr(selected - found))
         finally:
             run("docker", "image", "rm", "-f", image, check=False, timeout=60)
 
@@ -151,7 +151,7 @@ def fetch_previous(target):
     output.mkdir(exist_ok=False)
     # No secret in arguments: Docker forwards only this variable from the
     # environment. The disposable downloader is separate from candidate builds.
-    run("docker", "run", "--rm", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
+    run("docker", "run", "--rm", "--platform", "linux/amd64", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
         "-v", str(output) + ":/downloads", "-v", str(ROOT / ".github/scripts") + ":/smoke:ro",
         TARGETS[target][1], "sh", "-ec",
         "if command -v apt-get >/dev/null; then apt-get update && apt-get install -y python3; else dnf install -y python3; fi; exec python3 /smoke/fetch_previous_packages.py \"$1\" \"$2\" /downloads/packages",
@@ -170,13 +170,21 @@ def main():
     elif args.command == "fetch-previous":
         fetch_previous(args.target)
     elif args.command == "upgrade":
+        failures = []
         for scenario in ("active", "disabled"):
-            smoke(args.target, artifacts, (ROOT / "smoke-diagnostics" / scenario).resolve(),
-                  ROOT / "previous-artifacts/packages", scenario)
+            try:
+                smoke(args.target, artifacts, (ROOT / "smoke-diagnostics" / scenario).resolve(),
+                      ROOT / "previous-artifacts/packages", scenario)
+            except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
+                print(f"Upgrade scenario {scenario} failed: {error}", flush=True)
+                failures.append(scenario)
+        if failures:
+            raise RuntimeError("Upgrade scenarios failed: " + ", ".join(failures))
     else:
         smoke(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
 
 
 if __name__ == "__main__":
     main()
+
 

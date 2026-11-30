@@ -20,6 +20,7 @@ jobs:
       - name: Test package and service generators
         run: |
           python3 scripts/test_gen_dockerfiles.py
+          if [ -f scripts/test_daemon_packaging.py ]; then python3 scripts/test_daemon_packaging.py; fi
           python3 scripts/test_systemd_fdstore.py
       - name: Test integration harnesses
         run: |
@@ -47,3 +48,4 @@ jobs:
           name: selinux-policy-${{ matrix.distro }}
           path: selinux-*.json
           retention-days: 7
+

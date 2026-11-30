@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download a signed previous 4.x release with a read-only Cloudsmith token.
+"""Download the latest signed 4.x release with a read-only Cloudsmith token.
 
 Run in a disposable distro container. Credentials never enter package URLs,
 command arguments, build layers, or the output directory.
@@ -7,6 +7,7 @@ command arguments, build layers, or the output directory.
 import argparse
 import base64
 import json
+from functools import cmp_to_key
 import os
 from pathlib import Path
 import re
@@ -25,20 +26,67 @@ def run(*args, capture=False):
 
 
 def release(version):
-    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-[0-9][0-9A-Za-z.+]*)?', version)
-    return tuple(map(int, match.groups())) if match else None
+    # Cloudsmith DEBs use distro revisions such as 4.0.9-ubuntu26.04.
+    # An epoch is packaging metadata; upstream prereleases remain ineligible.
+    match = re.fullmatch(r'(?:[0-9]+:)?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[0-9A-Za-z.+~]+)?', version)
+    if not match or re.search(r'-(?:rc|alpha|beta|pre)(?:[.0-9]|$)', version, re.I):
+        return None
+    return tuple(map(int, match.groups()))
 
 
-def select_version(versions, candidate):
+def compare_versions(left, right, fmt):
+    if fmt == 'deb':
+        for operator, result in [('lt', -1), ('gt', 1)]:
+            code = subprocess.run(['dpkg', '--compare-versions', left, operator, right], timeout=30).returncode
+            if code == 0:
+                return result
+            if code != 1:
+                raise RuntimeError('dpkg could not compare baseline versions')
+        return 0
+    import rpm
+    def evr(value):
+        epoch, colon, rest = value.partition(':')
+        version, _, revision = (rest if colon else value).rpartition('-')
+        return (epoch if colon else '0', version, revision)
+    return rpm.labelCompare(evr(left), evr(right))
+
+
+def select_version(versions, candidate, fmt='deb'):
     ceiling = release(candidate)
-    if ceiling is None:
+    if ceiling is None or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', candidate):
         raise ValueError('Candidate workspace version must be a stable semantic version')
-    # Select an earlier upstream version, never reinstall the candidate version.
-    eligible = {v.strip() for v in versions if release(v.strip()) is not None
-                and release(v.strip())[0] == 4 and release(v.strip()) < ceiling}
+    available = sorted({v.strip() for v in versions if v.strip()})
+    eligible = [v for v in available if release(v) is not None and release(v)[0] == 4]
     if not eligible:
-        raise ValueError('No earlier stable 4.x package is available for this distro')
-    return max(eligible, key=lambda v: (release(v), v))
+        raise ValueError(f'No earlier stable 4.x package is available for this distro; '
+                         f'candidate={candidate}, published={available!r}. '
+                         'Use a newer candidate release; same-version reinstalls are not upgrades.')
+    newest = max(map(release, eligible))
+    if newest >= ceiling:
+        raise ValueError(f'Latest published stable 4.x release {newest} is not older than candidate {candidate}; '
+                         'bump the candidate version instead of choosing an older baseline')
+    return max((v for v in eligible if release(v) == newest),
+               key=cmp_to_key(lambda a, b: compare_versions(a, b, fmt)))
+
+
+def available_versions(package, fmt):
+    if fmt == 'deb':
+        result = run('apt-cache', 'madison', package, capture=True).stdout
+        return {line.split('|')[1].strip() for line in result.splitlines() if '|' in line}
+    # dnf5 does not insert record separators for custom query formats.
+    return set(run('dnf', 'repoquery', '--repo=himmelblau', '--available',
+                   '--arch=x86_64', '--queryformat', '%{epoch}:%{version}-%{release}\\n',
+                   package, capture=True).stdout.splitlines())
+
+
+def verify_rpm(package):
+    verification = run('rpmkeys', '--checksig', '--verbose', str(package), capture=True).stdout
+    print(verification, end='', flush=True)
+    # rpm 6 prints "OpenPGP ... signature"; rpm 4 uses "RSA/SHA256 Signature".
+    # A digest-only OK is not a signature. The checked command also rejects
+    # invalid signatures, digests, and unknown keys.
+    if not re.search(r'\bsignature\b[^\n]*:\s*OK\s*$', verification, re.I | re.M):
+        raise RuntimeError('Baseline RPM lacks a verified signature')
 
 
 class PublicRedirect(urllib.request.HTTPRedirectHandler):
@@ -73,7 +121,7 @@ def fetch(target, candidate, output):
             run('apt-get', 'update')
             run('apt-get', 'install', '-y', '--no-install-recommends', 'ca-certificates', 'gnupg')
         else:
-            run('dnf', 'install', '-y', 'ca-certificates', 'dnf-plugins-core')
+            run('dnf', 'install', '-y', 'ca-certificates', 'dnf-plugins-core', 'python3-rpm')
         key = Path('/tmp/himmelblau-signing-key.asc')
         key.write_bytes(download_key(token))
         if fmt == 'deb':
@@ -86,14 +134,16 @@ def fetch(target, candidate, output):
             credentials.append(repo)
             repo.write_text(f'deb [signed-by=/tmp/himmelblau-signing-key.gpg] {BASE}/deb/{distro} {suite} main\n')
             run('apt-get', 'update')
-            versions = [line.split('|')[1].strip() for line in run('apt-cache', 'madison', 'himmelblau', capture=True).stdout.splitlines()]
         else:
             repo = Path('/etc/yum.repos.d/himmelblau.repo')
             credentials.append(repo)
             repo.touch(mode=0o600)
             repo.write_text(f'[himmelblau]\nname=Himmelblau upgrade baseline\nbaseurl={BASE}/rpm/{distro}/{suite}/$basearch\nenabled=1\ngpgcheck=1\ngpgkey=file://{key}\nusername=token\npassword={token}\n')
-            versions = run('dnf', 'repoquery', '--repo=himmelblau', '--available', '--queryformat', '%{version}-%{release}', 'himmelblau', capture=True).stdout.splitlines()
-        version = select_version(versions, candidate)
+        versions = [available_versions(package, fmt) for package in PACKAGES]
+        print('Published daemon/NSS versions:', dict(zip(PACKAGES, map(sorted, versions))), flush=True)
+        version = select_version(versions[0], candidate, fmt)
+        if version not in versions[1]:
+            raise ValueError(f'Latest daemon version {version} has no matching NSS package; refusing an older baseline')
         print(f'Downloading baseline {version} for {target}', flush=True)
         if fmt == 'deb':
             subprocess.run(['apt-get', 'download', *[f'{p}={version}' for p in PACKAGES]], cwd=output, check=True, timeout=600)
@@ -101,9 +151,7 @@ def fetch(target, candidate, output):
             run('rpm', '--import', str(key))
             run('dnf', 'download', '--repo=himmelblau', '--destdir', str(output), *[f'{p}-{version}.x86_64' for p in PACKAGES])
             for package in output.glob('*.rpm'):
-                verification = run('rpmkeys', '--checksig', '--verbose', str(package), capture=True).stdout
-                if not re.search(r'Signature.*: OK', verification):
-                    raise RuntimeError('Baseline RPM lacks a verified signature')
+                verify_rpm(package)
         files = sorted(output.glob('*.' + fmt))
         if len(files) != 2:
             raise RuntimeError('Baseline must contain exactly daemon and NSS packages')
@@ -120,3 +168,4 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     fetch(args.target, args.candidate, args.output)
+
