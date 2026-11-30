@@ -4813,11 +4813,49 @@ rec {
         };
         resolvedDefaultFeatures = [ "subtle" ];
       };
-      "curve25519-dalek" = rec {
+      "curve25519-dalek 4.1.3" = rec {
         crateName = "curve25519-dalek";
         version = "4.1.3";
         edition = "2021";
-        sha256 = "1gmjb9dsknrr8lypmhkyjd67p1arb8mbfamlwxm7vph38my8pywp";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/overrides/curve25519-dalek/4.1.3; };
+        libName = "curve25519_dalek";
+        authors = [
+          "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "curve25519-dalek";
+            packageId = "curve25519-dalek 5.1.0";
+          }
+          {
+            name = "digest";
+            packageId = "digest 0.10.7";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "subtle";
+            packageId = "subtle";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+        ];
+        features = {
+          "alloc" = [ "curve25519-dalek/alloc" ];
+          "default" = [ "curve25519-dalek/default" ];
+          "digest" = [ "dep:digest" "dep:subtle" ];
+          "group" = [ "curve25519-dalek/group" ];
+          "group-bits" = [ "curve25519-dalek/group-bits" ];
+          "legacy_compatibility" = [ "curve25519-dalek/legacy_compatibility" ];
+          "precomputed-tables" = [ "curve25519-dalek/precomputed-tables" ];
+        };
+        resolvedDefaultFeatures = [ "alloc" "default" "digest" "precomputed-tables" "zeroize" ];
+      };
+      "curve25519-dalek 5.1.0" = rec {
+        crateName = "curve25519-dalek";
+        version = "5.1.0";
+        edition = "2024";
+        sha256 = "0vsizwph4h6ysh5w5fkz064syiqm9yfymx8cmijys9knkddamhcl";
         libName = "curve25519_dalek";
         authors = [
           "Isis Lovecruft <isis@patternsinthevoid.net>"
@@ -4830,7 +4868,7 @@ rec {
           }
           {
             name = "cpufeatures";
-            packageId = "cpufeatures 0.2.17";
+            packageId = "cpufeatures 0.3.0";
             target = { target, features }: ("x86_64" == target."arch" or null);
           }
           {
@@ -4839,14 +4877,8 @@ rec {
             target = { target, features }: ((!("fiat" == target."curve25519_dalek_backend" or null)) && (!("serial" == target."curve25519_dalek_backend" or null)) && ("x86_64" == target."arch" or null));
           }
           {
-            name = "digest";
-            packageId = "digest 0.10.7";
-            optional = true;
-            usesDefaultFeatures = false;
-          }
-          {
             name = "fiat-crypto";
-            packageId = "fiat-crypto 0.2.9";
+            packageId = "fiat-crypto";
             usesDefaultFeatures = false;
             target = { target, features }: ("fiat" == target."curve25519_dalek_backend" or null);
           }
@@ -4854,6 +4886,7 @@ rec {
             name = "subtle";
             packageId = "subtle";
             usesDefaultFeatures = false;
+            features = [ "const-generics" ];
           }
           {
             name = "zeroize";
@@ -4874,12 +4907,12 @@ rec {
           "digest" = [ "dep:digest" ];
           "ff" = [ "dep:ff" ];
           "group" = [ "dep:group" "rand_core" ];
-          "group-bits" = [ "group" "ff/bits" ];
-          "rand_core" = [ "dep:rand_core" ];
+          "lizard" = [ "digest" ];
+          "rand_core" = [ "dep:rand_core" "digest/rand_core" ];
           "serde" = [ "dep:serde" ];
           "zeroize" = [ "dep:zeroize" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "default" "digest" "precomputed-tables" "zeroize" ];
+        resolvedDefaultFeatures = [ "alloc" "default" "precomputed-tables" "zeroize" ];
       };
       "curve25519-dalek-derive" = rec {
         crateName = "curve25519-dalek-derive";
@@ -5974,7 +6007,7 @@ rec {
         dependencies = [
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
             usesDefaultFeatures = false;
             features = [ "digest" ];
           }
@@ -6009,7 +6042,7 @@ rec {
         devDependencies = [
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
             usesDefaultFeatures = false;
             features = [ "digest" "rand_core" ];
           }
@@ -6613,19 +6646,7 @@ rec {
         };
         resolvedDefaultFeatures = [ "alloc" ];
       };
-      "fiat-crypto 0.2.9" = rec {
-        crateName = "fiat-crypto";
-        version = "0.2.9";
-        edition = "2021";
-        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/overrides/fiat-crypto/0.2.9; };
-        libName = "fiat_crypto";
-        authors = [
-          "David Mulder <dmulder@suse.com>"
-        ];
-        features = {
-        };
-      };
-      "fiat-crypto 0.3.0" = rec {
+      "fiat-crypto" = rec {
         crateName = "fiat-crypto";
         version = "0.3.0";
         edition = "2021";
@@ -11277,7 +11298,7 @@ rec {
           }
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
           }
           {
             name = "dbus";
@@ -13885,7 +13906,7 @@ rec {
           }
           {
             name = "fiat-crypto";
-            packageId = "fiat-crypto 0.3.0";
+            packageId = "fiat-crypto";
             usesDefaultFeatures = false;
             target = { target, features }: ("fiat" == target."p384_backend" or null);
           }
@@ -19278,7 +19299,7 @@ rec {
           }
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
             optional = true;
             usesDefaultFeatures = false;
           }
