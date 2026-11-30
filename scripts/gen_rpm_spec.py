@@ -339,7 +339,11 @@ def file_line(asset, dest_replace):
     # Check if this is a man page or doc file - these should never be marked as config
     is_manpage = "%{_mandir}" in dest or "/man/man" in dest
     is_doc = "doc/" in dest
-    if is_etc_file and '/himmelblau.conf' in dest and not is_manpage and not is_doc and "ssh/" not in dest:
+    preserve_config = (
+        '/himmelblau.conf' in dest
+        or dest.endswith('/krb5.conf.d/00-himmelblau-cache.conf')
+    )
+    if is_etc_file and preserve_config and not is_manpage and not is_doc and "ssh/" not in dest:
         prefix = "%config(noreplace) "
     elif is_etc_file and ('.conf' in dest or '.json' in dest) and not is_manpage and not is_doc:
         prefix = "%config "
