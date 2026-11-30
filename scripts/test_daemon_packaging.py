@@ -68,7 +68,11 @@ class DaemonPackagingTests(unittest.TestCase):
         )
 
     def run_script(self, name, argument, **environment):
-        text = (SCRIPTS / name).read_text()
+        source = SCRIPTS / name if name != "selinux-postinst" else SCRIPTS.parents[1] / "selinux/scripts/postinst"
+        text = source.read_text()
+        text = text.replace("/usr/share/selinux/packages/himmelblaud", str(self.root / "selinux"))
+        text = text.replace("/usr/share/selinux/devel/Makefile", str(self.root / "Makefile"))
+        text = text.replace("/etc/selinux/config", str(self.root / "selinux-config"))
         text = text.replace("/run/systemd/system", str(self.systemd))
         text = text.replace("/etc/systemd/system/", str(self.root / "etc/systemd/system") + "/")
         text = text.replace("/usr/lib/systemd/system/", str(self.unit.parent) + "/")
@@ -280,6 +284,24 @@ class DaemonPackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(["systemctl", "start", "himmelblaud.service"], self.calls())
         self.assertFalse(any(call[:2] == ["systemctl", "enable"] and "himmelblaud.service" in call for call in self.calls()))
+
+    def test_policy_install_clears_start_limits_before_restarting_enabled_units(self):
+        (self.root / "selinux").mkdir()
+        (self.root / "Makefile").touch()
+        for tool in ("make", "semodule", "restorecon", "selinuxenabled", "rmdir"):
+            path = self.bin / tool
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+        result = self.run_script("selinux-postinst", "1", TASKS_DISABLED="1", TASKS_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        restart = ["systemctl", "restart", "himmelblaud.service"]
+        self.assertIn(restart, calls)
+        resets = [call for call in calls if call[:2] == ["systemctl", "reset-failed"]
+                  and "himmelblau-hsm-pin-init.service" in call]
+        self.assertEqual(len(resets), 1)
+        self.assertIn("himmelblaud.socket", resets[0])
+        self.assertLess(calls.index(resets[0]), calls.index(restart))
 
     def test_config_recovery_keeps_existing_try_restart(self):
         saved = Path(str(self.config) + ".rpmsave")
