@@ -43,6 +43,20 @@ hsm_pin_initializer_supported() {
     command -v systemd-creds >/dev/null 2>&1
 }
 
+# Both package formats store tickets in the persistent kernel keyring.
+# Preserve existing realm settings and symlinks; append only a missing include.
+configure_kerberos() {
+    krb5_root="$1"
+    KRB5_CONF="${krb5_root}/etc/krb5.conf"
+    install -d -m 0755 "${krb5_root}/etc/krb5.conf.d"
+    # MIT krb5 treats trailing whitespace and inline comments as part of the
+    # directory name. Only recognize directives with an exact path ending.
+    if ! grep -Eq '^[[:space:]]*includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
+        (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF")
+        echo "Added 'includedir /etc/krb5.conf.d' to $KRB5_CONF"
+    fi
+}
+
 skip_start=0
 if ! selinux_policy_loaded; then
     skip_start=1
@@ -98,19 +112,8 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         exit 0
     fi
 
-    # krb5-config is a Depends so its configuration runs before ours, even
-    # when installing without Recommends. Keep this in the daemon package:
-    # the optional PAM package may be configured before krb5-config.
-    # Append to preserve existing settings (including symlinked profiles).
-    # Also handle a missing profile without silently leaving snippets unused.
-    KRB5_CONF="${DPKG_ROOT:-}/etc/krb5.conf"
-    install -d -m 0755 "${DPKG_ROOT:-}/etc/krb5.conf.d"
-    # MIT krb5 treats trailing whitespace and inline comments as part of the
-    # directory name. Only recognize directives with an exact path ending.
-    if ! grep -Eq '^[[:space:]]*includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
-        (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF")
-        echo "Added 'includedir /etc/krb5.conf.d' to $KRB5_CONF"
-    fi
+    # krb5-config is a Depends, so its base profile is configured first.
+    configure_kerberos "${DPKG_ROOT:-}"
 
     # The following line should be removed in trixie or trixie+1
     deb-systemd-helper unmask himmelblaud.service himmelblaud-tasks.service himmelblau-hsm-pin-init.service >/dev/null || true
@@ -144,7 +147,13 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         # cleaned up on purge. Also remove old symlinks.
         deb-systemd-helper --user update-state himmelblau-compliance-check.timer >/dev/null || true
     fi
-elif command -v systemctl >/dev/null 2>&1; then
+else
+    # RPM %post runs on both installation and upgrade, including image builds
+    # without a running systemd. Do not use Debian's DPKG_ROOT here.
+    configure_kerberos ""
+fi
+
+if ! command -v deb-systemd-helper >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then
     # Reload systemd to pick up the new service files from /usr/lib/systemd/system/
     systemctl daemon-reload || true
 
