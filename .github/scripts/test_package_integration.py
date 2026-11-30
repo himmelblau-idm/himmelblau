@@ -33,6 +33,8 @@ class BaselineTests(unittest.TestCase):
         self.assertIsNone(other.get_header('Authorization'))
         same = handler.redirect_request(request, None, 302, '', {}, fetch.BASE + '/another.key')
         self.assertEqual(same.get_header('Authorization'), 'Basic secret')
+        with self.assertRaisesRegex(RuntimeError, 'HTTPS'):
+            handler.redirect_request(request, None, 302, '', {}, 'http://dl.cloudsmith.io/key')
 
     def test_missing_token_fails_before_downloading(self):
         with patch.dict(fetch.os.environ, {}, clear=True), tempfile.TemporaryDirectory() as directory, patch.object(fetch, 'run') as run:
