@@ -100,7 +100,7 @@ def smoke(target, artifacts, diagnostics):
         command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *paths] if fmt == "deb" else ["dnf", "install", "-y", *paths]
         run("podman", "exec", name, *command)
         run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
-        (diagnostics / "passed").write_text("Package installation and service lifecycle passed\n")
+        (diagnostics / "passed").write_text("Package installation, service lifecycle and basic NSS checks passed\n")
     finally:
         for label, args in [("container", ["inspect", name]), ("logs", ["logs", name]), ("journal", ["exec", name, "journalctl", "--no-pager", "-b", "-n", "2000"]), ("units", ["exec", name, "systemctl", "--no-pager", "status", "himmelblaud", "himmelblaud-tasks"])]:
             try:
@@ -125,3 +125,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

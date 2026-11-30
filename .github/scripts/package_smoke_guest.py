@@ -2,6 +2,7 @@
 """Probe the packaged services without enrollment, credentials, or login."""
 
 from pathlib import Path
+import ctypes
 import subprocess
 import sys
 import time
@@ -51,6 +52,26 @@ def healthy():
             raise RuntimeError("Service stopped, restarted, or became unresponsive")
 
 
+def nss():
+    """Load the installed NSS module and exercise glibc without tenant credentials."""
+    # getent alone can silently treat a missing/broken NSS module as an empty
+    # directory. Require the loader and the passwd/group entry points first.
+    module = ctypes.CDLL("libnss_himmelblau.so.2")
+    for database, prefix in (("passwd", "pw"), ("group", "gr")):
+        for operation in (f"set{prefix}ent", f"get{prefix}ent_r", f"end{prefix}ent",
+                          f"get{prefix}nam_r", "getgrgid_r" if prefix == "gr" else "getpwuid_r"):
+            getattr(module, "_nss_himmelblau_" + operation)
+        # Force this backend so files/systemd cannot hide a module crash.
+        result = command("getent", "-s", "himmelblau", database, timeout=30)
+        if result.stdout.strip():
+            raise RuntimeError("Unexpected identities in an unenrolled container")
+        # Also check the installed nsswitch configuration preserves local users.
+        result = command("getent", database, "root", timeout=30)
+        fields = result.stdout.strip().split(":")
+        if len(fields) < 3 or fields[0] != "root" or fields[2] != "0":
+            raise RuntimeError("Local root lookup failed: " + repr(result.stdout))
+
+
 def main():
     if sys.argv[1] == "boot":
         if Path("/proc/1/comm").read_text().strip() != "systemd":
@@ -63,6 +84,7 @@ def main():
         command("systemctl", "daemon-reload")
         command("systemctl", "start", *SERVICES, timeout=120)
         healthy()
+        nss()
         invocation = properties(SERVICES[0])["InvocationID"]
         command("systemctl", "restart", *SERVICES, timeout=120)
         healthy()
@@ -73,9 +95,11 @@ def main():
             raise RuntimeError("Service failed to stop")
         command("systemctl", "start", *SERVICES, timeout=120)
         healthy()
+        nss()
     else:
         raise ValueError("Unknown probe")
 
 
 if __name__ == "__main__":
     main()
+

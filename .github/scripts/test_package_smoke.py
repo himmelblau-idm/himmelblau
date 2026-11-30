@@ -7,12 +7,54 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from unittest.mock import Mock
 
 import package_smoke as smoke
 import package_smoke_guest as guest
 
 
 class SmokeTests(unittest.TestCase):
+    def test_nss_requires_installed_module_and_real_entry_points(self):
+        symbols = ['_nss_himmelblau_' + name for name in (
+            'setpwent', 'getpwent_r', 'endpwent', 'getpwnam_r', 'getpwuid_r',
+            'setgrent', 'getgrent_r', 'endgrent', 'getgrnam_r', 'getgrgid_r')]
+        module = Mock(spec=symbols)
+        def command(*args, **kwargs):
+            self.assertEqual(kwargs['timeout'], 30)
+            output = 'root:x:0:0:root:/root:/bin/sh\n' if args[-1] == 'root' else ''
+            return subprocess.CompletedProcess(args, 0, output)
+        with patch.object(guest.ctypes, 'CDLL', return_value=module) as load, patch.object(guest, 'command', side_effect=command) as run:
+            guest.nss()
+        load.assert_called_once_with('libnss_himmelblau.so.2')
+        self.assertEqual(run.call_count, 4)
+        run.assert_any_call('getent', '-s', 'himmelblau', 'passwd', timeout=30)
+        run.assert_any_call('getent', '-s', 'himmelblau', 'group', timeout=30)
+
+    def test_nss_rejects_missing_module_or_entry_point(self):
+        for error in (OSError('missing dependency'), AttributeError('missing symbol')):
+            with self.subTest(error=error), patch.object(guest.ctypes, 'CDLL', side_effect=error), patch.object(guest, 'command') as run:
+                with self.assertRaises(type(error)):
+                    guest.nss()
+                run.assert_not_called()
+        with patch.object(guest.ctypes, 'CDLL', return_value=SimpleNamespace()), patch.object(guest, 'command') as run:
+            with self.assertRaises(AttributeError):
+                guest.nss()
+            run.assert_not_called()
+
+    def test_nss_rejects_crash_timeout_or_unexpected_identity(self):
+        for error in (subprocess.CalledProcessError(-11, 'getent'), subprocess.TimeoutExpired('getent', 30)):
+            with self.subTest(error=error), patch.object(guest.ctypes, 'CDLL'), patch.object(guest, 'command', side_effect=error):
+                with self.assertRaises(type(error)):
+                    guest.nss()
+        with patch.object(guest.ctypes, 'CDLL'), patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, 'unexpected')):
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected identities'):
+                guest.nss()
+
+    def test_nss_rejects_broken_local_fallback(self):
+        with patch.object(guest.ctypes, 'CDLL'), patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, '')):
+            with self.assertRaisesRegex(RuntimeError, 'root lookup failed'):
+                guest.nss()
+
     def test_stable_pr_only_and_exact_two_targets(self):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
@@ -115,3 +157,4 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

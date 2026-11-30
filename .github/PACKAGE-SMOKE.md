@@ -15,7 +15,14 @@ Rootful Podman boots real systemd as PID 1 using a privileged, disposable runner
 container with private cgroups and runtime tmpfs mounts. No service overrides
 are supplied. The probe uses software-backed keys without enrollment or login,
 starts the daemon/tasks service, checks `aad-tool status` for `working!`, rejects
-automatic restarts, and exercises restart and stop/start. Diagnostics are
+automatic restarts, and exercises restart and stop/start. Before and after the
+lifecycle checks it loads the installed NSS library (including its dependencies),
+requires the passwd/group enumeration and lookup symbols, runs bounded
+`getent -s himmelblau passwd` and `getent -s himmelblau group` enumerations,
+and verifies local root passwd/group lookups still work. The unenrolled directory
+must be empty. This catches missing libraries, missing entry points and crashes;
+empty enumeration alone does not prove successful daemon communication or tenant
+identity resolution. Diagnostics are
 uploaded on failure; container cleanup runs even if a step fails.
 
 This is a deliberately small regression check, not full distro certification.
@@ -25,7 +32,8 @@ container test does not establish that all host integration works.
 
 ## Rollout and validation
 
-Merge the CI-only change into `main` and backport the same five files to the
+The original harness was merged in #1922 but was absent from stable-3.x and
+stable-4.x as of November 30, 2026. Refresh it in `main` and backport the same five files to the
 stable branches to activate their PR checks. The harness is self-contained; it
 does not need release-publishing helpers. Do not require these checks on `main`.
 No branch-protection settings are changed by this PR.
@@ -40,3 +48,4 @@ python3 -m py_compile .github/scripts/package_smoke.py .github/scripts/package_s
 Full smoke runs require a disposable Linux x86_64 host with Docker and rootful
 Podman. They execute candidate package scripts and should not run on a personal
 workstation. CI performs the expensive runs only for stable-targeted PRs.
+
