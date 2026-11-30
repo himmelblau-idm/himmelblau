@@ -3447,9 +3447,9 @@ rec {
       };
       "cookie" = rec {
         crateName = "cookie";
-        version = "0.18.1";
+        version = "0.18.3";
         edition = "2018";
-        sha256 = "0iy749flficrlvgr3hjmf3igr738lk81n5akzf4ym4cs6cxg7pjd";
+        sha256 = "12jzc4ihcd1dabk7xfga55b8kcdbsjal7gcqdxf7vv7f61n2spym";
         authors = [
           "Sergio Benitez <sb@sergio.bz>"
           "Alex Crichton <alex@alexcrichton.com>"
@@ -4018,7 +4018,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
           }
           {
             name = "digest";
@@ -4132,7 +4132,7 @@ rec {
           }
           {
             name = "x509-cert";
-            packageId = "x509-cert 0.3.0";
+            packageId = "x509-cert 0.3.1";
             features = [ "builder" "hazmat" ];
           }
           {
@@ -4480,11 +4480,49 @@ rec {
         };
         resolvedDefaultFeatures = [ "subtle" ];
       };
-      "curve25519-dalek" = rec {
+      "curve25519-dalek 4.1.3" = rec {
         crateName = "curve25519-dalek";
         version = "4.1.3";
         edition = "2021";
-        sha256 = "1gmjb9dsknrr8lypmhkyjd67p1arb8mbfamlwxm7vph38my8pywp";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/overrides/curve25519-dalek/4.1.3; };
+        libName = "curve25519_dalek";
+        authors = [
+          "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "curve25519-dalek";
+            packageId = "curve25519-dalek 5.1.0";
+          }
+          {
+            name = "digest";
+            packageId = "digest 0.10.7";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "subtle";
+            packageId = "subtle";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+        ];
+        features = {
+          "alloc" = [ "curve25519-dalek/alloc" ];
+          "default" = [ "curve25519-dalek/default" ];
+          "digest" = [ "dep:digest" "dep:subtle" ];
+          "group" = [ "curve25519-dalek/group" ];
+          "group-bits" = [ "curve25519-dalek/group-bits" ];
+          "legacy_compatibility" = [ "curve25519-dalek/legacy_compatibility" ];
+          "precomputed-tables" = [ "curve25519-dalek/precomputed-tables" ];
+        };
+        resolvedDefaultFeatures = [ "alloc" "default" "digest" "precomputed-tables" "zeroize" ];
+      };
+      "curve25519-dalek 5.1.0" = rec {
+        crateName = "curve25519-dalek";
+        version = "5.1.0";
+        edition = "2024";
+        sha256 = "0vsizwph4h6ysh5w5fkz064syiqm9yfymx8cmijys9knkddamhcl";
         libName = "curve25519_dalek";
         authors = [
           "Isis Lovecruft <isis@patternsinthevoid.net>"
@@ -4497,7 +4535,7 @@ rec {
           }
           {
             name = "cpufeatures";
-            packageId = "cpufeatures 0.2.17";
+            packageId = "cpufeatures 0.3.0";
             target = { target, features }: ("x86_64" == target."arch" or null);
           }
           {
@@ -4506,14 +4544,8 @@ rec {
             target = { target, features }: ((!("fiat" == target."curve25519_dalek_backend" or null)) && (!("serial" == target."curve25519_dalek_backend" or null)) && ("x86_64" == target."arch" or null));
           }
           {
-            name = "digest";
-            packageId = "digest 0.10.7";
-            optional = true;
-            usesDefaultFeatures = false;
-          }
-          {
             name = "fiat-crypto";
-            packageId = "fiat-crypto 0.2.9";
+            packageId = "fiat-crypto";
             usesDefaultFeatures = false;
             target = { target, features }: ("fiat" == target."curve25519_dalek_backend" or null);
           }
@@ -4521,6 +4553,7 @@ rec {
             name = "subtle";
             packageId = "subtle";
             usesDefaultFeatures = false;
+            features = [ "const-generics" ];
           }
           {
             name = "zeroize";
@@ -4541,12 +4574,12 @@ rec {
           "digest" = [ "dep:digest" ];
           "ff" = [ "dep:ff" ];
           "group" = [ "dep:group" "rand_core" ];
-          "group-bits" = [ "group" "ff/bits" ];
-          "rand_core" = [ "dep:rand_core" ];
+          "lizard" = [ "digest" ];
+          "rand_core" = [ "dep:rand_core" "digest/rand_core" ];
           "serde" = [ "dep:serde" ];
           "zeroize" = [ "dep:zeroize" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "default" "digest" "precomputed-tables" "zeroize" ];
+        resolvedDefaultFeatures = [ "alloc" "default" "precomputed-tables" "zeroize" ];
       };
       "curve25519-dalek-derive" = rec {
         crateName = "curve25519-dalek-derive";
@@ -4936,11 +4969,11 @@ rec {
         };
         resolvedDefaultFeatures = [ "alloc" "derive" "flagset" "oid" "pem" "std" "zeroize" ];
       };
-      "der 0.8.2" = rec {
+      "der 0.8.3" = rec {
         crateName = "der";
-        version = "0.8.2";
+        version = "0.8.3";
         edition = "2024";
-        sha256 = "02m8k3wix7gzc9mjc72l0zx8aiqfhsf1zd79c81b48g4x58chy58";
+        sha256 = "01703q9nh4vlswvm7hbjknvhjd589apzdz0jdrx452zbiw86m6ba";
         authors = [
           "RustCrypto Developers"
         ];
@@ -5531,7 +5564,7 @@ rec {
         dependencies = [
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             optional = true;
           }
           {
@@ -5641,7 +5674,7 @@ rec {
         dependencies = [
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
             usesDefaultFeatures = false;
             features = [ "digest" ];
           }
@@ -5676,7 +5709,7 @@ rec {
         devDependencies = [
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
             usesDefaultFeatures = false;
             features = [ "digest" "rand_core" ];
           }
@@ -6276,19 +6309,7 @@ rec {
         };
         resolvedDefaultFeatures = [ "alloc" ];
       };
-      "fiat-crypto 0.2.9" = rec {
-        crateName = "fiat-crypto";
-        version = "0.2.9";
-        edition = "2021";
-        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/overrides/fiat-crypto/0.2.9; };
-        libName = "fiat_crypto";
-        authors = [
-          "David Mulder <dmulder@suse.com>"
-        ];
-        features = {
-        };
-      };
-      "fiat-crypto 0.3.0" = rec {
+      "fiat-crypto" = rec {
         crateName = "fiat-crypto";
         version = "0.3.0";
         edition = "2021";
@@ -6499,9 +6520,9 @@ rec {
       };
       "form_urlencoded" = rec {
         crateName = "form_urlencoded";
-        version = "1.2.2";
+        version = "1.2.3";
         edition = "2018";
-        sha256 = "1kqzb2qn608rxl3dws04zahcklpplkd5r1vpabwga5l50d2v4k6b";
+        sha256 = "0vph40jb1qvkvl52aigslr0hvbg1dhiwdwaxg48i5yxgkqcqk95g";
         authors = [
           "The rust-url developers"
         ];
@@ -8064,7 +8085,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
           }
           {
             name = "futures";
@@ -8225,7 +8246,7 @@ rec {
           }
           {
             name = "x509-cert";
-            packageId = "x509-cert 0.3.0";
+            packageId = "x509-cert 0.3.1";
           }
           {
             name = "zbus";
@@ -10211,14 +10232,9 @@ rec {
       };
       "kanidm_lib_crypto" = rec {
         crateName = "kanidm_lib_crypto";
-        version = "1.12.0";
+        version = "1.12.2";
         edition = "2021";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/kanidm/kanidm.git";
-          rev = "a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d";
-          sha256 = "1a86yclnajq9b6vjbfws74f6s1hf7mqwgfh16iw357080c3wc9l5";
-        };
+        sha256 = "03qhvncx6hzx4vd6svjcnw340bs2f4am5knh2n74wbr121qdk5rs";
         dependencies = [
           {
             name = "base64";
@@ -10277,14 +10293,9 @@ rec {
       };
       "kanidm_lib_file_permissions" = rec {
         crateName = "kanidm_lib_file_permissions";
-        version = "1.12.0";
+        version = "1.12.2";
         edition = "2021";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/kanidm/kanidm.git";
-          rev = "a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d";
-          sha256 = "1a86yclnajq9b6vjbfws74f6s1hf7mqwgfh16iw357080c3wc9l5";
-        };
+        sha256 = "1agfr8334affph7dgk20vd6ln9giy5mwyhz0z3ij6krl11hxsgpb";
         authors = [
           "William Brown <william@blackhats.net.au>"
           "James Hodgkinson <james@terminaloutcomes.com>"
@@ -10300,14 +10311,9 @@ rec {
       };
       "kanidm_utils_users" = rec {
         crateName = "kanidm_utils_users";
-        version = "1.12.0";
+        version = "1.12.2";
         edition = "2021";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/kanidm/kanidm.git";
-          rev = "a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d";
-          sha256 = "1a86yclnajq9b6vjbfws74f6s1hf7mqwgfh16iw357080c3wc9l5";
-        };
+        sha256 = "1jx10frqkvy0vsdczlamnbw4v015pq4n35j94p8g052442lpn4ws";
         authors = [
           "William Brown <william@blackhats.net.au>"
           "James Hodgkinson <james@terminaloutcomes.com>"
@@ -10595,7 +10601,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
           }
           {
             name = "hostname";
@@ -10695,7 +10701,7 @@ rec {
           }
           {
             name = "x509-cert";
-            packageId = "x509-cert 0.3.0";
+            packageId = "x509-cert 0.3.1";
           }
           {
             name = "zeroize";
@@ -10724,9 +10730,9 @@ rec {
       };
       "libkrimes" = rec {
         crateName = "libkrimes";
-        version = "0.2.0";
+        version = "0.2.1";
         edition = "2024";
-        sha256 = "0p6k3z8y2l6csjcv8hl56gkj4zmn03yvkp0y7zgpljglzva3habd";
+        sha256 = "0l9dpmkqqg5f1lnvyyb41d5f1xjla0101yz1cqna4c0hcr52z38k";
         authors = [
           "William Brown <william@blackhats.net.au>"
         ];
@@ -10761,7 +10767,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             features = [ "alloc" "derive" "flagset" "std" ];
           }
           {
@@ -10840,10 +10846,6 @@ rec {
           {
             name = "uzers";
             packageId = "uzers";
-          }
-          {
-            name = "walkdir";
-            packageId = "walkdir";
           }
         ];
         devDependencies = [
@@ -11101,7 +11103,7 @@ rec {
           }
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
           }
           {
             name = "dbus";
@@ -13638,7 +13640,7 @@ rec {
           }
           {
             name = "fiat-crypto";
-            packageId = "fiat-crypto 0.3.0";
+            packageId = "fiat-crypto";
             usesDefaultFeatures = false;
             target = { target, features }: ("fiat" == target."p384_backend" or null);
           }
@@ -14581,7 +14583,7 @@ rec {
         dependencies = [
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             features = [ "oid" ];
           }
           {
@@ -14626,7 +14628,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             features = [ "oid" ];
           }
           {
@@ -14714,7 +14716,7 @@ rec {
         dependencies = [
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             features = [ "oid" ];
           }
           {
@@ -17453,7 +17455,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             optional = true;
             features = [ "oid" ];
           }
@@ -18900,7 +18902,7 @@ rec {
           }
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek";
+            packageId = "curve25519-dalek 4.1.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -19063,7 +19065,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             features = [ "oid" ];
           }
           {
@@ -21699,9 +21701,9 @@ rec {
       };
       "ucd-trie" = rec {
         crateName = "ucd-trie";
-        version = "0.1.7";
+        version = "0.1.8";
         edition = "2021";
-        sha256 = "0wc9p07sqwz320848i52nvyjvpsxkx3kv5bfbmm6s35809fdk5i8";
+        sha256 = "19lj832gpvlv5099zgzgbm87h9smnklbpdcgl7x8cmlir6zvs84g";
         libName = "ucd_trie";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
@@ -21827,9 +21829,9 @@ rec {
       };
       "url" = rec {
         crateName = "url";
-        version = "2.5.8";
+        version = "2.5.9";
         edition = "2018";
-        sha256 = "1v8f7nx3hpr1qh76if0a04sj08k86amsq4h8cvpw6wvk76jahrzz";
+        sha256 = "06ivkcv3ljdrp34vlr8n2byyzk7m43q4r3g8ggqhwb5lgd0d437h";
         authors = [
           "The rust-url developers"
         ];
@@ -23013,11 +23015,11 @@ rec {
         };
         resolvedDefaultFeatures = [ "default" "pem" "std" ];
       };
-      "x509-cert 0.3.0" = rec {
+      "x509-cert 0.3.1" = rec {
         crateName = "x509-cert";
-        version = "0.3.0";
+        version = "0.3.1";
         edition = "2024";
-        sha256 = "12q37mnxnjhp9a8cl64rkvvavf08pzjd08ynhgpkgccw5mjg8phh";
+        sha256 = "05w416dffr7wv2006x2wp1dxf1biqasnjp9z0ry5r552hpb8mxg9";
         libName = "x509_cert";
         authors = [
           "RustCrypto Developers"
@@ -23030,7 +23032,7 @@ rec {
           }
           {
             name = "der";
-            packageId = "der 0.8.2";
+            packageId = "der 0.8.3";
             features = [ "alloc" "derive" "flagset" "oid" ];
           }
           {

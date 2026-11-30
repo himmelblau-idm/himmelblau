@@ -67,10 +67,10 @@ audit-as-crates-io = false
 [policy."crypto-bigint:0.5.5"]
 audit-as-crates-io = false
 
-[policy."devd-rs:0.3.6"]
+[policy."curve25519-dalek:4.1.3"]
 audit-as-crates-io = false
 
-[policy."fiat-crypto:0.2.9"]
+[policy."devd-rs:0.3.6"]
 audit-as-crates-io = false
 
 [policy."foldhash:0.1.5"]
@@ -110,15 +110,6 @@ audit-as-crates-io = false
 audit-as-crates-io = false
 
 [policy."js-sys:0.3.77"]
-audit-as-crates-io = false
-
-[policy.kanidm_lib_crypto]
-audit-as-crates-io = false
-
-[policy.kanidm_lib_file_permissions]
-audit-as-crates-io = false
-
-[policy.kanidm_utils_users]
 audit-as-crates-io = false
 
 [policy."kqueue:1.1.1"]
@@ -435,7 +426,7 @@ Automated exemption, not certification, for cts 0.7.0; reviewed by codex. AI sev
 Reviewed all supplied content sequentially: diff lines 1–400, 401–800, 801–1200, 1201–1600, and 1601–1916, without truncation. No coverage gaps; the last line lacks a newline. This RustCrypto crate implements six CBC/ECB ciphertext-stealing modes. No unsafe code, build script, unexpected filesystem/network access, or malicious behavior was found. Cargo.toml forbids unsafe code and disables build scripts. The sole runtime dependency is cipher; AES, belt-block, and hex-literal are development dependencies. Buffer length checks and shared serial/parallel helpers appear sound for valid cipher implementations. Medium finding: src/cbc_cs3.rs, encryption closure at line 73 and decryption closure, mishandles exactly one block. Encryption computes E_K(E_K(P XOR IV)); decryption applies two decryptions. RFC 3962 specifies one AES operation for this case ([RFC 3962 section 5](https://www.rfc-editor.org/rfc/rfc3962.html#section-5)). Reproduced with zero AES-128 key, IV, and plaintext: expected 66e94bd4ef8a2c3b884cfa59ca342b2e, actual f795bd4a52e29ed713d313fa20e98dbc. Standard ciphertext also decrypts incorrectly. Impact is bounded interoperability failure and incorrect plaintext when applications accept exactly one-block messages; no key recovery or memory corruption was demonstrated. EcbCs3 has the analogous double-operation branch. All eight supplied integration tests and two doctests passed; an added independent one-block interoperability test failed. Existing round-trip tests conceal the CBC defect because encryption and decryption share it. Certification is withheld pending correction or explicit rejection of the one-block case, with independent known-answer regression tests."""
 
 [[exemptions.curve25519-dalek]]
-version = "4.1.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.curve25519-dalek-derive]]
@@ -463,7 +454,7 @@ version = "0.7.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.der]]
-version = "0.8.2"
+version = "0.8.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.der_derive]]
@@ -1032,6 +1023,18 @@ criteria = "safe-to-deploy"
 [[exemptions.uninit]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.url]]
+version = "2.5.9"
+criteria = "safe-to-deploy"
+notes = """
+Automated exemption, not certification, for url 2.5.9; reviewed by codex. AI severity: MEDIUM; malicious: false. Findings remain unresolved and are accepted under --auto-exempt policy.
+
+Safe-to-deploy certification is withheld because the file URL parser now retains a host that the Windows path converter treats as a device namespace, changing the target of a bare drive-letter path to a raw volume.
+Confirmed findings:
+source-1:findings:1: src/parser.rs:521 and src/lib.rs:2725,3135–3174. Preserving an explicit `.` host before a bare drive-letter segment changes Windows `Url::to_file_path()` output from an ordinary drive path to a device-namespace path that targets the raw volume. A Windows application must accept an untrusted file URL, pass the converted path to a file-opening API, and have sufficient privileges for direct volume access. Under those conditions, ordinary file handling can expose raw volume contents. Windows behavior was assessed from source and documented API semantics. [Microsoft CreateFileW documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew#physical-disks-and-volumes) ()
+Review scope: 68944 original characters (2334 lines); 0 deleted-file bodies intentionally omitted (0 patch characters). Remaining review material: 68944 characters (2334 lines), 1 initial source tasks. Source limits: 240000 characters / 6000 lines. Coverage applies to the retained diff and deletion metadata.
+Review artifacts: /home/dmulder/code/himmelblau/.cargo-vet-review-q18z_bqo.review"""
 
 [[exemptions.urlencoding]]
 version = "2.1.3"
