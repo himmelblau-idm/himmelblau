@@ -12,8 +12,12 @@ import re
 import shlex
 import subprocess
 import sys
+import time
+import fcntl
 
-from ai_review import agent, clean, commit, git, review
+import ai_review
+
+from ai_review import agent, clean, commit, git, review, run_tests
 
 REPO = "himmelblau-idm/himmelblau"
 URL = "https://github.com/" + REPO
@@ -52,6 +56,8 @@ def save(path, data):
     tmp = path.with_suffix(".tmp")
     with tmp.open("w") as f:
         json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(path)
 
 
@@ -64,6 +70,9 @@ def checkout(root, branch):
                         "--init", "--recursive"], check=True)
         # A local checkout must not have a writable public remote.
         subprocess.run(["git", "-C", str(path), "remote", "remove", "origin"], check=True)
+    # Recover safely from interruption before remote removal.
+    if "origin" in git(path, "remote").splitlines():
+        git(path, "remote", "remove", "origin")
     clean(path)
     return path
 
@@ -76,8 +85,7 @@ def remote_head(branch):
 
 def prepare(a, root, state, journal):
     current = reports()
-    snapshot = {key: {"summary": r["summary"], "description": r["description"],
-                      "updated_at": r.get("updated_at")} for key, r in current.items()}
+    snapshot = {key: evidence(r) for key, r in current.items()}
     if state.get("reports") not in (None, snapshot):
         raise RuntimeError("Advisory backlog changed; start a fresh batch or reconcile manually")
     state["reports"] = snapshot
@@ -87,6 +95,7 @@ def prepare(a, root, state, journal):
         return
     for branch in BRANCHES:
         path = checkout(root, branch)
+        commands = a.ci_plan[branch] if getattr(a, "ci_plan", None) else a.ci
         job = state.setdefault("branches", {}).setdefault(branch, {})
         if not job:
             job["base"] = git(path, "rev-parse", "HEAD")
@@ -128,16 +137,24 @@ Report data:
         if any(x["status"] == "manual" for x in job["results"].values()):
             print(f"{branch}: manual findings remain; release blocked")
             continue
+        if job.get("ci") != commands:
+            job.pop("tested", None)
         if not job.get("tested"):
-            review(path, job["base"], a.review_provider or a.ai_provider,
-                   a.review_cli, a.rounds, a.ci)
+            try:
+                review(path, job["base"], a.review_provider or a.ai_provider,
+                       a.review_cli, a.rounds, commands)
+            finally:
+                # Preserve locally committed review progress on exhaustion or
+                # failed tests; an unclean tree still requires inspection.
+                job["head"] = git(path, "rev-parse", "HEAD")
+                save(journal, state)
             job["head"] = git(path, "rev-parse", "HEAD")
             save(journal, state)
-            for command in a.ci:
-                subprocess.run(shlex.split(command), cwd=path, check=True)
+            run_tests(path, commands)
             clean(path)
             if git(path, "rev-parse", "HEAD") != job["head"]:
                 raise RuntimeError("CI changed the tested commit")
+            job["ci"] = commands
             job["tested"] = job["head"]
             save(journal, state)
     print("Preparation complete; inspect the private journal and diffs before release.")
@@ -149,7 +166,7 @@ def preflight(root, state):
         raise RuntimeError("Advisory backlog changed")
     for key, report in current.items():
         old = state["reports"][key]
-        if any(report.get(field) != old.get(field) for field in ("summary", "description")):
+        if evidence(report) != old:
             raise RuntimeError("Advisory content changed")
     for branch in BRANCHES:
         job = state["branches"][branch]
@@ -172,62 +189,104 @@ def links(state):
         print(f"{branch}: {item.get('pr_url') or item.get('fork_url')}")
 
 
+def evidence(report):
+    # Exclude lifecycle timestamps and publication metadata, which legitimately
+    # change during acceptance/release. Retain every field used by remediation.
+    return {k: report.get(k) for k in ("summary", "description", "vulnerabilities", "cwe_ids")}
+
+
+def private_fork(report):
+    fork = report.get("temporary_private_fork")
+    if not fork:
+        return None
+    name = fork.get("full_name", "")
+    if (fork.get("private") is not True or
+            not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name) or
+            name == REPO or fork.get("html_url") != "https://github.com/" + name):
+        raise RuntimeError("Unexpected private fork")
+    return fork
+
+
 def release(a, root, state, journal):
-    if state.get("release"):
-        links(state)
-        raise RuntimeError("Release already started; inspect remote state and use publish after merging")
     current = preflight(root, state)
     if not current:
         raise RuntimeError("Empty batch")
-    if any(r["state"] != "draft" for r in current.values()):
-        raise RuntimeError("Accept validated triage reports in GitHub before release")
-    # Explicitly select the hosting advisory. Prefer one without external collaborators.
-    if a.host not in current:
-        raise RuntimeError("Specify --host GHSA-ID for the hosting advisory")
-    host = current[a.host]
-    fork = host.get("temporary_private_fork")
-    if not fork or fork.get("private") is not True:
-        raise RuntimeError("Create an empty temporary private fork in the hosting advisory first")
-    fork_name = fork["full_name"]
-    fork_url = fork["html_url"]
-    if fork_url != "https://github.com/" + fork_name or fork_name == REPO:
-        raise RuntimeError("Unexpected private fork URL")
-    print("WARNING: pushing may reveal ALL fixes to the hosting advisory collaborators.")
-    print("Prepare to merge immediately, release packages and publish every validated advisory.")
-    print("Merge from:", f"{URL}/security/advisories/{a.host}")
-    print("Fork:", fork_url)
+    host_id = state.get("host") or a.host
+    if host_id not in current or (a.host and a.host != host_id):
+        raise RuntimeError("Specify the original --host GHSA-ID")
+    print("All fixes will be visible to the hosting advisory collaborators.")
+    print("Hosting advisory:", f"{URL}/security/advisories/{host_id}")
     links(state)
-    if input("Type RELEASE ALL to start disclosure: ") != "RELEASE ALL":
+    if input("Type RELEASE ALL to start/resume disclosure: ") != "RELEASE ALL":
         raise RuntimeError("Release cancelled")
+    # Persist intent before any remote mutation, including asynchronous forks.
+    state["host"] = host_id
+    state.setdefault("release", {})
+    save(journal, state)
+    for key, report in current.items():
+        if report["state"] == "triage":
+            api(f"repos/{REPO}/security-advisories/{key}", "--method", "PATCH",
+                payload={"state": "draft"})
+        elif report["state"] != "draft":
+            raise RuntimeError("Unexpected advisory state")
+    host = advisory(host_id)
+    fork = private_fork(host)
+    if not fork:
+        # POST is safe to retry only after checking the advisory for a fork.
+        api(f"repos/{REPO}/security-advisories/{host_id}/forks", "--method", "POST")
+        for _ in range(60):
+            fork = private_fork(advisory(host_id))
+            if fork:
+                break
+            time.sleep(5)
+        if not fork:
+            raise RuntimeError("Fork pending; rerun release after it becomes available")
+    fork_name, fork_url = fork["full_name"], fork["html_url"]
+    if state.get("fork") not in (None, fork_name):
+        raise RuntimeError("Hosting fork changed")
+    state["fork"] = fork_name
+    save(journal, state)
+    print("Fork:", fork_url, flush=True)
     for branch in BRANCHES:
         job = state["branches"][branch]
         if job["head"] == job["base"]:
             continue
-        ref = "security-batch-" + branch
-        item = {"fork_url": fork_url, "ref": ref, "host": a.host}
-        state.setdefault("release", {})[branch] = item
+        ref = "security-batch-" + job["head"][:12] + "-" + branch
+        item = state["release"].setdefault(branch, {
+            "fork_url": fork_url, "ref": ref, "host": host_id})
         save(journal, state)
-        subprocess.run(["git", "-C", str(root / branch), "push",
-                        fork_url + ".git", "HEAD:refs/heads/" + ref], check=True)
-        print("URGENT: merge from", f"{URL}/security/advisories/{a.host}", flush=True)
+        remote = subprocess.check_output(
+            ["git", "ls-remote", fork_url + ".git", "refs/heads/" + ref], text=True)
+        if remote.strip() and remote.split()[0] != job["head"]:
+            raise RuntimeError("Remote branch differs from reviewed commit; refusing overwrite")
+        if not remote.strip():
+            subprocess.run(["git", "-C", str(root / branch), "push",
+                            fork_url + ".git", job["head"] + ":refs/heads/" + ref], check=True)
+        item["pushed"] = job["head"]
+        save(journal, state)
         print("Pushed branch:", fork_url + "/tree/" + ref, flush=True)
-        # Security forks may require PR creation in the advisory UI.
         try:
-            pr = api(f"repos/{fork_name}/pulls", "--method", "POST",
-                     payload={"title": "Coordinated security remediation",
-                              "head": ref, "base": branch})
+            # Reconcile an API response lost after successful PR creation.
+            prs = api(f"repos/{fork_name}/pulls?state=all&head={fork_name.split('/')[0]}:{ref}&base={branch}")
+            pr = next((p for p in prs if p["head"]["sha"] == job["head"]), None)
+            if pr is None:
+                pr = api(f"repos/{fork_name}/pulls", "--method", "POST",
+                         payload={"title": "Coordinated security remediation",
+                                  "head": ref, "base": branch})
             item["pr_url"] = pr["html_url"]
             save(journal, state)
             print("PR:", item["pr_url"], flush=True)
         except subprocess.CalledProcessError:
             print("Create the advisory PR manually targeting", branch, flush=True)
             print(fork_url + "/compare/" + branch + "..." + ref, flush=True)
-    print("IMMEDIATELY merge all advisory PRs, release patched packages, then run publish.")
+    state["release_complete"] = True
+    save(journal, state)
+    print("Merge all advisory PRs, release patched packages, then run publish.")
     links(state)
 
 
 def publish(root, state, journal):
-    if not state.get("release"):
+    if not state.get("release_complete"):
         raise RuntimeError("No recorded release")
     # Squash merges need manual verification; never infer release availability from a push.
     links(state)
@@ -259,17 +318,45 @@ def main():
     p.add_argument("--review-cli")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--ci", action="append", help="Local CI command, repeatable")
+    p.add_argument("--agent-image", help="Prebuilt confidential tooling container image (required for prepare)")
+    p.add_argument("--provider-env", type=Path, help="Private env file containing only provider credentials")
+    p.add_argument("--container-runtime", choices=["docker", "podman"], default="docker")
+    p.add_argument("--ci-plan", type=Path, help="JSON object mapping each branch to its complete local CI command list")
     p.add_argument("--host", help="Hosting advisory GHSA ID")
     a = p.parse_args()
+    if a.rounds < 1:
+        p.error("--rounds must be positive")
+    if a.ci_plan:
+        a.ci_plan = json.loads(a.ci_plan.read_text())
+        if (set(a.ci_plan) != set(BRANCHES) or any(
+                not isinstance(v, list) or not v or any(not isinstance(c, str) or not c.strip() for c in v)
+                for v in a.ci_plan.values())):
+            p.error("--ci-plan must map both supported branches to nonempty command lists")
+        if a.ci:
+            p.error("Choose --ci-plan or --ci")
     os.umask(0o077)
     root = a.workspace.expanduser().resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_mode & 0o077:
         raise RuntimeError("Workspace must be private (chmod 700)")
+    lock = (root / ".lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError("Another process owns this workspace")
     journal = root / "batch.json"
     state = json.loads(journal.read_text()) if journal.exists() else {}
     if a.action == "prepare":
-        if state.get("release"):
+        if not a.agent_image:
+            p.error("prepare requires --agent-image; agents and tests must run in containers")
+        ai_review.CONTAINER_IMAGE = a.agent_image
+        ai_review.CONTAINER_RUNTIME = a.container_runtime
+        if a.provider_env:
+            a.provider_env = a.provider_env.expanduser().resolve()
+            if a.provider_env.stat().st_mode & 0o077:
+                raise RuntimeError("Provider env file must be private (chmod 600)")
+        ai_review.PROVIDER_ENV = a.provider_env
+        if "release" in state:
             raise RuntimeError("Disclosure started; do not modify this batch")
         if not a.ci:
             a.ci = ["cargo fmt --all -- --check", "cargo build --all-features --all-targets",
@@ -293,6 +380,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (RuntimeError, ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         print("Stopped:", error, file=sys.stderr)
         sys.exit(1)
