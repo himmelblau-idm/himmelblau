@@ -43,6 +43,9 @@ class DaemonPackagingTests(unittest.TestCase):
         self.marker = self.root / "run/himmelblau-rpm-upgrade-restart"
         self.config = self.root / "etc/himmelblau/himmelblau.conf"
         self.config.parent.mkdir(parents=True)
+        self.unit = self.root / "usr/lib/systemd/system/himmelblaud.service"
+        self.unit.parent.mkdir(parents=True)
+        self.unit.write_text("[Service]\n")
         for command in ("systemctl", "systemd-detect-virt", "systemd-tmpfiles"):
             path = self.bin / command
             path.write_text("#!/usr/bin/python3\n" + MOCK)
@@ -59,6 +62,7 @@ class DaemonPackagingTests(unittest.TestCase):
         text = (SCRIPTS / name).read_text()
         text = text.replace("/run/systemd/system", str(self.systemd))
         text = text.replace("/etc/systemd/system/", str(self.root / "etc/systemd/system") + "/")
+        text = text.replace("/usr/lib/systemd/system/", str(self.unit.parent) + "/")
         text = text.replace("/run/himmelblau-rpm-upgrade-restart", str(self.marker))
         text = text.replace("/etc/himmelblau/himmelblau.conf", str(self.config))
         script = self.root / name
@@ -104,6 +108,34 @@ class DaemonPackagingTests(unittest.TestCase):
         result = self.run_script("postinst", "2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.marker.exists())
+
+    def test_upgrade_recovery_preserves_socket_activation_gate(self):
+        sockets = [
+            "himmelblaud.socket",
+            "himmelblaud-tasks.socket",
+            "himmelblaud-broker.socket",
+        ]
+        restart = ["systemctl", "restart", "himmelblaud.service", "himmelblaud-tasks.service"]
+        for activated in (False, True):
+            with self.subTest(socket_activated=activated):
+                (self.root / "calls").unlink(missing_ok=True)
+                self.marker.unlink(missing_ok=True)
+                self.unit.write_text(
+                    "[Service]\n" + ("Sockets=himmelblaud.socket\n" if activated else "")
+                )
+                result = self.run_script("postinst", "2")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.marker.exists())
+                calls = self.calls()
+                self.assertIn(restart, calls)
+                stop = ["systemctl", "stop", *sockets]
+                reset = ["systemctl", "reset-failed", *sockets]
+                if activated:
+                    self.assertNotIn(stop, calls)
+                    self.assertNotIn(reset, calls)
+                else:
+                    self.assertLess(calls.index(stop), calls.index(reset))
+                    self.assertLess(calls.index(reset), calls.index(restart))
 
     def test_posttrans_recovers_enabled_upgrade_once(self):
         self.marker.touch()
