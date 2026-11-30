@@ -41,6 +41,11 @@ class DaemonPackagingTests(unittest.TestCase):
         self.systemd = self.root / "run/systemd/system"
         self.systemd.mkdir(parents=True)
         self.marker = self.root / "run/himmelblau-rpm-upgrade-restart"
+        self.cmdline = self.root / "proc/cmdline"
+        self.cmdline.parent.mkdir()
+        self.cmdline.write_text("root=/dev/test ro\n")
+        self.live_dir = self.root / "run/live"
+        self.live_installer = self.root / ".live-installer"
         self.config = self.root / "etc/himmelblau/himmelblau.conf"
         self.config.parent.mkdir(parents=True)
         self.unit = self.root / "usr/lib/systemd/system/himmelblaud.service"
@@ -64,6 +69,9 @@ class DaemonPackagingTests(unittest.TestCase):
         text = text.replace("/etc/systemd/system/", str(self.root / "etc/systemd/system") + "/")
         text = text.replace("/usr/lib/systemd/system/", str(self.unit.parent) + "/")
         text = text.replace("/run/himmelblau-rpm-upgrade-restart", str(self.marker))
+        text = text.replace("/proc/cmdline", str(self.cmdline))
+        text = text.replace("/run/live", str(self.live_dir))
+        text = text.replace("/.live-installer", str(self.live_installer))
         text = text.replace("/etc/himmelblau/himmelblau.conf", str(self.config))
         script = self.root / name
         script.write_text(text)
@@ -108,6 +116,27 @@ class DaemonPackagingTests(unittest.TestCase):
         result = self.run_script("postinst", "2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.marker.exists())
+
+    def test_live_system_indicators_skip_upgrade_recovery(self):
+        for indicator in ("boot=live", "rd.live", "live_dir", "live_installer"):
+            with self.subTest(indicator=indicator):
+                self.cmdline.write_text("root=/dev/test ro\n")
+                if self.live_dir.exists():
+                    self.live_dir.rmdir()
+                self.live_installer.unlink(missing_ok=True)
+                (self.root / "calls").unlink(missing_ok=True)
+                if indicator == "live_dir":
+                    self.live_dir.mkdir()
+                elif indicator == "live_installer":
+                    self.live_installer.touch()
+                else:
+                    self.cmdline.write_text(f"root=/dev/test {indicator}\n")
+                result = self.run_script("postinst", "2")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.marker.exists())
+                self.assertFalse(
+                    any(call[:2] == ["systemctl", "restart"] for call in self.calls())
+                )
 
     def test_upgrade_recovery_preserves_socket_activation_gate(self):
         sockets = [
@@ -182,6 +211,35 @@ class DaemonPackagingTests(unittest.TestCase):
                 "himmelblaud-tasks.service",
             ],
             self.calls(),
+        )
+
+    def test_failed_config_restore_consumes_upgrade_marker(self):
+        self.marker.touch()
+        saved = Path(str(self.config) + ".rpmsave")
+        saved.write_text("[global]\n")
+        mv = self.bin / "mv"
+        mv.unlink()
+        mv.write_text("#!/bin/sh\nexit 1\n")
+        mv.chmod(0o755)
+
+        result = self.run_script("posttrans", "1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Failed to restore Himmelblau configuration", result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(saved.exists())
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.calls(), [])
+
+        # A later transaction may restore the file, but must not inherit the
+        # earlier transaction's permission to start stopped services.
+        mv.unlink()
+        mv.symlink_to("/usr/bin/mv")
+        result = self.run_script("posttrans", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.config.read_text(), "[global]\n")
+        self.assertEqual(
+            self.calls(),
+            [["systemctl", "try-restart", "himmelblaud.service", "himmelblaud-tasks.service"]],
         )
 
     def test_config_recovery_keeps_existing_try_restart(self):

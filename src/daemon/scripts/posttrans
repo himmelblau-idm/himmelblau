@@ -5,6 +5,13 @@ config_file="/etc/himmelblau/himmelblau.conf"
 saved_config="${config_file}.rpmsave"
 upgrade_restart_marker="/run/himmelblau-rpm-upgrade-restart"
 config_restored=0
+upgrade_restart=0
+
+# Consume this transaction's marker before configuration restoration can fail.
+if [ -f "$upgrade_restart_marker" ]; then
+    upgrade_restart=1
+    rm -f -- "$upgrade_restart_marker"
+fi
 
 # RPM creates .rpmsave after %post when an owned config is removed during an
 # upgrade, so recover the previous local configuration at transaction end.
@@ -21,8 +28,7 @@ fi
 # %preun. Older %preun scripts stop the newly started daemons, so recover once
 # the transaction is complete. The marker is only created for a live upgrade
 # where postinst was allowed to start services.
-if [ -f "$upgrade_restart_marker" ]; then
-    rm -f -- "$upgrade_restart_marker"
+if [ "$upgrade_restart" -eq 1 ]; then
     if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
         && systemctl is-enabled --quiet himmelblaud.service; then
         set -- himmelblaud.service
