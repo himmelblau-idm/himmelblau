@@ -121,3 +121,10 @@ link for account authorization to succeed. SSO assertions require new server
 events from each individual operation. Negative PAM checks reject unavailable
 services and unrelated PAM errors; intentional conversation cancellation is
 accepted only after observing an authentication denial.
+
+The pinned server uses explicit client registrations with exact redirect URIs and
+consented Graph/DRS permissions. Code redemption validates PKCE when advertised;
+legacy broker flows without a PKCE challenge remain supported. The server's
+regression suite also exercises unauthorized redirects/scopes, client-bound
+PRT bootstrap, and stalled/disconnected request bodies. These checks run in
+Mittelblau CI; the package tests continue to use the normal installed clients.
