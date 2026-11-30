@@ -188,11 +188,61 @@ class VMTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'permissive'):
                 policy.enforcing_domains()
 
-    def test_kernel_denial_fails_the_check(self):
-        entry = json.dumps({'MESSAGE': 'avc:  denied { write } scontext=system_u:system_r:himmelblaud_t:s0'})
-        with patch.object(policy.smoke, 'command', return_value=subprocess.CompletedProcess([], 0, entry)):
-            with self.assertRaisesRegex(RuntimeError, 'denial'):
-                policy.no_policy_denials(0)
+    def test_journal_binary_and_repeated_fields_preserve_denials(self):
+        denial = 'avc:  denied { write } scontext=system_u:system_r:himmelblaud_t:s0'
+        for message in (denial, list(denial.encode()), ['normal', list(denial.encode())],
+                        'apparmor="DENIED" profile="himmelblau-orchestrator-container"'):
+            with self.subTest(message=message):
+                entry = json.dumps({'MESSAGE': message})
+                with patch.object(policy.smoke, 'command', return_value=subprocess.CompletedProcess([], 0, entry)) as journal, patch.object(Path, 'exists', return_value=False):
+                    with self.assertRaisesRegex(RuntimeError, 'denial'):
+                        policy.no_policy_denials(0)
+                    self.assertIn('--all', journal.call_args.args)
+        entries = '\n'.join(json.dumps({'MESSAGE': message}) for message in
+                            (None, [], ['normal', None], 5, [256], [255, 0]))
+        with patch.object(policy.smoke, 'command', return_value=subprocess.CompletedProcess([], 0, entries)), patch.object(Path, 'exists', return_value=False):
+            policy.no_policy_denials(0)
+
+
+class HomeFixtureTests(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('home_fixture', smoke.ROOT / 'scripts/test_selinux_home_labels.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_socket_failure_resets_creation_context_and_removes_fixture_module(self):
+        home = self.fixture()
+        library = Mock()
+        library.setsockcreatecon.return_value = 0
+        commands, rules = [], []
+        read_text = Path.read_text
+        def semodule(args, **kwargs):
+            commands.append(args)
+            if args[1] == '-i':
+                rules.append(Path(args[2]).read_text())
+        with patch.object(home.Path, 'read_text', autospec=True, side_effect=lambda path: 'unconfined_u:unconfined_r:unconfined_t:s0' if str(path) == '/proc/self/attr/current' else read_text(path)), patch.object(home.ctypes, 'CDLL', return_value=library), patch.object(home.subprocess, 'run', side_effect=semodule), patch.object(home.socket, 'socket', side_effect=PermissionError('fixture failed')):
+            with self.assertRaises(PermissionError):
+                with home.daemon_peer_socket():
+                    self.fail('Socket creation must fail')
+        self.assertEqual(library.setsockcreatecon.call_args_list[-1].args, (None,))
+        self.assertEqual([args[1] for args in commands], ['-i', '-r'])
+        self.assertEqual(Path(commands[0][2]).stem, commands[1][2])
+        # Fixture-only access must never grant the task/daemon more permissions.
+        self.assertTrue(rules[0].startswith('(allow unconfined_t himmelblaud_t '))
+        self.assertEqual(rules[0].count('(allow'), 1)
+        self.assertNotIn('connectto', rules[0])
+        self.assertNotIn('himmelblaud_tasks_t', rules[0])
+
+    def test_confined_fixture_fails_before_installing_policy(self):
+        home = self.fixture()
+        with patch.object(home.Path, 'read_text', return_value='system_u:system_r:init_t:s0'), patch.object(home.subprocess, 'run') as command:
+            with self.assertRaisesRegex(RuntimeError, 'unconfined_t'):
+                with home.fixture_socket_permission():
+                    self.fail('Confined fixture must not install policy')
+            command.assert_not_called()
 
 
 if __name__ == '__main__':
