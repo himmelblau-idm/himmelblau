@@ -2,7 +2,6 @@
 """Probe the packaged services without enrollment, credentials, or login."""
 
 from pathlib import Path
-import ctypes
 import subprocess
 import sys
 import time
@@ -53,23 +52,21 @@ def healthy():
 
 
 def nss():
-    """Load the installed NSS module and exercise glibc without tenant credentials."""
-    # getent alone can silently treat a missing/broken NSS module as an empty
-    # directory. Require the loader and the passwd/group entry points first.
-    module = ctypes.CDLL("libnss_himmelblau.so.2")
-    for database, prefix in (("passwd", "pw"), ("group", "gr")):
-        for operation in (f"set{prefix}ent", f"get{prefix}ent_r", f"end{prefix}ent",
-                          f"get{prefix}nam_r", "getgrgid_r" if prefix == "gr" else "getpwuid_r"):
-            getattr(module, "_nss_himmelblau_" + operation)
-        # Force this backend so files/systemd cannot hide a module crash.
-        result = command("getent", "-s", "himmelblau", database, timeout=30)
-        if result.stdout.strip():
-            raise RuntimeError("Unexpected identities in an unenrolled container")
-        # Also check the installed nsswitch configuration preserves local users.
-        result = command("getent", database, "root", timeout=30)
-        fields = result.stdout.strip().split(":")
-        if len(fields) < 3 or fields[0] != "root" or fields[2] != "0":
-            raise RuntimeError("Local root lookup failed: " + repr(result.stdout))
+    """Resolve the live smoke-test account and its synthetic primary group."""
+    account = "tux@himmelblau-idm.org"
+    records = {}
+    for database, field_count in (("passwd", 7), ("group", 4)):
+        result = command("getent", database, account, timeout=60)
+        print(result.stdout, end="", flush=True)
+        lines = result.stdout.splitlines()
+        if len(lines) != 1:
+            raise RuntimeError(f"Expected one {database} record for {account}: {result.stdout!r}")
+        fields = lines[0].split(":")
+        if len(fields) != field_count or fields[0] != account or not fields[2].isdigit():
+            raise RuntimeError(f"Invalid {database} record for {account}: {result.stdout!r}")
+        records[database] = fields
+    if not records["passwd"][3].isdigit() or records["passwd"][3] != records["group"][2]:
+        raise RuntimeError("User primary GID does not match the synthetic primary group")
 
 
 def main():
@@ -80,7 +77,7 @@ def main():
     elif sys.argv[1] == "services":
         config = Path("/etc/himmelblau/himmelblau.conf")
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\n")
+        config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\ncn_name_mapping = false\n")
         command("systemctl", "daemon-reload")
         command("systemctl", "start", *SERVICES, timeout=120)
         healthy()
@@ -102,4 +99,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 

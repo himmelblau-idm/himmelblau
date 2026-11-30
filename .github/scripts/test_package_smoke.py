@@ -7,52 +7,45 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from unittest.mock import Mock
 
 import package_smoke as smoke
 import package_smoke_guest as guest
 
 
 class SmokeTests(unittest.TestCase):
-    def test_nss_requires_installed_module_and_real_entry_points(self):
-        symbols = ['_nss_himmelblau_' + name for name in (
-            'setpwent', 'getpwent_r', 'endpwent', 'getpwnam_r', 'getpwuid_r',
-            'setgrent', 'getgrent_r', 'endgrent', 'getgrnam_r', 'getgrgid_r')]
-        module = Mock(spec=symbols)
-        def command(*args, **kwargs):
-            self.assertEqual(kwargs['timeout'], 30)
-            output = 'root:x:0:0:root:/root:/bin/sh\n' if args[-1] == 'root' else ''
-            return subprocess.CompletedProcess(args, 0, output)
-        with patch.object(guest.ctypes, 'CDLL', return_value=module) as load, patch.object(guest, 'command', side_effect=command) as run:
+    def test_nss_resolves_live_user_and_matching_primary_group(self):
+        outputs = ['tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n',
+                   'tux@himmelblau-idm.org:x:12345:\n']
+        with patch.object(guest, 'command', side_effect=[subprocess.CompletedProcess([], 0, o) for o in outputs]) as run:
             guest.nss()
-        load.assert_called_once_with('libnss_himmelblau.so.2')
-        self.assertEqual(run.call_count, 4)
-        run.assert_any_call('getent', '-s', 'himmelblau', 'passwd', timeout=30)
-        run.assert_any_call('getent', '-s', 'himmelblau', 'group', timeout=30)
+        self.assertEqual(run.call_args_list, [
+            unittest.mock.call('getent', 'passwd', 'tux@himmelblau-idm.org', timeout=60),
+            unittest.mock.call('getent', 'group', 'tux@himmelblau-idm.org', timeout=60)])
 
-    def test_nss_rejects_missing_module_or_entry_point(self):
-        for error in (OSError('missing dependency'), AttributeError('missing symbol')):
-            with self.subTest(error=error), patch.object(guest.ctypes, 'CDLL', side_effect=error), patch.object(guest, 'command') as run:
-                with self.assertRaises(type(error)):
+    def test_nss_rejects_missing_user_or_group_and_timeouts(self):
+        passwd = subprocess.CompletedProcess([], 0, 'tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n')
+        for error in (subprocess.CalledProcessError(2, 'getent'), subprocess.TimeoutExpired('getent', 60)):
+            for prefix in ([], [passwd]):
+                with self.subTest(error=error, group=bool(prefix)), patch.object(guest, 'command', side_effect=prefix + [error]):
+                    with self.assertRaises(type(error)):
+                        guest.nss()
+
+    def test_nss_rejects_empty_wrong_or_malformed_records(self):
+        valid_passwd = 'tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n'
+        cases = [('', ''), ('root:x:0:0:root:/root:/bin/bash\n', ''),
+                 (valid_passwd * 2, ''), ('tux@himmelblau-idm.org:x:invalid:12345:Tux:/home/tux:/bin/bash\n', ''),
+                 (valid_passwd, ''), (valid_passwd, 'root:x:0:\n'),
+                 (valid_passwd, 'tux@himmelblau-idm.org:x:other:\n')]
+        for passwd, group in cases:
+            with self.subTest(passwd=passwd, group=group), patch.object(guest, 'command', side_effect=[subprocess.CompletedProcess([], 0, o) for o in (passwd, group)]):
+                with self.assertRaises(RuntimeError):
                     guest.nss()
-                run.assert_not_called()
-        with patch.object(guest.ctypes, 'CDLL', return_value=SimpleNamespace()), patch.object(guest, 'command') as run:
-            with self.assertRaises(AttributeError):
-                guest.nss()
-            run.assert_not_called()
 
-    def test_nss_rejects_crash_timeout_or_unexpected_identity(self):
-        for error in (subprocess.CalledProcessError(-11, 'getent'), subprocess.TimeoutExpired('getent', 30)):
-            with self.subTest(error=error), patch.object(guest.ctypes, 'CDLL'), patch.object(guest, 'command', side_effect=error):
-                with self.assertRaises(type(error)):
-                    guest.nss()
-        with patch.object(guest.ctypes, 'CDLL'), patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, 'unexpected')):
-            with self.assertRaisesRegex(RuntimeError, 'Unexpected identities'):
-                guest.nss()
-
-    def test_nss_rejects_broken_local_fallback(self):
-        with patch.object(guest.ctypes, 'CDLL'), patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, '')):
-            with self.assertRaisesRegex(RuntimeError, 'root lookup failed'):
+    def test_nss_rejects_mismatched_primary_gid(self):
+        outputs = ['tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n',
+                   'tux@himmelblau-idm.org:x:67890:\n']
+        with patch.object(guest, 'command', side_effect=[subprocess.CompletedProcess([], 0, o) for o in outputs]):
+            with self.assertRaisesRegex(RuntimeError, 'primary GID'):
                 guest.nss()
 
     def test_stable_pr_only_and_exact_two_targets(self):
@@ -157,4 +150,5 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 

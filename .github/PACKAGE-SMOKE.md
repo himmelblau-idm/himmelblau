@@ -16,17 +16,25 @@ container with private cgroups and runtime tmpfs mounts. No service overrides
 are supplied. The probe uses software-backed keys without enrollment or login,
 starts the daemon/tasks service, checks `aad-tool status` for `working!`, rejects
 automatic restarts, and exercises restart and stop/start. Before and after the
-lifecycle checks it loads the installed NSS library (including its dependencies),
-requires the passwd/group enumeration and lookup symbols, runs bounded
-`getent -s himmelblau passwd` and `getent -s himmelblau group` enumerations,
-and verifies local root passwd/group lookups still work. The unenrolled directory
-must be empty. This catches missing libraries, missing entry points and crashes;
-empty enumeration alone does not prove successful daemon communication or tenant
-identity resolution. Diagnostics are
+lifecycle checks it runs these exact lookups through the installed NSS configuration:
+
+```sh
+getent passwd tux@himmelblau-idm.org
+getent group tux@himmelblau-idm.org
+```
+
+Both must succeed within 60 seconds and return exactly one record with the
+requested name. The passwd primary GID must match the synthetic primary group's
+GID. The test configures `domain = himmelblau-idm.org`, `hsm_type = soft`, and
+`cn_name_mapping = false` so the returned names retain their domain. No local
+users, groups, mock daemon responses or cache records are seeded. This depends
+on network access and the live test account remaining resolvable in that tenant;
+a lookup failure fails the smoke test. It does not require a password or login.
+Diagnostics are
 uploaded on failure; container cleanup runs even if a step fails.
 
 This is a deliberately small regression check, not full distro certification.
-It does **not** test upgrades, NSS tenant lookups, authentication, hardware TPMs,
+It does **not** test upgrades, authentication, hardware TPMs,
 host SELinux enforcement, immutable systems, other distros, or ARM. A passing
 container test does not establish that all host integration works.
 
@@ -48,4 +56,5 @@ python3 -m py_compile .github/scripts/package_smoke.py .github/scripts/package_s
 Full smoke runs require a disposable Linux x86_64 host with Docker and rootful
 Podman. They execute candidate package scripts and should not run on a personal
 workstation. CI performs the expensive runs only for stable-targeted PRs.
+
 
