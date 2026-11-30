@@ -1040,7 +1040,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "mittelblau"
 version = "0.1.0"
-source = "git+https://github.com/himmelblau-idm/mittelblau?rev=d39004d108efbb6f0d7f461ab086d15a06ec2b79#d39004d108efbb6f0d7f461ab086d15a06ec2b79"
+source = "git+https://github.com/himmelblau-idm/mittelblau?rev=d1f92ee966998c4522b40e2e5288fd786a8dc7fb#d1f92ee966998c4522b40e2e5288fd786a8dc7fb"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
