@@ -13,6 +13,37 @@ import package_smoke_guest as guest
 
 
 class SmokeTests(unittest.TestCase):
+    def test_authentication_uses_candidate_pam_broker_and_sso_packages(self):
+        self.assertEqual(smoke.AUTH_PACKAGES, {
+            'himmelblau', 'nss-himmelblau', 'pam-himmelblau',
+            'himmelblau-broker', 'himmelblau-sso',
+        })
+        for target in smoke.TARGETS:
+            recipe = smoke.runtime_containerfile(target, authentication=True)
+            self.assertNotIn('python3-cryptography', recipe)
+            self.assertIn('dbus-x11', recipe)
+
+    def test_authentication_disconnects_network_before_configuring_or_logging_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / 'packages'
+            artifacts.mkdir()
+            (artifacts / 'blaud').write_bytes(b'CI executable')
+            for name in smoke.AUTH_PACKAGES:
+                (artifacts / (name + '.deb')).write_bytes(b'candidate')
+            with patch.object(smoke, 'run') as run, patch.object(smoke.subprocess, 'run'):
+                smoke.smoke('ubuntu26.04', artifacts, root / 'logs', authentication=True)
+            calls = [c.args for c in run.call_args_list]
+            install = next(i for i, c in enumerate(calls) if 'apt-get' in c)
+            disconnect = next(i for i, c in enumerate(calls) if c[:3] == ('podman', 'network', 'disconnect'))
+            setup = next(i for i, c in enumerate(calls) if '/smoke/auth_smoke_setup.py' in c)
+            auth = next(i for i, c in enumerate(calls) if '/smoke/auth_smoke_guest.py' in c)
+            self.assertLess(install, disconnect)
+            self.assertLess(disconnect, setup)
+            self.assertLess(setup, auth)
+            self.assertFalse(any('/smoke/package_smoke_guest.py' in c and 'services' in c for c in calls))
+            self.assertTrue((root / 'logs/passed').exists())
+
     def test_nss_resolves_live_user_without_group_cache(self):
         output = 'tux@himmelblau-idm.org:x:861796083:861796083::/home/tux@himmelblau-idm.org:/bin/bash\n'
         with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, output)) as run:

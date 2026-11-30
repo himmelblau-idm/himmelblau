@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Configure the fake Entra service inside a disposable, disconnected smoke guest."""
+
+import json
+from pathlib import Path
+import subprocess
+
+
+def main():
+    # Refuse accidental use on a workstation. The orchestrator disconnects the
+    # guest from its Podman network before invoking this script.
+    assert Path("/run/.containerenv").exists(), "requires a Podman smoke container"
+    routes = Path("/proc/net/route").read_text().splitlines()[1:]
+    assert not any(line.split()[1] == "00000000" for line in routes), "guest still has a default route"
+    ipv6 = Path("/proc/net/ipv6_route").read_text().splitlines()
+    assert not any(line.split()[0] == "0" * 32 and line.split()[1] == "00"
+                   and line.split()[-1] != "lo" for line in ipv6), "guest still has an IPv6 default route"
+    pki = Path("/run/fake-entra")
+    subprocess.run(["/packages/blaud", "pki", str(pki)], check=True, timeout=120)
+    hosts_config = json.loads((pki / "fixture.json").read_text())["hosts"]
+    if Path("/usr/sbin/update-ca-certificates").exists():
+        anchor = Path("/usr/local/share/ca-certificates/himmelblau-ci.crt")
+        update = "update-ca-certificates"
+    else:
+        anchor = Path("/etc/pki/ca-trust/source/anchors/himmelblau-ci.crt")
+        update = "update-ca-trust"
+    anchor.write_bytes((pki / "ca.pem").read_bytes())
+    subprocess.run([update], check=True, timeout=30)
+    with Path("/etc/hosts").open("a") as hosts:
+        hosts.write("\n127.0.0.1 " + " ".join(hosts_config) + "\n")
+    Path("/etc/systemd/system/blaud.service").write_text(
+        "[Unit]\nDescription=CI-only blaud\n[Service]\n"
+        "ExecStart=/packages/blaud serve /run/fake-entra\n")
+    Path("/etc/himmelblau").mkdir(exist_ok=True)
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+    subprocess.run(["systemctl", "start", "blaud"], check=True, timeout=30)
+
+
+if __name__ == "__main__":
+    main()

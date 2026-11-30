@@ -16,6 +16,7 @@ TARGETS = {
     "fedora44": ("fedora43", "docker.io/fedora:44", "rpm"),
 }
 PACKAGES = {"himmelblau", "nss-himmelblau"}
+AUTH_PACKAGES = PACKAGES | {"pam-himmelblau", "himmelblau-broker", "himmelblau-sso"}
 
 
 def run(*args, timeout=900, check=True):
@@ -42,8 +43,9 @@ def load_generator(path):
     return module
 
 
-def build(target, artifacts):
+def build(target, artifacts, authentication=False):
     _, _, fmt = TARGETS[target]
+    wanted = AUTH_PACKAGES if authentication else PACKAGES
     image = "himmelblau-smoke-build-" + target
     artifacts.mkdir(parents=True, exist_ok=False)
     # A clean CI checkout prevents stale packages from masquerading as this PR.
@@ -58,39 +60,53 @@ def build(target, artifacts):
         try:
             run("docker", "build", "--platform", "linux/amd64", "-t", image, "-f", dockerfile, ROOT, timeout=5400)
             run("docker", "run", "--rm", "--platform", "linux/amd64", "-v", str(ROOT) + ":/himmelblau", image, timeout=12600)
+            if authentication:
+                run("docker", "run", "--rm", "--platform", "linux/amd64", "-v", str(ROOT) + ":/himmelblau",
+                    "-w", "/himmelblau", "--entrypoint", "cargo", image, "build", "--locked", "--release",
+                    "--manifest-path", "tests/blaud/Cargo.toml", "--target-dir", "target/blaud", timeout=1800)
+                shutil.copyfile(ROOT / "target/blaud/release/blaud", artifacts / "blaud")
+                (artifacts / "blaud").chmod(0o755)
             found = set()
             for path in sorted(output.glob("*." + fmt)):
                 query = ["dpkg-deb", "--field", "/source/" + str(path.relative_to(ROOT)), "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/source/" + str(path.relative_to(ROOT))]
                 name = subprocess.check_output(["docker", "run", "--rm", "--network", "none", "-v", str(ROOT) + ":/source:ro", "--entrypoint", query[0], image, *query[1:]], text=True, timeout=30).strip()
-                if name in PACKAGES:
+                if name in wanted:
                     if name in found:
                         raise ValueError("Duplicate package: " + name)
                     found.add(name)
                     shutil.copyfile(path, artifacts / path.name)
-            if found != PACKAGES:
-                raise ValueError("Missing daemon/NSS packages: " + repr(PACKAGES - found))
+            if found != wanted:
+                raise ValueError("Missing candidate packages: " + repr(wanted - found))
         finally:
             run("docker", "image", "rm", "-f", image, check=False, timeout=60)
 
 
-def runtime_containerfile(target):
+def runtime_containerfile(target, authentication=False):
     _, image, fmt = TARGETS[target]
     install = ("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates python3" if fmt == "deb" else "dnf -y install systemd dbus ca-certificates python3 && dnf clean all")
+    if authentication:
+        install += (" && apt-get install -y --no-install-recommends dbus-x11 util-linux" if fmt == "deb"
+                    else " && dnf -y install dbus-x11 util-linux && dnf clean all")
     return (f"FROM {image}\nRUN {install}\n"
             "RUN rm -f /etc/machine-id /var/lib/dbus/machine-id /usr/sbin/policy-rc.d && touch /etc/machine-id\n"
             "STOPSIGNAL SIGRTMIN+3\nCMD [\"/usr/lib/systemd/systemd\"]\n")
 
 
-def smoke(target, artifacts, diagnostics):
+def smoke(target, artifacts, diagnostics, authentication=False):
     _, _, fmt = TARGETS[target]
     name = "himmelblau-smoke-" + target
     image = name + ":runtime"
     diagnostics.mkdir(parents=True, exist_ok=True)
     context = diagnostics / "image"
     context.mkdir()
-    (context / "Containerfile").write_text(runtime_containerfile(target))
+    (context / "Containerfile").write_text(runtime_containerfile(target, authentication))
     packages = sorted(artifacts.glob("*." + fmt))
-    if len(packages) != len(PACKAGES):
+    wanted = AUTH_PACKAGES if authentication else PACKAGES
+    if authentication and not (artifacts / "blaud").is_file():
+        raise ValueError("Missing CI-only blaud executable")
+    if len(packages) != len(wanted):
+        if authentication:
+            raise ValueError("Expected exactly the five authentication candidate packages")
         raise ValueError("Expected exactly the two candidate packages")
     try:
         run("podman", "build", "-t", image, context)
@@ -99,9 +115,23 @@ def smoke(target, artifacts, diagnostics):
         paths = ["/packages/" + p.name for p in packages]
         command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *paths] if fmt == "deb" else ["dnf", "install", "-y", *paths]
         run("podman", "exec", name, *command)
-        run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
-        (diagnostics / "passed").write_text("Package installation, service lifecycle and basic NSS checks passed\n")
+        if authentication:
+            # Install dependencies before removing all external networking. All
+            # Entra hosts resolve to loopback, with normal TLS validation.
+            run("podman", "network", "disconnect", "podman", name)
+            run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py")
+            run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", timeout=660)
+            message = "Authentication integration checks passed\n"
+        else:
+            run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
+            message = "Package installation, service lifecycle and basic NSS checks passed\n"
+        (diagnostics / "passed").write_text(message)
     finally:
+        if authentication:
+            try:
+                run("podman", "cp", name + ":/run/fake-entra/events.json", diagnostics / "auth-events.json", check=False, timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                print("Authentication diagnostic collection failed:", error)
         for label, args in [("container", ["inspect", name]), ("logs", ["logs", name]), ("journal", ["exec", name, "journalctl", "--no-pager", "-b", "-n", "2000"]), ("units", ["exec", name, "systemctl", "--no-pager", "status", "himmelblaud", "himmelblaud-tasks"])]:
             try:
                 with (diagnostics / (label + ".log")).open("w") as log:
@@ -115,12 +145,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["build", "smoke"])
     parser.add_argument("target", choices=TARGETS)
+    parser.add_argument("--authentication", action="store_true", help="Test TAP, Hello and native SSO with fake Entra")
     args = parser.parse_args()
     artifacts = (ROOT / "smoke-artifacts").resolve()
     if args.command == "build":
-        build(args.target, artifacts)
+        build(args.target, artifacts, args.authentication)
     else:
-        smoke(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
+        smoke(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve(), args.authentication)
 
 
 if __name__ == "__main__":

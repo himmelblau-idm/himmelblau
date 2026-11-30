@@ -1,0 +1,14 @@
+[package]
+name = "blaud"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "CI-only Entra wire fixture for Himmelblau authentication tests"
+license = "GPL-3.0-or-later"
+
+# Deliberately separate from the production workspace and its package builds.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+mittelblau = { git = "https://github.com/himmelblau-idm/mittelblau", rev = "8182c519710b56f19a404b98f59b08047cb34a74", features = ["ci"] }
