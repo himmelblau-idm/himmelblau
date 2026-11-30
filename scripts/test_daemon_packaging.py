@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise daemon maintainer-script configuration and upgrade ordering in isolation."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,10 @@ import sys
 import tempfile
 import unittest
 
-import gen_rpm_spec
+MODULE_PATH = Path(__file__).with_name("gen_rpm_spec.py")
+SPEC = importlib.util.spec_from_file_location("gen_rpm_spec", MODULE_PATH)
+gen_rpm_spec = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(gen_rpm_spec)
 
 try:
     import tomllib
