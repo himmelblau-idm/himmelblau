@@ -40,9 +40,14 @@ def persistent():
     with sqlite3.connect(f'file:{DB}?mode=ro', uri=True) as db:
         if db.execute('PRAGMA integrity_check').fetchone() != ('ok',):
             raise RuntimeError('Cache database integrity check failed')
-        keys = db.execute('SELECT key, value FROM hsm_data_t ORDER BY key').fetchall()
-    if not keys:
-        raise RuntimeError('The baseline did not initialize persistent HSM keys')
+        # Startup keys live in hsm_int_t. Tagged enrollment keys in hsm_data_t
+        # may legitimately be absent before the first authenticated login.
+        internal = db.execute('SELECT key, value FROM hsm_int_t ORDER BY key').fetchall()
+        tagged = db.execute('SELECT key, value FROM hsm_data_t ORDER BY key').fetchall()
+    if not {'mk', 'hmac'}.issubset(key for key, _ in internal):
+        raise RuntimeError('The baseline did not initialize persistent machine and HMAC keys')
+    keys = [(table + ':' + key, value) for table, rows in
+            [('hsm_int_t', internal), ('hsm_data_t', tagged)] for key, value in rows]
     pin = next((p for name in ('hsm-pin-nopcr.enc', 'hsm-pin.enc', 'hsm-pin')
                 if (p := PIN_DIRECTORY / name).is_file()), None)
     if pin is None:
@@ -114,3 +119,4 @@ if __name__ == '__main__':
         verify(scenario == 'disabled', sys.argv[3])
     else:
         raise ValueError('Unknown upgrade action')
+

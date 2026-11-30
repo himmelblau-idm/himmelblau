@@ -67,8 +67,10 @@ class UpgradeTests(unittest.TestCase):
             root = Path(directory)
             dbpath = root / 'cache.db'
             with sqlite3.connect(dbpath) as db:
+                db.execute('CREATE TABLE hsm_int_t (key TEXT, value BLOB)')
+                db.executemany('INSERT INTO hsm_int_t VALUES (?, ?)',
+                               [('mk', b'wrapped-machine'), ('hmac', b'wrapped-hmac')])
                 db.execute('CREATE TABLE hsm_data_t (key TEXT, value BLOB)')
-                db.execute('INSERT INTO hsm_data_t VALUES (?, ?)', ('machine', b'wrapped-key'))
             config = root / 'config'
             config.write_text('[global]')
             pin = root / 'hsm-pin-nopcr.enc'
@@ -77,6 +79,22 @@ class UpgradeTests(unittest.TestCase):
                 before = upgrade.persistent()
                 pin.write_bytes(b'ciphertext-2')
                 self.assertTrue(upgrade.preserved(before, upgrade.persistent()))
+                # Tagged keys are optional at startup, but must be retained once
+                # present, even if a tag happens to match an internal key name.
+                with sqlite3.connect(dbpath) as db:
+                    db.execute('INSERT INTO hsm_data_t VALUES (?, ?)', ('mk', b'enrollment-key'))
+                enrolled = upgrade.persistent()
+                self.assertEqual(len(enrolled['keys']), 3)
+                with sqlite3.connect(dbpath) as db:
+                    db.execute('DELETE FROM hsm_data_t')
+                self.assertFalse(upgrade.preserved(enrolled, upgrade.persistent()))
+                with sqlite3.connect(dbpath) as db:
+                    db.execute("UPDATE hsm_int_t SET value = ? WHERE key = 'mk'", (b'replaced-machine',))
+                self.assertFalse(upgrade.preserved(before, upgrade.persistent()))
+                with sqlite3.connect(dbpath) as db:
+                    db.execute("DELETE FROM hsm_int_t WHERE key = 'hmac'")
+                with self.assertRaisesRegex(RuntimeError, 'machine and HMAC'):
+                    upgrade.persistent()
 
     def test_disabled_service_started_by_upgrade_is_a_failure(self):
         with patch.object(upgrade.guest, 'command', side_effect=[subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)]):
@@ -111,3 +129,4 @@ class VMTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
