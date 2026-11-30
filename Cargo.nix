@@ -10408,14 +10408,9 @@ rec {
       };
       "kanidm_lib_crypto" = rec {
         crateName = "kanidm_lib_crypto";
-        version = "1.12.0";
+        version = "1.12.2";
         edition = "2021";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/kanidm/kanidm.git";
-          rev = "a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d";
-          sha256 = "1a86yclnajq9b6vjbfws74f6s1hf7mqwgfh16iw357080c3wc9l5";
-        };
+        sha256 = "03qhvncx6hzx4vd6svjcnw340bs2f4am5knh2n74wbr121qdk5rs";
         dependencies = [
           {
             name = "base64";
@@ -10474,14 +10469,9 @@ rec {
       };
       "kanidm_lib_file_permissions" = rec {
         crateName = "kanidm_lib_file_permissions";
-        version = "1.12.0";
+        version = "1.12.2";
         edition = "2021";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/kanidm/kanidm.git";
-          rev = "a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d";
-          sha256 = "1a86yclnajq9b6vjbfws74f6s1hf7mqwgfh16iw357080c3wc9l5";
-        };
+        sha256 = "1agfr8334affph7dgk20vd6ln9giy5mwyhz0z3ij6krl11hxsgpb";
         authors = [
           "William Brown <william@blackhats.net.au>"
           "James Hodgkinson <james@terminaloutcomes.com>"
@@ -10497,14 +10487,9 @@ rec {
       };
       "kanidm_utils_users" = rec {
         crateName = "kanidm_utils_users";
-        version = "1.12.0";
+        version = "1.12.2";
         edition = "2021";
-        workspace_member = null;
-        src = pkgs.fetchgit {
-          url = "https://github.com/kanidm/kanidm.git";
-          rev = "a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d";
-          sha256 = "1a86yclnajq9b6vjbfws74f6s1hf7mqwgfh16iw357080c3wc9l5";
-        };
+        sha256 = "1jx10frqkvy0vsdczlamnbw4v015pq4n35j94p8g052442lpn4ws";
         authors = [
           "William Brown <william@blackhats.net.au>"
           "James Hodgkinson <james@terminaloutcomes.com>"
@@ -10921,9 +10906,9 @@ rec {
       };
       "libkrimes" = rec {
         crateName = "libkrimes";
-        version = "0.2.0";
+        version = "0.2.1";
         edition = "2024";
-        sha256 = "0p6k3z8y2l6csjcv8hl56gkj4zmn03yvkp0y7zgpljglzva3habd";
+        sha256 = "0l9dpmkqqg5f1lnvyyb41d5f1xjla0101yz1cqna4c0hcr52z38k";
         authors = [
           "William Brown <william@blackhats.net.au>"
         ];
@@ -11037,10 +11022,6 @@ rec {
           {
             name = "uzers";
             packageId = "uzers";
-          }
-          {
-            name = "walkdir";
-            packageId = "walkdir";
           }
         ];
         devDependencies = [
