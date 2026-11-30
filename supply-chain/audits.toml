@@ -394,6 +394,11 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.4.1 -> 0.5.0"
 
+[[audits.cookie]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "0.18.1 -> 0.18.3"
+
 [[audits.cosey]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -573,6 +578,11 @@ delta = "0.1.6 -> 0.1.9"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.1.9 -> 0.1.10"
+
+[[audits.form_urlencoded]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
 
 [[audits.fs2]]
 who = "David Mulder <dmulder@samba.org>"
@@ -1874,6 +1884,20 @@ who = "Codex (automated via codex CLI)"
 criteria = "safe-to-deploy"
 version = "0.1.7"
 
+[[audits.ucd-trie]]
+who = "Codex"
+criteria = "safe-to-deploy"
+delta = "0.1.7 -> 0.1.8"
+notes = """
+Reviewed the published source delta, manifests, and changed-file inventory.
+Runtime logic only replaces two std::u8::MAX references with u8::MAX.
+The remaining source changes update generated Unicode category tables from
+16.0.0 to 18.0.0. Validated all 36 category arrays contain only numeric ranges,
+ordered without overlap and bounded by 0x10ffff. No runtime dependencies or
+build scripts were added. Dependency lockfile changes are confined to the
+crate's development graph. No new unsafe code or runtime I/O was introduced.
+"""
+
 [[audits.universal-hash]]
 who = "Codex (automated via codex CLI)"
 criteria = "safe-to-deploy"
@@ -1963,6 +1987,24 @@ delta = "1.0.4 -> 1.0.6"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "6.0.3 -> 8.0.2"
+
+[[audits.x509-cert]]
+who = "Codex"
+criteria = "safe-to-deploy"
+delta = "0.3.0 -> 0.3.1"
+notes = """
+Reviewed production source changes, manifests, documentation changes, and CRL
+regressions. CRL construction now uses the signer's own SubjectKeyIdentifier,
+deriving one from its public key only when absent, instead of copying its
+parent's AuthorityKeyIdentifier. Tests cover distinct parent/signing keys and
+preservation of a short SKI. Other production changes generalize impl_newtype
+with bounded type parameters and preserve trailing-data errors using explicit
+conversion. Documentation URLs and RSA examples are updated. There are no new
+production dependencies, build scripts, unsafe blocks, or runtime I/O paths;
+manifest changes raise the MSRV and update development dependencies.
+This delta does not certify the full crate or resolve the remaining 0.3.0
+findings documented in its existing exemption.
+"""
 
 [[audits.x509-parser]]
 who = "David Mulder <dmulder@samba.org>"
@@ -3435,45 +3477,3 @@ criteria = "safe-to-deploy"
 user-id = 6743 # Ed Page (epage)
 start = "2023-02-22"
 end = "2026-09-11"
-
-[[audits.cookie]]
-who = "Codex (automated via Azure OpenAI)"
-criteria = "safe-to-deploy"
-delta = "0.18.1 -> 0.18.3"
-
-[[audits.form_urlencoded]]
-who = "Codex (automated via codex CLI)"
-criteria = "safe-to-deploy"
-delta = "1.2.2 -> 1.2.3"
-
-[[audits.ucd-trie]]
-who = "Codex"
-criteria = "safe-to-deploy"
-delta = "0.1.7 -> 0.1.8"
-notes = """
-Reviewed the published source delta, manifests, and changed-file inventory.
-Runtime logic only replaces two std::u8::MAX references with u8::MAX.
-The remaining source changes update generated Unicode category tables from
-16.0.0 to 18.0.0. Validated all 36 category arrays contain only numeric ranges,
-ordered without overlap and bounded by 0x10ffff. No runtime dependencies or
-build scripts were added. Dependency lockfile changes are confined to the
-crate's development graph. No new unsafe code or runtime I/O was introduced.
-"""
-
-[[audits.x509-cert]]
-who = "Codex"
-criteria = "safe-to-deploy"
-delta = "0.3.0 -> 0.3.1"
-notes = """
-Reviewed production source changes, manifests, documentation changes, and CRL
-regressions. CRL construction now uses the signer's own SubjectKeyIdentifier,
-deriving one from its public key only when absent, instead of copying its
-parent's AuthorityKeyIdentifier. Tests cover distinct parent/signing keys and
-preservation of a short SKI. Other production changes generalize impl_newtype
-with bounded type parameters and preserve trailing-data errors using explicit
-conversion. Documentation URLs and RSA examples are updated. There are no new
-production dependencies, build scripts, unsafe blocks, or runtime I/O paths;
-manifest changes raise the MSRV and update development dependencies.
-This delta does not certify the full crate or resolve the remaining 0.3.0
-findings documented in its existing exemption.
-"""
