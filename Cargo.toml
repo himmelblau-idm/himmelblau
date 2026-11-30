@@ -39,7 +39,6 @@ curve25519-dalek-4-1-3 = { package = "curve25519-dalek", path = "src/overrides/c
 dashmap-6-1-0 = { package = "dashmap", path = "src/overrides/dashmap/6.1.0" }
 defmt-parser-1-0-0 = { package = "defmt-parser", path = "src/overrides/defmt-parser/1.0.0" }
 devd-rs-0-3-6 = { package = "devd-rs", path = "src/overrides/devd-rs/0.3.6" }
-fiat-crypto-0-2-9 = { package = "fiat-crypto", path = "src/overrides/fiat-crypto/0.2.9" }
 foldhash-0-1-5 = { package = "foldhash", path = "src/overrides/foldhash/0.1.5" }
 fsevent-sys-4-1-0 = { package = "fsevent-sys", path = "src/overrides/fsevent-sys/4.1.0" }
 getopts-0-2-24 = { package = "getopts", path = "src/overrides/getopts/0.2.24" }
@@ -157,7 +156,7 @@ identity_dbus_broker = "0.2.1"
 rustls = ">=0.23.19" # CVE-2024-11738
 console-subscriber = "0.5.0"
 broker-client = { path = "src/broker-client" }
-libkrimes = { version = "0.2.0", features = ["keyring"] }
+libkrimes = { version = "0.2.1", features = ["keyring"] }
 
 # Kanidm deps
 argon2 = { version = "0.5.2", features = ["alloc"] }
@@ -183,8 +182,8 @@ tracing-forest = "^0.1.6"
 rusqlite = "^0.37.0"
 hashbrown = { version = "0.17.0", features = ["serde", "inline-more"] }
 lru = "^0.18.0"
-kanidm_lib_crypto = { git = "https://github.com/kanidm/kanidm.git", tag = "v1.12.0" }
-kanidm_utils_users = { git = "https://github.com/kanidm/kanidm.git", tag = "v1.12.0" }
+kanidm_lib_crypto = { version = "1.12.1" }
+kanidm_utils_users = { version = "1.12.1" }
 walkdir = "2"
 csv = "1.4.0"
 notify-debouncer-full = { version = "0.5" }
@@ -208,7 +207,7 @@ tonic = "0.14.5"
 compact_jwt = { version = "0.5.3-dev", features = ["msextensions"] }
 kanidm-hsm-crypto = { version = "^0.4" }
 whoami = "1.6.1"
-kanidm_lib_file_permissions = { git = "https://github.com/kanidm/kanidm.git", tag = "v1.12.0" }
+kanidm_lib_file_permissions = { version = "1.12.1" }
 md4 = "0.10.2"
 md-5 = "0.10.6"
 sha-crypt = "0.5.0"

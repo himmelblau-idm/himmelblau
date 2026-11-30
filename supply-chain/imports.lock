@@ -403,6 +403,27 @@ user-id = 31100
 user-login = "Firstyear"
 user-name = "Firstyear"
 
+[[publisher.kanidm_lib_crypto]]
+version = "1.12.2"
+when = "2026-11-26"
+user-id = 31100
+user-login = "Firstyear"
+user-name = "Firstyear"
+
+[[publisher.kanidm_lib_file_permissions]]
+version = "1.12.2"
+when = "2026-11-26"
+user-id = 31100
+user-login = "Firstyear"
+user-name = "Firstyear"
+
+[[publisher.kanidm_utils_users]]
+version = "1.12.2"
+when = "2026-11-26"
+user-id = 31100
+user-login = "Firstyear"
+user-name = "Firstyear"
+
 [[publisher.ldap3_lber]]
 version = "0.8.1"
 when = "2026-08-14"
@@ -432,8 +453,8 @@ user-login = "dmulder"
 user-name = "David Mulder"
 
 [[publisher.libkrimes]]
-version = "0.2.0"
-when = "2026-11-05"
+version = "0.2.1"
+when = "2026-11-27"
 user-id = 31100
 user-login = "Firstyear"
 user-name = "Firstyear"

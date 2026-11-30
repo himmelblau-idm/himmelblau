@@ -3154,8 +3154,9 @@ dependencies = [
 
 [[package]]
 name = "kanidm_lib_crypto"
-version = "1.12.0"
-source = "git+https://github.com/kanidm/kanidm.git?tag=v1.12.0#a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a97d97010212f4e8e15d0ce521571422f4006b74c6e6dda26fd43d399dd100f"
 dependencies = [
  "base64 0.23.1",
  "base64urlsafedata",
@@ -3173,16 +3174,18 @@ dependencies = [
 
 [[package]]
 name = "kanidm_lib_file_permissions"
-version = "1.12.0"
-source = "git+https://github.com/kanidm/kanidm.git?tag=v1.12.0#a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb3edd6108344f23e3f8e043cf6bf1f1254b4ddb40ccd70ebcce293206caeea9"
 dependencies = [
  "kanidm_utils_users",
 ]
 
 [[package]]
 name = "kanidm_utils_users"
-version = "1.12.0"
-source = "git+https://github.com/kanidm/kanidm.git?tag=v1.12.0#a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a137ba9204414f0d02549966109be25804df8b255d1cf9adec0ef89b303a1cb"
 dependencies = [
  "libc",
 ]
@@ -3323,9 +3326,9 @@ dependencies = [
 
 [[package]]
 name = "libkrimes"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d2938d4fef4497adf3f1edcb9fd00b67e22e7338542b499d4cc50e1d11fd35c"
+checksum = "138d2f4a661030a22c66e1fb00025054f6e04a0b6479bf2d0dae3c8c67bd2d51"
 dependencies = [
  "binrw",
  "bitflags 2.13.2",
@@ -3352,7 +3355,6 @@ dependencies = [
  "tracing",
  "uuid",
  "uzers",
- "walkdir",
 ]
 
 [[package]]
@@ -7073,7 +7075,3 @@ dependencies = [
  "syn 3.0.3",
  "winnow 1.0.2",
 ]
-
-[[patch.unused]]
-name = "fiat-crypto"
-version = "0.2.9"

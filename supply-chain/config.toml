@@ -118,15 +118,6 @@ audit-as-crates-io = false
 [policy."js-sys:0.3.77"]
 audit-as-crates-io = false
 
-[policy.kanidm_lib_crypto]
-audit-as-crates-io = false
-
-[policy.kanidm_lib_file_permissions]
-audit-as-crates-io = false
-
-[policy.kanidm_utils_users]
-audit-as-crates-io = false
-
 [policy."kqueue:1.1.1"]
 audit-as-crates-io = false
 
