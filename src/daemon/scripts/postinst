@@ -105,7 +105,9 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
     # Also handle a missing profile without silently leaving snippets unused.
     KRB5_CONF="${DPKG_ROOT:-}/etc/krb5.conf"
     install -d -m 0755 "${DPKG_ROOT:-}/etc/krb5.conf.d"
-    if ! grep -Eq '^[[:space:]]*includedir[[:space:]]+/etc/krb5[.]conf[.]d/?[[:space:]]*([#;].*)?$' "$KRB5_CONF" 2>/dev/null; then
+    # MIT krb5 treats trailing whitespace and inline comments as part of the
+    # directory name. Only recognize directives with an exact path ending.
+    if ! grep -Eq '^[[:space:]]*includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
         (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF")
         echo "Added 'includedir /etc/krb5.conf.d' to $KRB5_CONF"
     fi
