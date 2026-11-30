@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise daemon RPM maintainer-script upgrade ordering in isolation."""
+"""Exercise daemon maintainer-script configuration and upgrade ordering in isolation."""
 
 import json
 import os
@@ -55,7 +55,7 @@ class DaemonPackagingTests(unittest.TestCase):
             path = self.bin / command
             path.write_text("#!/usr/bin/python3\n" + MOCK)
             path.chmod(0o755)
-        for command in ("awk", "grep", "md5sum", "mv", "rm"):
+        for command in ("awk", "grep", "md5sum", "mv", "rm", "install"):
             (self.bin / command).symlink_to(Path("/usr/bin") / command)
         self.env = dict(
             os.environ,
@@ -89,6 +89,62 @@ class DaemonPackagingTests(unittest.TestCase):
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def enable_debian(self):
+        for command in ("deb-systemd-helper", "deb-systemd-invoke"):
+            path = self.bin / command
+            path.write_text("#!/usr/bin/python3\n" + MOCK)
+            path.chmod(0o755)
+        # Isolate all Debian configuration writes and skip live service actions.
+        self.env["DPKG_ROOT"] = str(self.root)
+        return self.root / "etc/krb5.conf"
+
+    def test_debian_repairs_existing_profile_once(self):
+        profile = self.enable_debian()
+        before = "[libdefaults]\n    default_realm = EXAMPLE.COM\n# includedir /etc/krb5.conf.d\n"
+        profile.write_text(before)
+        for _ in range(2):
+            result = self.run_script("postinst", "configure")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(profile.read_text(), before + "\nincludedir /etc/krb5.conf.d\n")
+        self.assertTrue((self.root / "etc/krb5.conf.d").is_dir())
+
+    def test_debian_preserves_active_include_variants(self):
+        profile = self.enable_debian()
+        for directive in (
+            "includedir /etc/krb5.conf.d",
+            "  includedir\t/etc/krb5.conf.d/  # local settings",
+        ):
+            with self.subTest(directive=directive):
+                before = directive + "\n[libdefaults]\n    default_realm = EXAMPLE.COM\n"
+                profile.write_text(before)
+                result = self.run_script("postinst", "configure")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(profile.read_text(), before)
+
+    def test_debian_creates_missing_profile(self):
+        profile = self.enable_debian()
+        result = self.run_script("postinst", "configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(profile.read_text(), "\nincludedir /etc/krb5.conf.d\n")
+        self.assertEqual(profile.stat().st_mode & 0o777, 0o644)
+
+    def test_debian_preserves_symlinked_profile(self):
+        profile = self.enable_debian()
+        target = self.root / "custom-krb5.conf"
+        target.write_text("[libdefaults]\n    default_realm = EXAMPLE.COM\n")
+        profile.symlink_to(target)
+        result = self.run_script("postinst", "configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(profile.is_symlink())
+        self.assertIn("includedir /etc/krb5.conf.d\n", target.read_text())
+
+    def test_debian_abort_does_not_change_kerberos_configuration(self):
+        profile = self.enable_debian()
+        result = self.run_script("postinst", "abort-upgrade")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(profile.exists())
+        self.assertFalse((self.root / "etc/krb5.conf.d").exists())
 
     def test_rpm_preun_stops_only_on_final_erase(self):
         result = self.run_script("prerm", "1")
