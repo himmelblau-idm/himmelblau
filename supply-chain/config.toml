@@ -70,10 +70,10 @@ audit-as-crates-io = false
 [policy."crypto-bigint:0.5.5"]
 audit-as-crates-io = false
 
-[policy."devd-rs:0.3.6"]
+[policy."curve25519-dalek:4.1.3"]
 audit-as-crates-io = false
 
-[policy."fiat-crypto:0.2.9"]
+[policy."devd-rs:0.3.6"]
 audit-as-crates-io = false
 
 [policy."foldhash:0.1.5"]
@@ -297,10 +297,6 @@ version = "0.10.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.aes-kw]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.aes-kw]]
 version = "0.3.1"
 criteria = "safe-to-deploy"
 notes = "This is a cargo-vet exemption for aes-kw 0.3.1, not certification. The review reports unresolved empty-output authentication bypasses, uninitialized KWP padding that can cause failures and potentially disclose stale buffer contents, and an input-dependent panic that can cause denial of service. Review was static with no runtime tests; although both supplied batches were fully read, one omitted security-critical implementation and manifest context, dependency implementations were not audited, and integrated behavior remains unvalidated."
@@ -494,7 +490,7 @@ Automated exemption, not certification, for cts 0.7.0; reviewed by codex. AI sev
 Reviewed all supplied content sequentially: diff lines 1–400, 401–800, 801–1200, 1201–1600, and 1601–1916, without truncation. No coverage gaps; the last line lacks a newline. This RustCrypto crate implements six CBC/ECB ciphertext-stealing modes. No unsafe code, build script, unexpected filesystem/network access, or malicious behavior was found. Cargo.toml forbids unsafe code and disables build scripts. The sole runtime dependency is cipher; AES, belt-block, and hex-literal are development dependencies. Buffer length checks and shared serial/parallel helpers appear sound for valid cipher implementations. Medium finding: src/cbc_cs3.rs, encryption closure at line 73 and decryption closure, mishandles exactly one block. Encryption computes E_K(E_K(P XOR IV)); decryption applies two decryptions. RFC 3962 specifies one AES operation for this case ([RFC 3962 section 5](https://www.rfc-editor.org/rfc/rfc3962.html#section-5)). Reproduced with zero AES-128 key, IV, and plaintext: expected 66e94bd4ef8a2c3b884cfa59ca342b2e, actual f795bd4a52e29ed713d313fa20e98dbc. Standard ciphertext also decrypts incorrectly. Impact is bounded interoperability failure and incorrect plaintext when applications accept exactly one-block messages; no key recovery or memory corruption was demonstrated. EcbCs3 has the analogous double-operation branch. All eight supplied integration tests and two doctests passed; an added independent one-block interoperability test failed. Existing round-trip tests conceal the CBC defect because encryption and decryption share it. Certification is withheld pending correction or explicit rejection of the one-block case, with independent known-answer regression tests."""
 
 [[exemptions.curve25519-dalek]]
-version = "4.1.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.curve25519-dalek-derive]]
@@ -519,10 +515,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.dbus-tokio]]
 version = "0.7.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.der]]
-version = "0.8.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.der]]
@@ -696,10 +688,6 @@ criteria = "safe-to-deploy"
 version = "0.1.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.integer-encoding]]
-version = "3.0.4"
-criteria = "safe-to-deploy"
-
 [[exemptions.ipnet]]
 version = "2.5.0"
 criteria = "safe-to-deploy"
@@ -722,10 +710,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.keyutils-raw]]
 version = "0.4.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.lber]]
-version = "0.4.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.libc]]
@@ -901,10 +885,6 @@ version = "0.2.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.pkcs1]]
-version = "0.7.5"
-criteria = "safe-to-deploy"
-
-[[exemptions.pkcs1]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
 notes = "This is a cargo-vet exemption for pkcs1 0.8.0, not certification. Unresolved moderate-risk concerns include heap-backed private-key values and decoding temporaries that are not zeroized, even with the zeroize feature enabled, leaving recoverable secrets after decoding, cloning, and failed parses if memory is disclosed or released memory is accessed. The review covered the full supplied diff without truncation and inspected relevant der storage and decoder behavior, but tests were inspected rather than executed."
@@ -1023,10 +1003,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rustls-webpki]]
 version = "0.103.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.rusty-leveldb]]
-version = "4.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.scrypt]]
@@ -1216,19 +1192,9 @@ Additional bounded issues: src/builder/profile/cabf/tls.rs stores DomainValidate
 No intentional malicious behavior, added unsafe code, unexpected production I/O, privilege changes, or git/path production dependencies found. Cargo.toml disables build scripts.
 Coverage: reviewed lines 1-8000 in consecutive, separate 500-line ranges, then 8001-8304, including the final unterminated line. No truncation or coverage gaps."""
 
-[[exemptions.zbus]]
-version = "6.0.0"
-criteria = "safe-to-deploy"
-notes = "AI batch review found no reported malicious behavior. Accepting an exception with unresolved descriptor-safety, authentication, and input-validation concerns."
-
 [[exemptions.zbus_names]]
 version = "4.2.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.zbus_utils]]
-version = "6.0.0"
-criteria = "safe-to-deploy"
-notes = "This cargo-vet exemption for zbus_utils 6.0.0 is not certification. Unresolved reported concerns include unbounded GVariant recursion, panics in generated conversions and Unicode comparisons, inconsistent signature ordering, and provisional dictionary-key validity concerns. The review synthesized four completed batch reports without independently validating source code and did not establish whole-crate integration, dependency safety, feature interactions, length/overflow behavior, downstream effects, or publisher provenance."
 
 [[exemptions.zerocopy]]
 version = "0.8.25"
@@ -1237,11 +1203,6 @@ criteria = "safe-to-deploy"
 [[exemptions.zmij]]
 version = "1.0.12"
 criteria = "safe-to-deploy"
-
-[[exemptions.zruntime]]
-version = "0.2.0"
-criteria = "safe-to-deploy"
-notes = "This is a cargo-vet exemption for zruntime 0.2.0, not certification. Unresolved concerns include unsafe descriptor lifetime and synchronization contracts, wakeup/cancellation/panic/shutdown behavior, possible descriptor inheritance races, SIGPIPE suppression, test-directory cleanup safety, and availability risks; these have not been established as serious vulnerabilities or resolved. The review synthesized fragment reports without inspecting source or rerunning reviews, and whole-crate coverage, cross-file invariants, resolved dependencies, and artifact/publisher provenance remain unverified."
 
 [[exemptions.zvariant]]
 version = "5.5.3"
