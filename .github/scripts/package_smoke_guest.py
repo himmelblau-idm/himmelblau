@@ -52,22 +52,20 @@ def healthy():
 
 
 def nss():
-    """Resolve the live smoke-test account and its synthetic primary group."""
+    """Resolve the live account without requiring an authenticated group cache."""
     account = "tux@himmelblau-idm.org"
-    records = {}
-    for database, field_count in (("passwd", 7), ("group", 4)):
-        result = command("getent", database, account, timeout=60)
-        print(result.stdout, end="", flush=True)
-        lines = result.stdout.splitlines()
-        if len(lines) != 1:
-            raise RuntimeError(f"Expected one {database} record for {account}: {result.stdout!r}")
-        fields = lines[0].split(":")
-        if len(fields) != field_count or fields[0] != account or not fields[2].isdigit():
-            raise RuntimeError(f"Invalid {database} record for {account}: {result.stdout!r}")
-        records[database] = fields
-    if not records["passwd"][3].isdigit() or records["passwd"][3] != records["group"][2]:
-        raise RuntimeError("User primary GID does not match the synthetic primary group")
-
+    result = command("getent", "passwd", account, timeout=60)
+    print(result.stdout, end="", flush=True)
+    lines = result.stdout.splitlines()
+    if len(lines) != 1:
+        raise RuntimeError(f"Expected one passwd record for {account}: {result.stdout!r}")
+    fields = lines[0].split(":")
+    if (len(fields) != 7 or fields[0] != account
+            or not fields[2].isascii() or not fields[2].isdigit()
+            or not fields[3].isascii() or not fields[3].isdigit()):
+        raise RuntimeError(f"Invalid passwd record for {account}: {result.stdout!r}")
+    # Unauthenticated Entra lookups are LookupOnly: neither the user nor its
+    # synthetic group is cached. Group lookup requires an authenticated fixture.
 
 def main():
     if sys.argv[1] == "boot":
