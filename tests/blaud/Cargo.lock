@@ -1040,13 +1040,14 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "mittelblau"
 version = "0.1.0"
-source = "git+https://github.com/himmelblau-idm/mittelblau?rev=8182c519710b56f19a404b98f59b08047cb34a74#8182c519710b56f19a404b98f59b08047cb34a74"
+source = "git+https://github.com/himmelblau-idm/mittelblau?rev=57ab40dd4830d98c810882af3e95bb5baf6ca1a2#57ab40dd4830d98c810882af3e95bb5baf6ca1a2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "compact_jwt",
  "crypto-glue",
  "openssl",
+ "percent-encoding",
  "serde_json",
  "tiny_http",
  "url",

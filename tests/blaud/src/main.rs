@@ -10,10 +10,10 @@ fn main() -> Result<()> {
         .context("usage: blaud pki|serve DIRECTORY [PORT]")?;
     let directory = Path::new(args.get(2).context("missing fixture directory")?);
     match command.as_str() {
-        "pki" if args.len() == 3 => mittelblau::ci::make_pki(directory),
+        "pki" if args.len() == 3 => mittelblau::test_support::make_pki(directory),
         "serve" if (3..=4).contains(&args.len()) => {
             let port = args.get(3).map(|v| v.parse()).transpose()?.unwrap_or(443);
-            mittelblau::ci::serve(directory, port)
+            mittelblau::test_support::serve_fixture(directory, port)
         }
         _ => bail!("usage: blaud pki|serve DIRECTORY [PORT]"),
     }

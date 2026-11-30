@@ -63,7 +63,7 @@ The following behaviors are checked:
 
 ## Fixture boundary
 
-The Mittelblau Rust library, consumed by the CI-only `tests/blaud` executable,
+Mittelblau's Entra-compatible server implementation, consumed by the CI-only `tests/blaud` executable,
 implements the paths and data shapes used by the locked
 libhimmelblau dependency: federation discovery, the HTML `$Config` bootstrap,
 `GetCredentialType` advertising TAP, TAP form submission and authorization-code
@@ -80,8 +80,10 @@ encrypted for the submitted transport key using RSA-OAEP/A256GCM; device and
 Hello signatures are verified. PRT request/cookie HMACs use the MS-OAPXBC
 SP800-108 derivation. PRT v3 responses use authenticated `dir/A256GCM` encryption.
 Kanidm's `compact_jwt` implements JWT signatures and JWE encryption;
-`crypto-glue` supplies key generation and MS-OAPXBC key derivation. The fixture
-implements only the protocol subset these tests use.
+`crypto-glue` supplies key generation and MS-OAPXBC key derivation. The server currently
+implements a small Entra protocol subset; remaining behavior is TODO. The
+`test-support` feature supplies the fixture data and observation/fault endpoints
+used by `blaud`, while the normal server API is enabled by default.
 Only TAP bootstraps a user; password, device-code, Authenticator, FIDO, federation,
 Intune policy and hardware TPM behavior are outside this test's scope. The native
 host protocol is covered; launching a browser extension is not.
