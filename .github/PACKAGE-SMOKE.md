@@ -16,20 +16,24 @@ container with private cgroups and runtime tmpfs mounts. No service overrides
 are supplied. The probe uses software-backed keys without enrollment or login,
 starts the daemon/tasks service, checks `aad-tool status` for `working!`, rejects
 automatic restarts, and exercises restart and stop/start. Before and after the
-lifecycle checks it runs these exact lookups through the installed NSS configuration:
+lifecycle checks it runs this exact lookup through the installed NSS configuration:
 
 ```sh
 getent passwd tux@himmelblau-idm.org
-getent group tux@himmelblau-idm.org
 ```
 
-Both must succeed within 60 seconds and return exactly one record with the
-requested name. The passwd primary GID must match the synthetic primary group's
-GID. The test configures `domain = himmelblau-idm.org`, `hsm_type = soft`, and
-`cn_name_mapping = false` so the returned names retain their domain. No local
-users, groups, mock daemon responses or cache records are seeded. This depends
-on network access and the live test account remaining resolvable in that tenant;
-a lookup failure fails the smoke test. It does not require a password or login.
+The lookup must succeed within 60 seconds and return exactly one seven-field
+passwd record with the requested name and numeric UID/GID. The test configures
+`domain = himmelblau-idm.org`, `hsm_type = soft`, and `cn_name_mapping = false`
+so the returned name retains its domain. No local users, groups, mock daemon
+responses or cache records are seeded. This depends on network access and the
+live test account remaining resolvable in that tenant; a lookup failure fails
+the smoke test. It does not require a password or login.
+
+Unauthenticated Entra lookups return a lookup-only identity and deliberately
+do not cache its synthetic primary group. A separate `getent group` lookup is
+therefore outside this smoke test; group resolution needs an authenticated
+fixture. UID and primary GID are validated independently and need not match.
 Diagnostics are
 uploaded on failure; container cleanup runs even if a step fails.
 

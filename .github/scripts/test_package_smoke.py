@@ -13,40 +13,34 @@ import package_smoke_guest as guest
 
 
 class SmokeTests(unittest.TestCase):
-    def test_nss_resolves_live_user_and_matching_primary_group(self):
-        outputs = ['tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n',
-                   'tux@himmelblau-idm.org:x:12345:\n']
-        with patch.object(guest, 'command', side_effect=[subprocess.CompletedProcess([], 0, o) for o in outputs]) as run:
+    def test_nss_resolves_live_user_without_group_cache(self):
+        output = 'tux@himmelblau-idm.org:x:861796083:861796083::/home/tux@himmelblau-idm.org:/bin/bash\n'
+        with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, output)) as run:
             guest.nss()
-        self.assertEqual(run.call_args_list, [
-            unittest.mock.call('getent', 'passwd', 'tux@himmelblau-idm.org', timeout=60),
-            unittest.mock.call('getent', 'group', 'tux@himmelblau-idm.org', timeout=60)])
+        run.assert_called_once_with('getent', 'passwd', 'tux@himmelblau-idm.org', timeout=60)
 
-    def test_nss_rejects_missing_user_or_group_and_timeouts(self):
-        passwd = subprocess.CompletedProcess([], 0, 'tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n')
+    def test_nss_rejects_missing_user_and_timeouts(self):
         for error in (subprocess.CalledProcessError(2, 'getent'), subprocess.TimeoutExpired('getent', 60)):
-            for prefix in ([], [passwd]):
-                with self.subTest(error=error, group=bool(prefix)), patch.object(guest, 'command', side_effect=prefix + [error]):
-                    with self.assertRaises(type(error)):
-                        guest.nss()
-
-    def test_nss_rejects_empty_wrong_or_malformed_records(self):
-        valid_passwd = 'tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n'
-        cases = [('', ''), ('root:x:0:0:root:/root:/bin/bash\n', ''),
-                 (valid_passwd * 2, ''), ('tux@himmelblau-idm.org:x:invalid:12345:Tux:/home/tux:/bin/bash\n', ''),
-                 (valid_passwd, ''), (valid_passwd, 'root:x:0:\n'),
-                 (valid_passwd, 'tux@himmelblau-idm.org:x:other:\n')]
-        for passwd, group in cases:
-            with self.subTest(passwd=passwd, group=group), patch.object(guest, 'command', side_effect=[subprocess.CompletedProcess([], 0, o) for o in (passwd, group)]):
-                with self.assertRaises(RuntimeError):
+            with self.subTest(error=error), patch.object(guest, 'command', side_effect=error):
+                with self.assertRaises(type(error)):
                     guest.nss()
 
-    def test_nss_rejects_mismatched_primary_gid(self):
-        outputs = ['tux@himmelblau-idm.org:x:12345:12345:Tux:/home/tux:/bin/bash\n',
-                   'tux@himmelblau-idm.org:x:67890:\n']
-        with patch.object(guest, 'command', side_effect=[subprocess.CompletedProcess([], 0, o) for o in outputs]):
-            with self.assertRaisesRegex(RuntimeError, 'primary GID'):
-                guest.nss()
+    def test_nss_rejects_empty_wrong_or_malformed_records(self):
+        valid = 'tux@himmelblau-idm.org:x:12345:67890:Tux:/home/tux:/bin/bash\n'
+        cases = ['', 'root:x:0:0:root:/root:/bin/bash\n', valid * 2,
+                 'tux@himmelblau-idm.org:x:12345\n']
+        # Both UID and GID must be decimal ASCII numbers; they need not match.
+        for field in (2, 3):
+            for value in ('', '-1', 'invalid', '１２３'):
+                fields = valid.rstrip('\n').split(':')
+                fields[field] = value
+                cases.append(':'.join(fields) + '\n')
+        for output in cases:
+            with self.subTest(output=output), patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, output)):
+                with self.assertRaises(RuntimeError):
+                    guest.nss()
+        with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, valid)):
+            guest.nss()
 
     def test_stable_pr_only_and_exact_two_targets(self):
         import re
