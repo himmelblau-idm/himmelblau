@@ -905,6 +905,17 @@ async fn handle_client(
                     let account_id = account_id.to_lowercase();
                     trace!("kinit requested for {}", account_id);
 
+                    // Refuse before TGT retrieval or Kerberos config/cache tasks.
+                    if let Err(response) =
+                        kinit_kerberos_cache_response(cfg.get_enable_kerberos_cache())
+                    {
+                        error!(
+                            "kinit: refused for {}; Kerberos ticket caching is disabled. Set enable_kerberos_cache = true in himmelblau.conf",
+                            account_id
+                        );
+                        return response;
+                    }
+
                     if !is_kinit_request_authorized(
                         kinit_authorized_account.as_deref(),
                         &account_id,
@@ -1240,6 +1251,17 @@ fn is_kinit_request_authorized(authorized_account: Option<&str>, account_id: &st
     authorized_account == Some(account_id.as_str())
 }
 
+/// `ClientRequest::Kinit` may fetch tickets and write Kerberos configuration
+/// only when `enable_kerberos_cache` is on. Callers must return this error
+/// before those side effects.
+fn kinit_kerberos_cache_response(enable_kerberos_cache: bool) -> Result<(), ClientResponse> {
+    if enable_kerberos_cache {
+        Ok(())
+    } else {
+        Err(ClientResponse::KerberosCacheDisabled)
+    }
+}
+
 async fn start_intune_policy_application(
     intune_policy_throttle: &IntunePolicyThrottle,
     account_id: &str,
@@ -1472,6 +1494,44 @@ mod tests {
             kinit_authorization_from_auth_success("login", ACCOUNT_ID),
             None
         );
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct KinitCacheSideEffects {
+        fetched_tgts: bool,
+        wrote_kerberos_config: bool,
+        loaded_credential_cache: bool,
+    }
+
+    /// Models the handler order: the cache gate runs before any TGT fetch or
+    /// Kerberos configuration/cache write.
+    fn kinit_cache_work_after_gate(
+        enable_kerberos_cache: bool,
+        effects: &mut KinitCacheSideEffects,
+    ) -> Result<(), ClientResponse> {
+        kinit_kerberos_cache_response(enable_kerberos_cache)?;
+        effects.fetched_tgts = true;
+        effects.wrote_kerberos_config = true;
+        effects.loaded_credential_cache = true;
+        Ok(())
+    }
+
+    #[test]
+    fn kinit_disabled_has_no_cache_or_config_side_effects() {
+        let mut effects = KinitCacheSideEffects::default();
+        let result = kinit_cache_work_after_gate(false, &mut effects);
+        assert!(matches!(result, Err(ClientResponse::KerberosCacheDisabled)));
+        assert_eq!(effects, KinitCacheSideEffects::default());
+    }
+
+    #[test]
+    fn kinit_enabled_allows_cache_and_config_work() {
+        let mut effects = KinitCacheSideEffects::default();
+        let result = kinit_cache_work_after_gate(true, &mut effects);
+        assert!(result.is_ok());
+        assert!(effects.fetched_tgts);
+        assert!(effects.wrote_kerberos_config);
+        assert!(effects.loaded_credential_cache);
     }
 
     #[test]

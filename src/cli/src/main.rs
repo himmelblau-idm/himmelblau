@@ -198,6 +198,52 @@ fn unsupported_kinit_option(name: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KinitProgress {
+    Succeeded,
+    Failed,
+}
+
+/// One status line for `--verbose`. The principal is the requested account
+/// name; the line must not include credentials.
+fn kinit_progress_line(verbose: bool, principal: &str, progress: KinitProgress) -> Option<String> {
+    if !verbose {
+        return None;
+    }
+    let status = match progress {
+        KinitProgress::Succeeded => "succeeded",
+        KinitProgress::Failed => "failed",
+    };
+    Some(format!("Kerberos ticket request {status} for {principal}"))
+}
+
+fn finish_kinit(verbose: bool, principal: &str, code: ExitCode) -> ExitCode {
+    let progress = if code == ExitCode::SUCCESS {
+        KinitProgress::Succeeded
+    } else {
+        KinitProgress::Failed
+    };
+    if let Some(line) = kinit_progress_line(verbose, principal, progress) {
+        eprintln!("{line}");
+    }
+    code
+}
+
+/// `--forwardable` and `--not-forwardable` have no fields on `ClientRequest::Kinit`.
+/// Reject them instead of ignoring the ticket-flag semantics.
+fn rejected_kinit_forwardable_flag(
+    forwardable: bool,
+    not_forwardable: bool,
+) -> Option<&'static str> {
+    if forwardable {
+        Some("--forwardable")
+    } else if not_forwardable {
+        Some("--not-forwardable")
+    } else {
+        None
+    }
+}
+
 #[instrument(skip(after_pred, before_pred))]
 fn insert_module_line(
     pam_file: &str,
@@ -1777,14 +1823,14 @@ async fn main() -> ExitCode {
         }
         HimmelblauUnixOpt::Kinit {
             debug: _,
-            verbose: _,
-            forwardable: _,
-            not_forwardable: _,
+            verbose,
+            forwardable,
+            not_forwardable,
             proxiable,
             not_proxiable,
             request_addresses,
-            no_addresses: _,
-            canonicalize: _,
+            no_addresses,
+            canonicalize,
             force_reauth,
             no_hello_pin,
             cache,
@@ -1806,6 +1852,9 @@ async fn main() -> ExitCode {
         } => {
             debug!("Starting Kerberos ticket initialization tool ...");
 
+            if let Some(name) = rejected_kinit_forwardable_flag(forwardable, not_forwardable) {
+                return unsupported_kinit_option(name);
+            }
             if proxiable {
                 return unsupported_kinit_option("--proxiable");
             }
@@ -1860,14 +1909,36 @@ async fn main() -> ExitCode {
             if enterprise {
                 return unsupported_kinit_option("--enterprise");
             }
+            // Supported flags:
+            // - force_reauth / no_hello_pin select the authentication options below
+            // - canonicalize does not change the request; names are always mapped
+            // - no_addresses does not change the request; address restrictions
+            //   are not exposed
+            if canonicalize {
+                debug!(
+                    "kinit: --canonicalize does not change the request; the principal is always resolved by the configured name mapper"
+                );
+            }
+            if no_addresses {
+                debug!(
+                    "kinit: --no-addresses does not change the request; address restrictions are not exposed"
+                );
+            }
 
+            let requested_principal = principal.clone();
             let cfg = match HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)) {
                 Ok(c) => c,
                 Err(_e) => {
                     error!("Failed to parse {}", DEFAULT_CONFIG_PATH);
-                    return ExitCode::FAILURE;
+                    return finish_kinit(verbose, &requested_principal, ExitCode::FAILURE);
                 }
             };
+            if !cfg.get_enable_kerberos_cache() {
+                error!(
+                    "Kerberos ticket caching is disabled. Set enable_kerberos_cache = true in himmelblau.conf."
+                );
+                return finish_kinit(verbose, &requested_principal, ExitCode::FAILURE);
+            }
 
             let opts = Options {
                 force_reauth,
@@ -1884,7 +1955,7 @@ async fn main() -> ExitCode {
             .await
             {
                 Ok(result) => result,
-                Err(code) => return code,
+                Err(code) => return finish_kinit(verbose, &requested_principal, code),
             };
 
             let kinit_result = tokio::task::spawn_blocking(move || {
@@ -1894,8 +1965,14 @@ async fn main() -> ExitCode {
             })
             .await;
 
-            match kinit_result {
+            let code = match kinit_result {
                 Ok(Ok(ClientResponse::Ok)) => ExitCode::SUCCESS,
+                Ok(Ok(ClientResponse::KerberosCacheDisabled)) => {
+                    error!(
+                        "Kerberos ticket caching is disabled. Set enable_kerberos_cache = true in himmelblau.conf."
+                    );
+                    ExitCode::FAILURE
+                }
                 Ok(Ok(ClientResponse::NotAuthenticated)) => {
                     error!(
                         "Kerberos ticket initialization was not authorized by the authentication session."
@@ -1915,7 +1992,8 @@ async fn main() -> ExitCode {
                     error!("Error -> {:?}", e);
                     ExitCode::FAILURE
                 }
-            }
+            };
+            finish_kinit(verbose, &requested_principal, code)
         }
         HimmelblauUnixOpt::CacheClear {
             debug: _,
@@ -2609,7 +2687,11 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::insert_module_line;
+    use super::{
+        insert_module_line, kinit_progress_line, rejected_kinit_forwardable_flag,
+        HimmelblauUnixOpt, HimmelblauUnixParser, KinitProgress,
+    };
+    use clap::Parser;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -2734,5 +2816,125 @@ mod tests {
             "auth required pam_himmelblau.so ignore_unknown_user set_authtok\nauth required pam_unix.so\n"
         );
         remove_temp_file(&path)
+    }
+
+    fn parse_kinit(args: &[&str]) -> Result<HimmelblauUnixParser, clap::Error> {
+        let mut argv = vec!["aad-tool"];
+        argv.extend_from_slice(args);
+        HimmelblauUnixParser::try_parse_from(argv)
+    }
+
+    #[test]
+    fn kinit_parser_rejects_opposing_flag_pairs() {
+        let conflicts: &[&[&str]] = &[
+            &[
+                "kinit",
+                "--forwardable",
+                "--not-forwardable",
+                "user@example.com",
+            ],
+            &["kinit", "-f", "-F", "user@example.com"],
+            &[
+                "kinit",
+                "--proxiable",
+                "--not-proxiable",
+                "user@example.com",
+            ],
+            &["kinit", "-p", "-P", "user@example.com"],
+            &["kinit", "--addresses", "--no-addresses", "user@example.com"],
+            &["kinit", "-a", "-A", "user@example.com"],
+        ];
+        for args in conflicts {
+            assert!(
+                parse_kinit(args).is_err(),
+                "expected clap to reject {args:?} before authentication"
+            );
+        }
+    }
+
+    #[test]
+    fn kinit_parser_accepts_one_side_of_each_opposing_pair() -> anyhow::Result<()> {
+        let parsed = parse_kinit(&[
+            "kinit",
+            "--forwardable",
+            "--not-proxiable",
+            "--no-addresses",
+            "--canonicalize",
+            "--verbose",
+            "--force-reauth",
+            "user@example.com",
+        ])
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+        match parsed.commands {
+            HimmelblauUnixOpt::Kinit {
+                forwardable,
+                not_forwardable,
+                proxiable,
+                not_proxiable,
+                request_addresses,
+                no_addresses,
+                canonicalize,
+                verbose,
+                force_reauth,
+                principal,
+                ..
+            } => {
+                assert!(forwardable);
+                assert!(!not_forwardable);
+                assert!(!proxiable);
+                assert!(not_proxiable);
+                assert!(!request_addresses);
+                assert!(no_addresses);
+                assert!(canonicalize);
+                assert!(verbose);
+                assert!(force_reauth);
+                assert_eq!(principal, "user@example.com");
+                Ok(())
+            }
+            _ => Err(anyhow::anyhow!("expected the kinit command")),
+        }
+    }
+
+    #[test]
+    fn kinit_forwardable_flags_are_rejected_instead_of_ignored() {
+        assert_eq!(
+            rejected_kinit_forwardable_flag(true, false),
+            Some("--forwardable")
+        );
+        assert_eq!(
+            rejected_kinit_forwardable_flag(false, true),
+            Some("--not-forwardable")
+        );
+        assert_eq!(rejected_kinit_forwardable_flag(false, false), None);
+    }
+
+    #[test]
+    fn kinit_verbose_line_is_absent_by_default_and_names_only_the_principal() {
+        let principal = "admin@example.com";
+        assert_eq!(
+            kinit_progress_line(false, principal, KinitProgress::Succeeded),
+            None
+        );
+        assert_eq!(
+            kinit_progress_line(false, principal, KinitProgress::Failed),
+            None
+        );
+        let success = kinit_progress_line(true, principal, KinitProgress::Succeeded);
+        let failure = kinit_progress_line(true, principal, KinitProgress::Failed);
+        assert_eq!(
+            success.as_deref(),
+            Some("Kerberos ticket request succeeded for admin@example.com")
+        );
+        assert_eq!(
+            failure.as_deref(),
+            Some("Kerberos ticket request failed for admin@example.com")
+        );
+        for line in [success, failure].into_iter().flatten() {
+            let lower = line.to_lowercase();
+            assert!(!lower.contains("token"));
+            assert!(!lower.contains("password"));
+            assert!(!lower.contains("keytab"));
+            assert!(!lower.contains("tgt"));
+        }
     }
 }

@@ -501,12 +501,16 @@ pub enum HimmelblauUnixOpt {
     #[clap(subcommand)]
     Idmap(IdmapOpt),
 
-    /// Acquire Kerberos tickets for an Entra ID user.
+    /// Acquire Kerberos tickets for an Entra ID principal.
     ///
-    /// This mirrors the common MIT kinit invocation shape for Himmelblau-managed
-    /// Kerberos tickets. The principal is an Entra ID account name or UPN accepted
-    /// by the configured Himmelblau name mapper. On success, himmelblaud updates
-    /// the user's Kerberos credential caches through the normal authentication path.
+    /// Authenticates the principal, then sends a dedicated Kinit request to
+    /// himmelblaud. On success the daemon loads that principal's tickets into
+    /// the calling user's credential cache and writes the related Kerberos
+    /// configuration. It does not run normal login actions such as logon
+    /// scripts or home-directory setup.
+    ///
+    /// Requires `enable_kerberos_cache = true`. The principal is an Entra ID
+    /// account name or UPN accepted by the configured name mapper.
     ///
     /// Examples:
     ///     aad-tool kinit admin@example.com
@@ -516,44 +520,44 @@ pub enum HimmelblauUnixOpt {
     Kinit {
         #[clap(short, long)]
         debug: bool,
-        /// Verbose output.
+        /// Verbose output. Prints whether the Kinit request succeeded or failed
+        /// for the requested principal. Does not print credentials.
         #[clap(short = 'V', long = "verbose")]
         verbose: bool,
         /// Request forwardable tickets.
         ///
-        /// Accepted for MIT kinit command-line compatibility. Himmelblau obtains
-        /// Kerberos tickets from Entra ID and does not currently expose the
-        /// forwardable ticket flag.
-        #[clap(short = 'f', long = "forwardable")]
+        /// Unsupported. The Kinit request cannot set the forwardable ticket flag.
+        #[clap(short = 'f', long = "forwardable", conflicts_with = "not_forwardable")]
         forwardable: bool,
-        /// Validate the user through the daemon but do not request forwardable tickets.
+        /// Do not request forwardable tickets.
         ///
-        /// Accepted for MIT kinit command-line compatibility. Himmelblau obtains
-        /// Kerberos tickets from Entra ID and does not currently expose the
-        /// forwardable ticket flag.
-        #[clap(short = 'F', long = "not-forwardable")]
+        /// Unsupported. The Kinit request cannot set the forwardable ticket flag.
+        #[clap(short = 'F', long = "not-forwardable", conflicts_with = "forwardable")]
         not_forwardable: bool,
         /// Request proxiable tickets.
         ///
         /// Unsupported MIT kinit compatibility option.
-        #[clap(short = 'p', long = "proxiable")]
+        #[clap(short = 'p', long = "proxiable", conflicts_with = "not_proxiable")]
         proxiable: bool,
         /// Do not request proxiable tickets.
         ///
         /// Unsupported MIT kinit compatibility option.
-        #[clap(short = 'P', long = "not-proxiable")]
+        #[clap(short = 'P', long = "not-proxiable", conflicts_with = "proxiable")]
         not_proxiable: bool,
         /// Request tickets restricted to local addresses.
         ///
         /// Unsupported MIT kinit compatibility option.
-        #[clap(short = 'a', long = "addresses")]
+        #[clap(short = 'a', long = "addresses", conflicts_with = "no_addresses")]
         request_addresses: bool,
         /// Request addressless tickets.
         ///
-        /// Accepted for MIT kinit command-line compatibility. Himmelblau obtains
-        /// Kerberos tickets from Entra ID and does not currently expose address
-        /// restrictions.
-        #[clap(short = 'A', long = "no-addresses")]
+        /// Accepted for command-line compatibility. Himmelblau does not apply
+        /// address restrictions, so this flag does not change the request.
+        #[clap(
+            short = 'A',
+            long = "no-addresses",
+            conflicts_with = "request_addresses"
+        )]
         no_addresses: bool,
         /// Request canonicalization.
         ///

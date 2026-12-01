@@ -245,6 +245,9 @@ pub enum ClientResponse {
     Ok,
     Error,
     NotAuthenticated,
+    /// `enable_kerberos_cache` is false. No tickets were retrieved and no
+    /// credential cache or Kerberos configuration was written.
+    KerberosCacheDisabled,
     /// Non-compliant verdict with rule details passed through from Intune.
     NonCompliant(Vec<NoncompliantRule>),
 }
