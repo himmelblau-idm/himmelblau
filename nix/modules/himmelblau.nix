@@ -62,6 +62,21 @@ let
 
   ini = pkgs.formats.ini { };
   configFile = ini.generate "himmelblau.conf" (toIniSettings cfg.settings);
+  managedConfigDropIns = lib.filterAttrs (
+    _: entry:
+    entry.enable
+    && (
+      entry.target == "himmelblau/himmelblau.conf.d"
+      || lib.hasPrefix "himmelblau/himmelblau.conf.d/" entry.target
+    )
+  ) config.environment.etc;
+  managedConfigDropInsTrigger = pkgs.writeText "himmelblau-managed-drop-ins.json" (
+    builtins.toJSON (
+      lib.mapAttrsToList (_: entry: {
+        inherit (entry) target source;
+      }) managedConfigDropIns
+    )
+  );
 in
 {
   # Import the auto-generated typed options
@@ -91,16 +106,11 @@ in
         description = "Package himmelblau_broker - used for sso";
       };
 
-      brokerPinentryPackage = lib.mkOption {
-        type = lib.types.nullOr lib.types.package;
-        default = null;
-        example = lib.literalExpression "pkgs.pinentry-gnome3";
-        description = ''
-          Graphical pinentry package used by the authentication broker.
-          Leave this null for silent-only SSO. Setting it enables interactive
-          broker prompts and should be combined with a pinentry implementation
-          suitable for the configured graphical session.
-        '';
+      pinentryPackage = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.pinentry-gnome3;
+        defaultText = lib.literalExpression "pkgs.pinentry-gnome3";
+        description = "Package providing bin/pinentry for graphical broker authentication.";
       };
 
       pamPackage = lib.mkOption {
@@ -159,6 +169,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The cross-platform default is /bin/bash, which does not exist on NixOS.
+    # Use a stable path so cached identities survive Bash upgrades and store GC.
+    # Keep this override weaker than an explicit user setting.
+    services.himmelblau.settings.shell = lib.mkDefault "/run/current-system/sw/bin/bash";
+    # Keep Bash in the system profile independently of environment.corePackages.
+    environment.systemPackages = [ pkgs.bashInteractive ];
+    environment.shells = [ "/run/current-system/sw/bin/bash" ];
+
     security.tpm2.enable = lib.mkDefault mayUseLocalTpmDevice;
 
     assertions = [
@@ -204,27 +222,25 @@ in
     ];
 
     programs.firefox = {
-      policies = {
-        Extensions.Install = [
-          "https://github.com/siemens/linux-entra-sso/releases/download/v1.7.1/linux_entra_sso-1.7.1.xpi"
-        ];
-      };
+      # The policy himmelblau-sso-policies ships as an example, so both use one release.
+      policies = (lib.importJSON ../../src/sso-policies/src/firefox/policies.json).policies;
       nativeMessagingHosts.packages = [ cfg.ssoPackage ];
     };
 
-    programs.chromium.extensions = [
-      "jlnfnnolkbjieggibinobhkjdfbpcohn"
-    ];
+    # programs.chromium only writes /etc policy files and installs no package.
+    programs.chromium = {
+      enable = lib.mkDefault true;
+      extensions = [
+        "jlnfnnolkbjieggibinobhkjdfbpcohn"
+      ];
+    };
     environment.etc."chromium/native-messaging-hosts/linux_entra_sso.json".source =
       "${cfg.ssoPackage}/lib/chromium/native-messaging-hosts/linux_entra_sso.json";
     environment.etc."opt/chrome/native-messaging-hosts/linux_entra_sso.json".source =
       "${cfg.ssoPackage}/lib/chromium/native-messaging-hosts/linux_entra_sso.json";
     services.dbus.packages =
       [ cfg.brokerPackage ]
-      ++ lib.optional (
-        cfg.brokerPinentryPackage != null
-        && lib.elem "gnome3" (cfg.brokerPinentryPackage.flavors or [ ])
-      ) pkgs.gcr;
+      ++ lib.optional (lib.elem "gnome3" (cfg.pinentryPackage.flavors or [ ])) pkgs.gcr;
 
     # Add himmelblau to the list of name services to lookup users/groups
     system.nssModules = [ cfg.nssPackage ];
@@ -277,7 +293,7 @@ in
               auth.himmelblau-unseal = lib.mkIf cfg.tryUnsealFlag {
                 order = super.auth.unix.order + 1000;
                 control = "optional";
-                modulePath = "${cfg.package}/lib/libpam_himmelblau.so";
+                modulePath = "${cfg.pamPackage.lib}/lib/libpam_himmelblau.so";
                 settings.try_unseal = true;
                 settings.debug = cfg.debugFlag;
               };
@@ -296,14 +312,16 @@ in
       description = "Himmelblau Authentication Broker";
       after = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
-      path =
-        [ pkgs.xdg-utils ]
-        ++ lib.optional (cfg.brokerPinentryPackage != null) cfg.brokerPinentryPackage;
+      path = [
+        cfg.pinentryPackage
+        pkgs.xdg-utils
+      ];
       serviceConfig = {
         Type = "dbus";
         BusName = "com.microsoft.identity.broker1";
         ExecStart = "${cfg.brokerPackage}/bin/himmelblau_broker";
         PassEnvironment = [ "DISPLAY" "WAYLAND_DISPLAY" "XAUTHORITY" ];
+        UnsetEnvironment = [ "TERM" ];
         Slice = "background.slice";
         TimeoutStopSec = 5;
         Restart = "on-failure";
@@ -369,6 +387,7 @@ in
 
         himmelblaud = {
           description = "Himmelblau Authentication Daemon";
+          restartTriggers = [ configFile managedConfigDropInsTrigger ];
           wants = [
             "chronyd.service"
             "ntpd.service"
@@ -393,10 +412,11 @@ in
           upholds = [ "himmelblaud-tasks.service" ];
           startLimitIntervalSec = 30;
           startLimitBurst = 8;
+          environment.LD_LIBRARY_PATH = config.system.nssModules.path;
           serviceConfig = commonServiceConfig // {
             UMask = "0027";
             ExecStart =
-              "${cfg.daemonPackage}/bin/himmelblaud --config ${configFile}"
+              "${cfg.daemonPackage}/bin/himmelblaud"
               + lib.optionalString cfg.debugFlag " -d";
             Restart = "on-failure";
             RestartSec = "500ms";
@@ -406,6 +426,8 @@ in
             Sockets = daemonSockets;
             DynamicUser = "yes";
             User = "himmelblaud";
+            # Keep lookups in-process without disabling the host's NSS proxy.
+            InaccessiblePaths = "-/run/nscd/socket -/var/run/nscd/socket";
             CacheDirectory = "himmelblaud"; # /var/cache/himmelblaud
             StateDirectory = "himmelblaud"; # /var/lib/himmelblaud
             ConfigurationDirectory = "himmelblau";
@@ -460,6 +482,7 @@ in
 
         himmelblaud-tasks = {
           description = "Himmelblau Local Tasks";
+          restartTriggers = [ configFile managedConfigDropInsTrigger ];
           after = commonAfter ++ [ "himmelblaud.service" ];
           wants = [ "network-online.target" ];
           bindsTo = [ "himmelblaud.service" ];
@@ -480,7 +503,7 @@ in
             RestartSec = "1s";
             WatchdogSec = "120s";
             User = "root";
-            CacheDirectory = "nss-himmelblau";
+            CacheDirectory = "nss-himmelblau himmelblau-policies";
             ConfigurationDirectory = "himmelblau";
             CapabilityBoundingSet = [
               "CAP_CHOWN"

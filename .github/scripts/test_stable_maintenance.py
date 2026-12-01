@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import faulthandler
 import hashlib
 import http.server
 import io
@@ -29,6 +30,14 @@ ORPHAN_FIXTURE_FAILURE = "grandchild {orphan} survived the process-group kill"
 WORKFLOW = SCRIPT.parent.parent / "workflows" / "stable-maintenance.yml"
 STAGE_WORKFLOW = WORKFLOW.with_name("stable-maintenance-stage.yml")
 BRANCH_WORKFLOW = WORKFLOW.with_name("stable-maintenance-branch.yml")
+# Resume jobs reuse tooling already tested by select and dependencies.
+PREMUTATION_RESUME_TEST_CLASSES = (
+    "GuardTests",
+    "CheckpointMaintenanceTests",
+    "MutationBoundaryTests",
+    "RecoveryMaintenanceTests",
+    "VersionPolicyTests",
+)
 SPEC = importlib.util.spec_from_file_location("stable_maintenance", SCRIPT)
 assert SPEC and SPEC.loader
 sm = importlib.util.module_from_spec(SPEC)
@@ -1364,6 +1373,13 @@ sys.exit(int(sys.argv[1]))
         self.assertIn("cancel-in-progress: false\n", concurrency)
         self.assertIn("queue: max\n", concurrency)
 
+        maintain_permissions = WORKFLOW.read_text().split("\n  maintain:\n", 1)[1].split("    strategy:", 1)[0]
+        self.assertIn("actions: read", maintain_permissions)
+        branch_permissions = BRANCH_WORKFLOW.read_text().split("permissions:\n", 1)[1].split("jobs:", 1)[0]
+        self.assertIn("actions: read", branch_permissions)
+        stage_job = STAGE_WORKFLOW.read_text().split("\n  maintain:\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("actions: read", stage_job)
+
         dockerfile = DOCKERFILE.read_text()
         self.assertRegex(dockerfile, r"FROM rust:1\.98\.0-bookworm@sha256:[0-9a-f]{64} AS rust-toolchain")
         self.assertRegex(dockerfile, r"FROM rust:1\.98\.0-bookworm@sha256:[0-9a-f]{64} AS maintenance-tools")
@@ -1523,12 +1539,21 @@ sys.exit(int(sys.argv[1]))
                 self.assertNotIn("600%20URI%20Acquire", output)
 
     def test_image_index_refresh_only_retries_transient_fetch_failures(self):
-        """Only exhausted transient HTTP fetch failures may repeat the update."""
+        """Retry only recognized transient acquisition failures."""
         block = DOCKERFILE.read_text().split("RUN timeout ", 1)[1].split("\n\n", 1)[0]
         shell = shlex.split(block.replace("\\\n", ""))[-1]
         probe = shell.split('echo "apt-provision: stage=update"', 1)[0] + "apt_update"
         transient = "E: Failed to fetch https://snapshot.invalid/index  503 Service Unavailable"
+        timedout = "E: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble/InRelease  Could not connect to archive.ubuntu.com:80 (91.189.90.12), connection timed out"
+        cached = "E: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/noble-updates/InRelease  Unable to connect to archive.ubuntu.com:80:"
         cases = (
+            (100, timedout + "\n" + cached + "\nE: Some index files failed to download.", "", 0),
+            (100, timedout, "", 0),
+            (100, cached, "", 100),
+            (100, timedout + "\n" + cached.replace("archive.ubuntu.com:80:", "other.invalid:80:"), "", 100),
+            (100, timedout + "\n" + cached + "\nE: The repository is not signed.", "", 100),
+            (100, timedout + "\nE: Failed to fetch https://snapshot.invalid/index  Hash Sum mismatch", "", 100),
+            (100, "E: Failed to fetch http://archive.ubuntu.com/ubuntu/index  Could not connect to archive.ubuntu.com:80 (127.0.0.1), Connection refused", "", 100),
             (100, "E: Failed to fetch https://snapshot.invalid/index  404 Not Found", "", 100),
             (100, "E: Failed to fetch https://snapshot.invalid/index  Hash Sum mismatch", "", 100),
             (100, transient + "\nE: The repository is not signed.", "", 100),
@@ -1856,7 +1881,7 @@ sys.exit(int(sys.argv[1]))
         self.assertIn("b" * 40, body)
         with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "123"}):
             body = sm.build_pr_body({**value, "already_covered": [{"crate": "noise"}] * 500})
-        self.assertLessEqual(len(body.encode()), 2400)
+        self.assertLessEqual(len(body.encode()), 24000)
         for heading in ("Summary", "What Changed", "Testing", "Automated Checks", "System Integration Impact", "Checklist"):
             self.assertIn(f"## {heading}", body)
         self.assertIn("https://github.com/o/r/actions/runs/123", body)
@@ -1888,69 +1913,149 @@ sys.exit(int(sys.argv[1]))
                 self.assertEqual(calls[2].args[0], "https://api.github.com/graphql")
                 self.assertEqual(state.load()["pull_request"], 19)
 
-    def test_publish_recovers_ready_errors_and_cleans_up_failed_drafts(self):
-        ready = {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
-        draft = {"state": "open", "draft": True}
-        closed = {"state": "closed", "draft": True, "number": 19,
-                  "head": {"ref": sm.AUTOMATION_PREFIX + "stable-4.x-test", "repo": {"full_name": "o/r"}},
-                  "labels": [{"name": sm.AUTOMATION_LABEL}], "user": {"login": "github-actions[bot]"}}
-        errors = {"errors": [{"message": "temporary error"}]}
-        for failure in (sm.HTTPStatusError(503), sm.MaintenanceError("invalid JSON"), errors, {}, None):
-            for recovery in ("retry", "already-ready", "cleanup", "cleanup-retry", "cleanup-fails"):
-                with self.subTest(failure=failure, recovery=recovery), tempfile.TemporaryDirectory() as tmp:
-                    state = sm.State(Path(tmp) / "state")
-                    state.save({"automation_branch": sm.AUTOMATION_PREFIX + "stable-4.x-test",
-                                "branch": "stable-4.x", "main_head": "a" * 40, "version": "4.0.6"})
-                    responses = [{"number": 19, "node_id": "PR_test"}, {}, failure]
-                    if recovery == "retry":
-                        responses.extend([draft, ready])
-                    elif recovery == "already-ready":
-                        responses.append({"state": "open", "draft": False})
-                    else:
-                        responses.extend([draft, failure, draft, failure, draft])
-                        if recovery == "cleanup":
-                            responses.append(closed)
-                        elif recovery == "cleanup-retry":
-                            responses.extend([sm.HTTPStatusError(503), closed])
-                        else:
-                            responses.extend([sm.HTTPStatusError(503)] * 3)
-                    with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "test-token"}), \
-                         mock.patch.object(sm, "secure_github_push"), \
-                         mock.patch.object(sm, "http_json", side_effect=responses) as http, \
-                         mock.patch.object(sm.time, "sleep") as sleep:
-                        if recovery.startswith("cleanup"):
-                            expected = "close maintenance PR #19" if recovery == "cleanup-fails" else "bounded retries"
-                            with self.assertRaisesRegex(sm.MaintenanceError, expected):
-                                sm.phase_publish(mock.Mock(), state, mock.Mock())
-                        else:
-                            sm.phase_publish(mock.Mock(), state, mock.Mock())
-                    mutations = [call for call in http.call_args_list if call.args[0].endswith("graphql")]
-                    closes = [call for call in http.call_args_list if call.kwargs.get("method") == "PATCH"]
-                    self.assertEqual(len(mutations), 3 if recovery.startswith("cleanup") else 2 if recovery == "retry" else 1)
-                    self.assertEqual(len(closes), {"cleanup": 1, "cleanup-retry": 2, "cleanup-fails": 3}.get(recovery, 0))
-                    self.assertLessEqual(sleep.call_count, 4)
-                    for call in closes:
-                        self.assertEqual(call.kwargs["body"], {"state": "closed"})
-                    if recovery in ("cleanup", "cleanup-retry"):
-                        with mock.patch.object(sm, "github_repository", return_value="o/r"), \
-                             mock.patch.object(sm, "github_paginated", return_value=[closed]), \
-                             mock.patch.object(sm, "github_search_items", return_value=[]), \
-                             mock.patch.object(sm.sys, "stdout", io.StringIO()):
-                            sm.phase_guard(mock.Mock(branch="stable-4.x"), state, mock.Mock())
-                        self.assertFalse(state.load()["skip"])
-
-    def test_publish_cleans_up_invalid_node_and_label_failure(self):
-        for node, label in ((None, {}), ("PR_test", sm.HTTPStatusError(503))):
-            with self.subTest(node=node), tempfile.TemporaryDirectory() as tmp:
+    def test_publish_preserves_draft_when_label_or_readiness_fails(self):
+        for failure in ("label", "node", "ready"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 state = sm.State(Path(tmp) / "state")
                 state.save({"automation_branch": sm.AUTOMATION_PREFIX + "stable-4.x-test",
                             "branch": "stable-4.x", "main_head": "a" * 40, "version": "4.0.6"})
-                with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "test-token"}), \
+                def http(url, **kwargs):
+                    self.assertNotEqual(kwargs.get("body"), {"state": "closed"})
+                    if url.endswith("/pulls"):
+                        return {"number": 19, "node_id": None if failure == "node" else "PR_test"}
+                    if failure == "label":
+                        raise sm.HTTPStatusError(503)
+                    return {}
+                with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "test"}), \
                      mock.patch.object(sm, "secure_github_push"), \
-                     mock.patch.object(sm, "http_json", side_effect=[{"number": 19, "node_id": node}, label, {"state": "closed"}]) as http:
-                    with self.assertRaises(sm.MaintenanceError):
-                        sm.phase_publish(mock.Mock(), state, mock.Mock())
-                self.assertEqual(http.call_args.kwargs["body"], {"state": "closed"})
+                     mock.patch.object(sm, "http_json", side_effect=http), \
+                     mock.patch.object(sm, "mark_maintenance_pr_ready", side_effect=sm.MaintenanceError("failed")):
+                    sm.phase_publish(mock.Mock(), state, mock.Mock())
+                self.assertEqual(state.load()["pull_request"], 19)
+                self.assertIn("preserved", state.load()["events"][-1]["message"])
+
+
+class PrSummaryChecklistTests(unittest.TestCase):
+    def state(self):
+        return {"main_head": "a" * 40, "cutoff": "c" * 40,
+                "manual_audit_work": [{"gate": "cargo-audit", "reason": "check-failed"}],
+                "unresolved_advisories": [{"crate": "url", "version": "2.5.8"}],
+                "gate_results": ["clean-build: passed", "cargo-vet: passed"]}
+
+    def test_audit_draft_names_actual_blocker_and_known_context(self):
+        body = sm.build_pr_body(self.state())
+        self.assertIn("DRAFT: final cargo-audit requires manual work", body)
+        self.assertIn("All maintenance stages completed", body)
+        self.assertNotIn("incomplete maintenance stages or audits", body)
+        self.assertIn("failure details were not retained", body)
+        self.assertIn("url 2.5.8", body)
+        self.assertIn("may not explain the final audit failure", body)
+        self.assertIn("cargo-vet: passed", body)
+        self.assertIn("old checkpoint", body)
+
+    def test_all_sixteen_pending_backports_have_tasks_without_applied_noise(self):
+        rows = [{"sha": f"{i:040x}", "summary": f"Fix {i}", "outcome": "pending",
+                 "reason": "conflict could not be safely adapted"} for i in range(16)]
+        value = {**self.state(), "backport_outcomes": rows,
+                 "backports_deferred": [row["sha"] for row in rows],
+                 "backports_applied": ["f" * 40],
+                 "backports_conflict_details": [{"sha": rows[0]["sha"], "paths": ["src/example.rs"]}]}
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
+            body = sm.build_pr_body(value)
+        self.assertEqual(body.count("- [ ] Resolve the conflict"), 16)
+        self.assertIn("Conflicting paths: src/example.rs", body)
+        self.assertIn("https://github.com/o/r/commit/", body)
+        self.assertNotIn("f" * 40, body)
+        self.assertLessEqual(len(body.encode()), 24000)
+
+    def test_tool_error_context_and_uncertain_relevance_are_actionable(self):
+        value = {**self.state(), "backport_review_required": [
+            {"sha": "b" * 40, "reason": "unclassified-error", "check": "bug-fix", "stage": "main-patch"},
+            {"sha": "d" * 40, "reason": "uncertain"}]}
+        body = sm.build_pr_body(value)
+        self.assertIn("Investigate the deferred attempt", body)
+        self.assertIn("bug-fix / main-patch", body)
+        self.assertIn("Decide whether stable needs this fix", body)
+
+    def test_large_backlog_keeps_explicit_omission_and_cutoff(self):
+        value = {**self.state(), "backports_deferred": [f"{i:040x}" for i in range(500)]}
+        body = sm.build_pr_body(value, max_bytes=4096)
+        self.assertLessEqual(len(body.encode()), 4096)
+        self.assertIn("omitted; consult report.md/report.json", body)
+        self.assertTrue(body.endswith(sm.MARKER + " " + "c" * 40))
+
+    def test_complete_checklist_that_exactly_fits_does_not_reserve_omission_notice(self):
+        value = {**self.state(), "backports_deferred": ["b" * 40]}
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo"}):
+            complete = sm.build_pr_body(value)
+            exact = sm.build_pr_body(value, max_bytes=len(complete.encode()))
+            shorter = sm.build_pr_body(value, max_bytes=len(complete.encode()) - 1)
+        self.assertEqual(exact, complete)
+        self.assertIn("b" * 40, exact)
+        self.assertNotIn("omitted; consult", exact)
+        self.assertIn("omitted; consult", shorter)
+        self.assertLessEqual(len(shorter.encode()), len(complete.encode()) - 1)
+
+    def test_all_advisories_reach_body_budget_including_beyond_twenty(self):
+        advisories = [{"crate": f"crate-{i}", "version": "1.2.3"} for i in range(1000)]
+        body = sm.build_pr_body({**self.state(), "unresolved_advisories": advisories})
+        for row in advisories:
+            self.assertIn(f"- {row['crate']} {row['version']}\n", body)
+        self.assertNotIn("omitted", body)
+        # A deliberately small budget reports every line excluded by budgeting.
+        tasks = sm.pr_manual_tasks({"unresolved_advisories": advisories})
+        lines = []
+        sm.append_pr_tasks(lines, [], {"unresolved_advisories": advisories}, 1000)
+        rendered = [line for line in lines if line in tasks]
+        self.assertIn(f"{len(tasks) - len(rendered)} additional checklist/context lines omitted", lines[-1])
+
+    def test_all_conflict_paths_and_full_summary_fields_are_retained(self):
+        sha = "b" * 40
+        paths = [f"src/path-{i}.rs" for i in range(30)]
+        summary = "long summary " * 30 + "END"
+        value = {**self.state(), "backport_outcomes": [{"sha": sha, "outcome": "pending",
+                 "reason": "conflict could not be safely adapted", "summary": summary}],
+                 "backports_conflict_details": [{"sha": sha, "paths": paths}],
+                 "gate_results": [f"gate-{i}: passed" for i in range(30)]}
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                body = sm.build_pr_body({**value, **({"phase_failures": [{"phase": "prepare"}]} if recovery else {})})
+                self.assertIn(summary, body)
+                for path in paths:
+                    self.assertIn(path, body)
+                for gate in value["gate_results"]:
+                    self.assertIn(gate, body)
+
+    def test_build_failure_metadata_overrides_deferred_placeholder_without_duplicate(self):
+        sha = "b" * 40
+        for outcome in ([], [{"sha": sha, "outcome": "pending", "reason": "deferred", "summary": "Fix example"}]):
+            for failure in (sha, {"sha": sha, "reason": "isolated-build-failed", "stage": "locked-build"}):
+                with self.subTest(outcome=outcome, failure=failure):
+                    value = {**self.state(), "backport_outcomes": outcome,
+                             "backports_deferred": [sha], "backports_build_failed": [failure]}
+                    # CI supplies a repository, so the SHA occurs in both the
+                    # link label and URL. Count TODO entries, not SHA strings.
+                    with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
+                        body = sm.build_pr_body(value)
+                    tasks = [line for line in body.splitlines() if line.startswith("- [ ]") and sha in line]
+                    self.assertEqual(len(tasks), 1)
+                    self.assertIn(f"[{sha}](https://github.com/o/r/commit/{sha})", tasks[0])
+                    self.assertIn("Fix the failed build and retry", body)
+                    self.assertIn("Attempted backport was reverted after build failure", body)
+                    self.assertNotIn("Reason: deferred", body)
+                    if isinstance(failure, dict):
+                        self.assertIn("Reason: isolated-build-failed", body)
+                        self.assertIn("Context: locked-build", body)
+
+    def test_recovery_and_incomplete_summaries_keep_tasks_and_avoid_success_claim(self):
+        value = {**self.state(), "incomplete_stages": ["backports-2"]}
+        body = sm.build_pr_body(value)
+        self.assertIn("incomplete stages: backports-2", body)
+        self.assertNotIn("All maintenance stages completed", body)
+        body = sm.build_pr_body({**value, "phase_failures": [{"phase": "prepare", "gate": "image", "reason": "failed"}]})
+        self.assertIn("Investigate `prepare` failure (image): failed", body)
+        self.assertIn("Re-run and review `backports-2`", body)
+        self.assertIn("cargo-audit:", body)
 
 
 class VersionPolicyTests(unittest.TestCase):
@@ -5109,21 +5214,123 @@ class CheckpointMaintenanceTests(unittest.TestCase):
     repository = MaintenanceHistoryTests.repository
     commit = MaintenanceHistoryTests.commit
 
+    def test_checkpoint_outputs_require_successful_artifact_upload(self):
+        """A pushed ref alone must not advertise a resumable checkpoint."""
+        stage = STAGE_WORKFLOW.read_text()
+        outputs = stage.split("    outputs:\n", 1)[1].split("    env:\n", 1)[0]
+        for field in ("head", "digest", "ref", "artifact"):
+            self.assertIn(f"      {field}: ${{{{ steps.available.outputs.{field} }}}}", outputs)
+        self.assertNotIn("steps.checkpoint.outputs", outputs)
+        upload = stage.split("      - name: Preserve exact checkpoint state for the next job", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("id: checkpoint-upload", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        expose = stage.split("      - name: Expose only successfully uploaded checkpoint metadata", 1)[1].split("\n      - name:", 1)[0]
+        # Explicit cancellation checks let recovered failures publish outputs,
+        # while failure, skipped and cancelled uploads leave them unavailable.
+        self.assertIn("steps.checkpoint-upload-retry.outcome == 'success'", expose)
+        self.assertIn("steps.checkpoint-upload.outcome == 'success'", expose)
+        self.assertIn("Retry checkpoint upload after transient artifact outage", stage)
+        self.assertIn("pipelines.actions.githubusercontent.com:443", stage)
+        self.assertIn("results-receiver.actions.githubusercontent.com:443", stage)
+        self.assertIn("docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443", stage)
+        script = expose.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "outputs"
+            values = {"head": "a" * 40, "digest": "b" * 64,
+                      "ref": sm.AUTOMATION_PREFIX + "checkpoints/123/1/stable-4.x/vet",
+                      "artifact": "maintenance-checkpoint-123-1-stable-4.x-vet"}
+            env = {**os.environ, "GITHUB_OUTPUT": str(output),
+                   **{f"CHECKPOINT_{key.upper()}": value for key, value in values.items()}}
+            subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, check=True, timeout=5)
+            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()), values)
+
+    def test_checkpoint_download_resolves_producer_attempt_before_network(self):
+        """Execute the actual download shell with a recording gh, including reruns."""
+        stage = STAGE_WORKFLOW.read_text()
+        download = stage.split("      - name: Download this run's exact previous-stage progress", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("CHECKPOINT_ARTIFACT: ${{ inputs.checkpoint-artifact }}", download)
+        self.assertIn("CHECKPOINT_REF: ${{ inputs.checkpoint-ref }}", download)
+        self.assertIn("PREVIOUS_STAGE: ${{ inputs.previous-stage }}", download)
+        self.assertNotIn("split(", stage + BRANCH_WORKFLOW.read_text())
+        script = download.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        ref = sm.AUTOMATION_PREFIX + "checkpoints/43279859768/1/stable-4.x/backports-3"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "gh"
+            gh.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$GH_RECORD"\n')
+            gh.chmod(0o755)
+            record = root / "args"
+            gh_output = root / "github_output"
+            base = {**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                    "GH_RECORD": str(record), "STATE_DIR": str(root / "state"),
+                    "GITHUB_OUTPUT": str(gh_output),
+                    "GITHUB_RUN_ID": "43279859768", "GITHUB_RUN_ATTEMPT": "2",
+                    "GITHUB_REPOSITORY": "himmelblau-idm/himmelblau",
+                    "TARGET_BRANCH": "stable-4.x", "PREVIOUS_STAGE": "backports-3",
+                    "CHECKPOINT_REF": ref, "CHECKPOINT_ARTIFACT": ""}
+            cases = [({}, "maintenance-checkpoint-43279859768-1-stable-4.x-backports-3"),
+                     ({"CHECKPOINT_ARTIFACT": "explicit-artifact"}, "explicit-artifact"),
+                     ({"CHECKPOINT_ARTIFACT": "maintenance-checkpoint-43279859768-1-stable-4.x-vet"}, "maintenance-checkpoint-43279859768-1-stable-4.x-backports-3")]
+            cases.append(({"PREVIOUS_STAGE": ""}, None))
+            cases += [({"CHECKPOINT_REF": bad}, None) for bad in (
+                ref.replace("43279859768", "999"), ref.replace("/1/", "/0/"),
+                ref.replace("stable-4.x", "stable-3.x"), ref.replace("backports-3", "vet"),
+                ref + "/extra", ref + "\n", "$(touch NEVER_EXECUTE)", "",
+                sm.AUTOMATION_PREFIX + "checkpoints/43279859768/1000000/stable-4.x/backports-3",
+                sm.AUTOMATION_PREFIX + "checkpoints/100000000000000000000/1/stable-4.x/backports-3")]
+            cases.append(({
+                "CHECKPOINT_ARTIFACT": "maintenance-checkpoint-43279859768-2-stable-4.x-backports-3",
+            }, "maintenance-checkpoint-43279859768-1-stable-4.x-backports-3"))
+            for overrides, expected in cases:
+                with self.subTest(overrides=overrides):
+                    record.unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
+                                            env={**base, **overrides}, capture_output=True,
+                                            text=True, timeout=5, cwd=root)
+                    if expected is None:
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertFalse(record.exists(), "invalid ref must not reach gh")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(record.read_text().splitlines(), [
+                            "run", "download", "43279859768", "--name", expected,
+                            "--dir", str(root / "state"), "--repo", "himmelblau-idm/himmelblau"])
+            self.assertFalse((root / "NEVER_EXECUTE").exists())
+
     def test_workflow_has_ordered_fresh_jobs_and_only_final_publication(self):
         branch = BRANCH_WORKFLOW.read_text()
         stage = STAGE_WORKFLOW.read_text()
         stages = (*sm.CHECKPOINT_STAGES, "final")
-        for previous, current in zip(stages, stages[1:]):
+        for index, (previous, current) in enumerate(zip(stages, stages[1:]), 1):
             block = branch.split(f"\n  {current}:\n", 1)[1].split("\n\n", 1)[0]
-            self.assertIn(f"needs: {previous}", block)
-            self.assertIn(f"previous-stage: {previous}", block)
+            self.assertIn(f"needs: [{', '.join(stages[:index])}]", block)
+            self.assertIn("always() && !cancelled() && !contains(needs.*.outputs.proceed, 'false')", block)
+            self.assertIn(f"needs.{previous}.outputs.ref != '' && '{previous}'", block)
+            for field in ("head", "digest", "ref", "artifact"):
+                fallback = " || ".join(f"needs.{name}.outputs.{field}" for name in reversed(stages[:index]))
+                self.assertIn(f"checkpoint-{field}: ${{{{ {fallback} || '' }}}}", block)
             for field in ("head", "digest", "ref", "artifact"):
                 self.assertIn(f"needs.{previous}.outputs.{field}", block)
         self.assertEqual(branch.count("uses: ./.github/workflows/stable-maintenance-stage.yml"), 7)
         self.assertIn("MAINTENANCE_TOOLING_COMMIT: ${{ github.sha }}", stage)
-        self.assertIn("run: env -u MAINTENANCE_TOOLING_COMMIT python3 tooling/.github/scripts/test_stable_maintenance.py", stage)
+        premutation = stage.split("      - name: Test trusted automation before repository mutation", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("timeout-minutes: 10", premutation)
+        self.assertIn("MAINTENANCE_PREMUTATION_QUICK: ${{ inputs.stage != 'dependencies' && '1' || '' }}", premutation)
+        self.assertIn("env -u MAINTENANCE_TOOLING_COMMIT", premutation)
+        self.assertIn("python3 -u", premutation)
+        self.assertNotIn("if:", premutation)
         self.assertNotIn("workflow_run:", stage + branch + WORKFLOW.read_text())
-        self.assertNotIn("continue-on-error:", stage + branch)
+        for artifact_step in (
+            "Preserve exact checkpoint state for the next job",
+            "Preserve sanitized maintenance results",
+        ):
+            block = stage.split(f"      - name: {artifact_step}", 1)[1].split("\n      - name:", 1)[0]
+            if "continue-on-error: true" in block:
+                self.assertIn("Retry", stage.split(block, 1)[1][:200])
+        branch_yaml = branch + WORKFLOW.read_text()
+        self.assertNotIn("continue-on-error:", branch_yaml)
         for name in ("Release —", "Validate —", "Create scoped publication token", "Publish —"):
             block = stage.split("      - name: " + name, 1)[1].split("\n      - name:", 1)[0]
             self.assertIn("inputs.stage == 'final'", block)
@@ -5132,6 +5339,107 @@ class CheckpointMaintenanceTests(unittest.TestCase):
         self.assertIn("if-no-files-found: error", stage)
         self.assertIn("ref: ${{ github.sha }}", stage)
         self.assertNotIn("ref: ${{ inputs.checkpoint-ref }}", stage)
+
+    def test_recovery_workflow_requires_uploaded_checkpoint_and_initializes_without_one(self):
+        stage = STAGE_WORKFLOW.read_text()
+        branch = BRANCH_WORKFLOW.read_text()
+        for field in ("head", "digest", "ref", "artifact"):
+            self.assertIn(f"{field}: ${{{{ steps.available.outputs.{field} }}}}", stage)
+        self.assertIn("network-not-before: ${{ steps.network-cooldown.outputs.deadline }}", stage)
+        self.assertIn("MAINTENANCE_FAILURE_COOLDOWNS: ${{ inputs.failure-cooldowns }}", stage)
+        self.assertIn("failure-cooldowns: ${{ needs.dependencies.outputs.network-not-before }}", branch)
+        available = stage.split("      - name: Expose only successfully uploaded", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("steps.checkpoint-upload.outcome == 'success'", available)
+        cooldown = stage.split("      - name: Expose network cooldown for downstream continuation", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("emit-cooldown", cooldown)
+        self.assertIn("if: always()", cooldown)
+        for name in ("Download this run", "Resume —"):
+            block = stage.split("      - name: " + name, 1)[1].split("      - name:", 1)[0]
+            self.assertIn("if: inputs.checkpoint-ref != ''", block)
+        initialize = stage.split("      - name: Initialize —", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("inputs.checkpoint-ref == ''", initialize)
+        self.assertLess(stage.index("      - name: Initialize —"), stage.index("      - name: Prepare exact locked"))
+        tests = stage.split("      - name: Test trusted automation", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("MAINTENANCE_INCOMPLETE_STAGES: ''", tests)
+        self.assertIn("MAINTENANCE_FAILURE_COOLDOWNS: ''", tests)
+
+    def test_blocked_release_preserves_incomplete_stages_for_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            head = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            state = sm.State(Path(tmp) / "state")
+            state.save({
+                "branch": "stable-4.x",
+                "original_head": head,
+                "cutoff": head,
+                "main_head": head,
+                "prerequisites_ready": False,
+                "phase_failures": [{"phase": "prerequisites", "reason": "prerequisite-failed", "gate": "image"}],
+            })
+            args = mock.Mock(command="release")
+            with mock.patch.dict(os.environ, {"MAINTENANCE_INCOMPLETE_STAGES": "dependencies,backports-1,"}):
+                sm.run_best_effort_phase(args, state, runner)
+            self.assertEqual(state.load()["incomplete_stages"], ["dependencies", "backports-1"])
+
+    def test_resume_merges_failure_cooldown_from_prior_stages(self):
+        with mock.patch.object(sm, "_HTTP_NEXT_REQUEST", {}), \
+             mock.patch.object(sm, "time", mock.Mock(time=lambda: 1000, monotonic=lambda: 100)):
+            value = {"branch": "stable-4.x", "main_head": "a" * 40, "original_head": "b" * 40,
+                     "cutoff": "c" * 40, "network_not_before": 1050.0}
+            sm.merge_failure_network_cooldowns(value)
+            self.assertEqual(value["network_not_before"], 1050.0)
+            with mock.patch.dict(os.environ, {"MAINTENANCE_FAILURE_COOLDOWNS": "1120,,"}):
+                sm.merge_failure_network_cooldowns(value)
+            self.assertEqual(value["network_not_before"], 1120.0)
+
+    def test_empty_incomplete_run_has_manual_handoff_without_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); runner = self.repository(root / "repo")
+            head = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            state = sm.State(root / "state")
+            state.save({"branch": "stable-4.x", "original_head": head, "cutoff": head, "main_head": head})
+            with mock.patch.dict(os.environ, {"MAINTENANCE_INCOMPLETE_STAGES": "dependencies,backports-1,"}), \
+                 mock.patch.object(sm, "locked_build") as build, mock.patch.object(sm, "http_json") as http:
+                sm.phase_release(mock.Mock(), state, runner)
+                sm.phase_validate(mock.Mock(), state, runner)
+                sm.phase_publish(mock.Mock(), state, runner)
+                sm.phase_report(mock.Mock(branch="stable-4.x"), state, runner)
+            build.assert_not_called(); http.assert_not_called()
+            self.assertEqual(state.load()["incomplete_stages"], ["dependencies", "backports-1"])
+            report = (state.directory / "report.md").read_text()
+            self.assertIn("No publishable changes survived", report)
+            self.assertIn("- [ ] Re-run and review `backports-1`", report)
+
+    def test_recovery_pr_body_lists_incomplete_stages_with_phase_failures(self):
+        value = {
+            "branch": "stable-4.x",
+            "original_head": "a" * 40,
+            "cutoff": "b" * 40,
+            "main_head": "c" * 40,
+            "phase_failures": [{"phase": "prepare", "reason": "cache-dependent phase blocked"}],
+            "incomplete_stages": ["dependencies"],
+        }
+        body = sm.build_pr_body(value)
+        self.assertIn("Investigate `prepare`", body)
+        self.assertIn("Re-run and review `dependencies`", body)
+
+    def test_missing_backport_checkpoint_preserves_previous_cutoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); runner = self.repository(root / "repo")
+            cutoff = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            (runner.root / "fix.rs").write_text("fix\n")
+            main = self.commit(runner, "Fix on main")
+            runner.git(["checkout", "stable-4.x"])
+            (runner.root / "supply-chain").mkdir()
+            (runner.root / "supply-chain/imports.lock").write_text("audits\n")
+            self.commit(runner, "Refresh audits")
+            state = sm.State(root / "state")
+            state.save({"branch": "stable-4.x", "original_head": cutoff, "cutoff": cutoff, "main_head": main})
+            with mock.patch.dict(os.environ, {"MAINTENANCE_INCOMPLETE_STAGES": "backports-1,backports-2,"}):
+                sm.phase_release(mock.Mock(), state, runner)
+            self.assertEqual(state.load()["main_through"], cutoff)
+            self.assertEqual(sm.marker_sha(runner.git(["log", "-1", "--format=%B"]).stdout), cutoff)
+            self.assertEqual(sm.marker_sha(sm.build_pr_body(state.load())), cutoff)
 
     def test_checkpoint_reports_the_failed_local_git_operation_without_publishing(self):
         operations = {"status": "status", "branch": "branch", "rev-parse": "head",
@@ -5672,7 +5980,7 @@ class ManualFinalAuditTests(unittest.TestCase):
                 self.assertTrue(payload["draft"])
                 self.assertIn("Manual audit work required", payload["title"])
                 body = payload["body"]
-                self.assertLessEqual(len(body.encode()), 2400)
+                self.assertLessEqual(len(body.encode()), 24000)
                 self.assertIn("cargo-audit:", body)
                 self.assertIn("cargo-vet:", body)
                 self.assertNotIn("all publication gates passed", body)
@@ -5706,11 +6014,15 @@ class ManualFinalAuditTests(unittest.TestCase):
                 with mock.patch.object(sm.sys, "stdout", io.StringIO()):
                     sm.phase_report(mock.Mock(), state, runner)
                 self.assertNotIn("Draft only", (state.directory / "report.md").read_text())
-                with self.assertRaisesRegex(sm.MaintenanceError, "stable branch advanced"), \
-                     mock.patch.object(sm, "secure_github_push") as push:
+                with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test", "GITHUB_REPOSITORY": "o/r"}), \
+                     mock.patch.object(sm, "secure_github_push") as push, \
+                     mock.patch.object(sm, "mark_maintenance_pr_ready") as ready, \
+                     mock.patch.object(sm, "http_json", side_effect=[{"number": 100, "node_id": "PR_test"}, {}]) as http:
                     runner.git(["branch", "-f", "stable-4.x", "HEAD"])
                     sm.phase_publish(mock.Mock(), state, runner)
-                push.assert_not_called()
+                push.assert_called_once()
+                ready.assert_not_called()
+                self.assertIn("base-advanced", http.call_args_list[0].kwargs["body"]["body"])
 
     def test_non_audit_failures_remain_fatal_without_draft_approval(self):
         for gate in ("build", "tests", "fmt", "packaging", "metadata", "nix", "dirty"):
@@ -6469,7 +6781,449 @@ class InitializePhaseTests(unittest.TestCase):
             self.assertEqual(saved["cutoff"], cutoff)
 
 
+class RecoveryMaintenanceTests(unittest.TestCase):
+    repository = MaintenanceHistoryTests.repository
+    commit = MaintenanceHistoryTests.commit
+
+    def args(self, phase):
+        return sm.build_parser().parse_args(["--best-effort", phase, "--branch", "stable-4.x"])
+
+    def test_test_failure_preserves_completed_work_and_publishes_draft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            original = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            (runner.root / "completed.rs").write_text("accepted backport\n")
+            head = self.commit(runner, "Completed work")
+            state = sm.State(Path(tmp) / "state")
+            state.save({"branch": "stable-4.x", "original_head": original, "main_head": original,
+                        "checkpointed": True, "version": "4.0.9",
+                        "automation_branch": sm.AUTOMATION_PREFIX + "recovery-test"})
+            with mock.patch.object(sm, "locked_build", return_value=sm.CommandResult(0, "", "")), \
+                 mock.patch.object(sm, "locked_tests", return_value=sm.CommandResult(101, "", "")):
+                sm.run_best_effort_phase(self.args("validate"), state, runner)
+            self.assertEqual(state.load()["recovery_head"], head)
+            self.assertNotIn("validated_head", state.load())
+            self.assertEqual(state.load()["gate_results"], ["clean-build: passed"])
+            with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test", "GITHUB_REPOSITORY": "o/r"}), \
+                 mock.patch.object(sm, "secure_github_push") as push, \
+                 mock.patch.object(sm, "mark_maintenance_pr_ready") as ready, \
+                 mock.patch.object(sm, "http_json", side_effect=[{"number": 99, "node_id": "PR_test"}, {}]) as http:
+                sm.phase_publish(self.args("publish"), state, runner)
+            push.assert_called_once()
+            ready.assert_not_called()
+            payload = http.call_args_list[0].kwargs["body"]
+            self.assertTrue(payload["draft"])
+            self.assertIn("validate", payload["body"])
+            self.assertNotIn("all publication gates passed", payload["body"])
+            self.assertEqual(runner.git(["rev-parse", "HEAD"]).stdout.strip(), head)
+            (runner.root / "late.rs").write_text("late mutation\n")
+            with self.assertRaisesRegex(sm.MaintenanceError, "exact clean HEAD"):
+                sm.phase_publish(self.args("publish"), state, runner)
+
+    def test_failed_phase_rolls_back_only_its_own_mutation_and_records_checkpoint_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            state = sm.State(Path(tmp) / "state")
+            head = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            state.save({"branch": "stable-4.x", "dependency_updates": [{"crate": "earlier"}]})
+            def fail(args, state, runner):
+                (runner.root / "value.rs").write_text("partial mutation\n")
+                state.save({"broken": True})
+                raise sm.MaintenanceError("secret raw failure")
+            with mock.patch.dict(sm.PHASES, {"import-dependabot": fail}):
+                sm.run_best_effort_phase(self.args("import-dependabot"), state, runner)
+            self.assertEqual(runner.git(["rev-parse", "HEAD"]).stdout.strip(), head)
+            self.assertEqual(state.load()["dependency_updates"], [{"crate": "earlier"}])
+            self.assertEqual(state.load()["last_phase"], "import-dependabot")
+            self.assertIn("phase_failures", sm.CHECKPOINT_KEYS)
+            self.assertNotIn("secret", json.dumps(state.load()))
+
+    def test_workflow_attempts_recovery_and_publication_after_prior_step_failure(self):
+        workflow = STAGE_WORKFLOW.read_text()
+        for block in workflow.split("      - name: "):
+            if "--best-effort" in block or block.startswith(("Create scoped publication token", "Publish —", "Checkpoint —", "Preserve exact checkpoint")):
+                condition = next(line for line in block.splitlines() if line.strip().startswith("if:"))
+                self.assertIn("!cancelled()", condition)
+                self.assertIn("steps.guard.outputs.proceed", condition)
+        branch = BRANCH_WORKFLOW.read_text()
+        for job in sm.CHECKPOINT_STAGES[1:] + ("final",):
+            block = branch.split(f"\n  {job}:\n", 1)[1].split("\n\n", 1)[0]
+            if_line = next(line for line in block.splitlines() if line.strip().startswith("if:"))
+            self.assertIn("always()", if_line)
+            self.assertIn("!cancelled()", if_line)
+            self.assertIn("!contains(needs.*.outputs.proceed, 'false')", if_line)
+        dependencies = branch.split("\n  dependencies:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertNotIn("always()", dependencies)
+
+    def test_recovery_does_not_catch_integrity_or_transport_failures(self):
+        for phase in ("initialize", "resume", "checkpoint", "publish"):
+            args = mock.Mock(command=phase)
+            with mock.patch.dict(sm.PHASES, {phase: mock.Mock(side_effect=sm.MaintenanceError("boundary"))}):
+                with self.assertRaisesRegex(sm.MaintenanceError, "boundary"):
+                    sm.run_best_effort_phase(args, mock.Mock(), mock.Mock())
+
+    def test_real_cargo_library_names_resolve_to_manifest_bindings(self):
+        registry = "registry+https://github.com/rust-lang/crates.io-index"
+        metadata = {"workspace_members": ["workspace"], "packages": [
+            {"id": "workspace", "manifest_path": "/checkout/Cargo.toml", "dependencies": [
+                {"name": "libhimmelblau", "source": registry, "req": "^0.8.40"},
+                {"name": "tokio-util", "source": registry, "req": "^0.7.18"},
+                {"name": "unicode-normalization", "source": registry, "req": "^0.1.0"}]},
+            *[{"id": name, "name": name, "version": version, "source": registry}
+              for name, version in (("libhimmelblau", "0.8.40"), ("tokio-util", "0.7.19"), ("unicode-normalization", "0.1.25"))]],
+            "resolve": {"nodes": [{"id": "workspace", "deps": [
+                {"name": "himmelblau", "pkg": "libhimmelblau"},
+                {"name": "tokio_util", "pkg": "tokio-util"},
+                {"name": "unicode_normalization", "pkg": "unicode-normalization"}]}]}}
+        targets = sm.direct_registry_packages(metadata)
+        self.assertEqual({t.name: t.bindings[0][1] for t in targets},
+                         {"libhimmelblau": "libhimmelblau", "tokio-util": "tokio-util", "unicode-normalization": "unicode-normalization"})
+
+    def test_interrupted_candidate_keeps_earlier_work_and_continues_to_later_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            baseline = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            commits = []
+            for name in ("earlier", "broken", "later"):
+                (runner.root / (name + ".rs")).write_text(name + "\n")
+                commits.append(self.commit(runner, "Fix " + name))
+            runner.git(["checkout", "stable-4.x"])
+            state = sm.State(Path(tmp) / "state")
+            state.save({"branch": "stable-4.x", "cutoff": baseline, "main_head": commits[-1]})
+            ai = mock.Mock(); ai.call.return_value = {"decision": True, "reason": "bug-fix"}
+            apply = sm.phase_apply_backports
+            def interrupted(args, current_state, current_runner, **kwargs):
+                if current_state.load()["backport_candidates"] == [commits[1]]:
+                    current_runner.git(["cherry-pick", "-x", commits[1]])
+                    raise RuntimeError("raw secret failure")
+                return apply(args, current_state, current_runner, **kwargs)
+            with mock.patch.object(sm, "AzureAI", return_value=ai), \
+                 mock.patch.object(sm, "phase_apply_backports", side_effect=interrupted), \
+                 mock.patch.object(sm, "locked_build", return_value=sm.CommandResult(0, "", "")), \
+                 mock.patch.object(sm, "format_backport"):
+                sm.phase_backports(self.args("backports"), state, runner)
+            value = state.load()
+            self.assertEqual(value["backports_applied"], [commits[0], commits[2]])
+            self.assertEqual(value["backports_deferred"], [commits[1]])
+            self.assertEqual([row["outcome"] for row in value["backport_outcomes"]], ["applied", "pending", "applied"])
+            self.assertNotIn("backport_inflight", value)
+            self.assertFalse((runner.root / "broken.rs").exists())
+            self.assertTrue((runner.root / "earlier.rs").exists())
+            self.assertTrue((runner.root / "later.rs").exists())
+            self.assertEqual(runner.git(["status", "--porcelain"]).stdout, "")
+            self.assertNotIn("secret", json.dumps(value))
+            self.assertEqual([row["phase"] for row in value["phase_failures"]], ["backports"])
+            with mock.patch.dict(sm.PHASES, {"validate": lambda args, state, runner: None}):
+                sm.run_best_effort_phase(self.args("validate"), state, runner)
+            self.assertEqual(state.load()["recovery_head"], runner.git(["rev-parse", "HEAD"]).stdout.strip())
+            self.assertNotIn("validated_head", state.load())
+
+    def test_repair_shares_context_budget_and_still_calls_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            for name in ("one.rs", "two.rs", "three.rs", "four.rs", "five.rs"):
+                (runner.root / name).write_text("long stable source line " * 3000)
+            head = self.commit(runner, "Large stable files")
+            record = {"paths": ["one.rs", "two.rs", "three.rs", "four.rs", "five.rs"], "subject": "Fix", "body": "Fix"}
+            ai = mock.Mock()
+            ai.call.return_value = {"decision": False, "patch": ""}
+            with mock.patch.object(sm, "_commit_record", return_value=record), \
+                 mock.patch.object(sm, "backport_patch", return_value="upstream patch\n" * 4000):
+                self.assertFalse(sm.repair_backport(runner, head, head, ai))
+            ai.call.assert_called_once()
+            self.assertLess(len(ai.call.call_args.args[1].encode()), sm.MAX_BACKPORT_INPUT_BYTES)
+
+    def test_later_metadata_failure_and_teardown_preserve_accepted_backports(self):
+        for failure in ("metadata", "teardown"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                runner = self.repository(Path(tmp) / "repo")
+                base = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+                commits = []
+                for name in ("first", "middle", "last"):
+                    (runner.root / (name + ".rs")).write_text(name + "\n")
+                    commits.append(self.commit(runner, "Fix " + name))
+                runner.git(["checkout", "stable-4.x"])
+                state = sm.State(Path(tmp) / "state")
+                state.save({"branch": "stable-4.x", "cutoff": base, "main_head": commits[-1]})
+                original = sm._commit_record
+                def record(current, sha):
+                    if failure == "metadata" and sha == commits[1]:
+                        raise sm.MaintenanceError("main commit context exceeds budget")
+                    return original(current, sha)
+                @contextmanager
+                def cache(current):
+                    yield None
+                    if failure == "teardown":
+                        raise sm.MaintenanceError("backport cache cleanup failed")
+                ai = mock.Mock(call=mock.Mock(return_value={"decision": True, "reason": "bug-fix"}))
+                with mock.patch.object(sm, "_commit_record", side_effect=record), \
+                     mock.patch.object(sm, "backport_build_cache", side_effect=cache), \
+                     mock.patch.object(sm, "AzureAI", return_value=ai), \
+                     mock.patch.object(sm, "locked_build", return_value=sm.CommandResult(0, "", "")), \
+                     mock.patch.object(sm, "format_backport"):
+                    sm.run_best_effort_phase(self.args("backports"), state, runner)
+                value = state.load()
+                expected = [commits[0], commits[2]] if failure == "metadata" else commits
+                self.assertEqual(value["backports_applied"], expected)
+                self.assertEqual(value["backport_cursor"], 3)
+                self.assertEqual(value["backport_remaining"], [])
+                self.assertEqual(len(value["phase_failures"]), 1)
+                self.assertTrue((runner.root / "first.rs").exists())
+                self.assertTrue((runner.root / "last.rs").exists())
+                self.assertEqual((runner.root / "middle.rs").exists(), failure == "teardown")
+                self.assertEqual(sm.maintenance_main_through(value), base)
+                self.assertEqual(runner.git(["status", "--porcelain"]).stdout, "")
+
+    def test_failed_cache_disposal_keeps_prefix_and_continues_with_private_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            base = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            commits = []
+            for name in ("earlier", "broken", "later"):
+                (runner.root / (name + ".rs")).write_text(name + "\n")
+                commits.append(self.commit(runner, "Fix " + name))
+            runner.git(["checkout", "stable-4.x"])
+            state = sm.State(Path(tmp) / "state")
+            state.save({"branch": "stable-4.x", "cutoff": base, "main_head": commits[-1]})
+            volume = "himmelblau-maint-backport-" + "e" * 32
+            calls = []
+            def build(current, **kwargs):
+                calls.append(kwargs.copy())
+                return sm.CommandResult(101 if (current.root / "broken.rs").exists() else 0, "", "")
+            ai = mock.Mock(call=mock.Mock(return_value={"decision": True, "reason": "bug-fix"}))
+            with mock.patch.object(sm, "backport_build_cache") as cache, \
+                 mock.patch.object(sm, "AzureAI", return_value=ai), \
+                 mock.patch.object(sm, "locked_build", side_effect=build), \
+                 mock.patch.object(sm, "format_backport"), \
+                 mock.patch.object(sm, "check_backport_packaging"):
+                cache.return_value.__enter__.return_value = volume
+                cache.return_value.__exit__.side_effect = sm.MaintenanceError("backport cache cleanup failed")
+                sm.run_best_effort_phase(self.args("backports"), state, runner)
+            cache.return_value.__exit__.assert_called_once()
+            self.assertEqual(calls, [{"target_volume": volume}] * 3 + [{}])
+            value = state.load()
+            self.assertEqual(value["backports_applied"], [commits[0], commits[2]])
+            self.assertEqual(value["backports_deferred"], [commits[1]])
+            self.assertEqual(value["backport_remaining"], [])
+            self.assertEqual(len(value["phase_failures"]), 1)
+            self.assertEqual(sm.maintenance_main_through(value), base)
+            self.assertFalse((runner.root / "broken.rs").exists())
+            self.assertTrue((runner.root / "earlier.rs").exists())
+            self.assertTrue((runner.root / "later.rs").exists())
+            self.assertEqual(runner.git(["status", "--porcelain"]).stdout, "")
+
+    def test_baseline_failure_stops_once_without_examining_later_candidates(self):
+        for error in (sm.CommandResult(101, "", ""), sm.MaintenanceError("capture failed")):
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as tmp:
+                runner = self.repository(Path(tmp) / "repo")
+                base = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+                (runner.root / "value.rs").write_text("feature\n")
+                skipped = self.commit(runner, "Add feature")
+                commits = []
+                for name in ("first", "later"):
+                    (runner.root / (name + ".rs")).write_text(name + "\n")
+                    commits.append(self.commit(runner, "Fix " + name))
+                runner.git(["checkout", "stable-4.x"])
+                state = sm.State(Path(tmp) / "state")
+                state.save({"branch": "stable-4.x", "cutoff": base, "main_head": commits[-1], "original_head": base,
+                            "last_phase": "import-dependabot"})
+                ai = mock.Mock(call=mock.Mock(return_value={"decision": True, "reason": "bug-fix"}))
+                ai.call.side_effect = lambda instructions, data, schema, name: (
+                    {"decision": False, "reason": "new-feature"} if "Add feature" in data
+                    else {"decision": True, "reason": "bug-fix"})
+                with mock.patch.object(sm, "AzureAI", return_value=ai), \
+                     mock.patch.object(sm, "locked_build", side_effect=[error]) as build:
+                    sm.run_best_effort_phase(self.args("backports"), state, runner)
+                value = state.load()
+                build.assert_called_once()
+                self.assertEqual(value["backport_remaining"], commits)
+                self.assertEqual(value["backport_cursor"], 1)
+                self.assertEqual([row["sha"] for row in value["backport_outcomes"]], [skipped])
+                self.assertEqual(value["phase_failures"], [{"phase": "backports", "gate": "baseline-build", "reason": "baseline-build-failed"}])
+                self.assertEqual(runner.git(["rev-parse", "HEAD"]).stdout.strip(), base)
+                self.assertEqual(sm.maintenance_main_through(value), base)
+                self.assertFalse(value.get("backports_deferred"))
+                env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+                       "MAINTENANCE_TOOLING_COMMIT": commits[-1],
+                       "GITHUB_REPOSITORY": "himmelblau-idm/himmelblau"}
+                with mock.patch.dict(os.environ, env), mock.patch.object(sm, "secure_github_push") as push, \
+                     mock.patch.object(sm, "checkpoint_output"):
+                    sm.phase_checkpoint(mock.Mock(branch="stable-4.x", stage="backports-1"), state, runner)
+                push.assert_called_once()
+                checkpoint = json.loads((state.directory / "checkpoint.json").read_bytes())
+                self.assertEqual(checkpoint["head"], base)
+                self.assertEqual(checkpoint["state"]["backport_remaining"], commits)
+                self.assertEqual(checkpoint["state"]["phase_failures"], value["phase_failures"])
+                self.assertEqual(sm.maintenance_main_through(checkpoint["state"]), base)
+
+    def test_pre_inventory_failure_keeps_cutoff_in_recovery_description(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            base = runner.git(["rev-parse", "HEAD"]).stdout.strip()
+            state = sm.State(Path(tmp) / "state")
+            state.save({"cutoff": base, "main_head": "a" * 40, "dependency_updates": [{}]})
+            with mock.patch.object(sm, "_phase_backport_batch", side_effect=RuntimeError("inventory failed")):
+                sm.run_best_effort_phase(self.args("backports"), state, runner)
+            self.assertEqual(sm.maintenance_main_through(state.load()), base)
+            self.assertIn(sm.MARKER + " " + base, sm.build_pr_body(state.load()))
+
+    def test_failed_smoke_checks_block_work_but_allow_draft_recovery(self):
+        for gate in ("image", "tooling", "isolation"):
+            with self.subTest(gate=gate), tempfile.TemporaryDirectory() as tmp:
+                runner = self.repository(Path(tmp) / "repo")
+                state = sm.State(Path(tmp) / "state")
+                args = sm.build_parser().parse_args(["record-prerequisites", "--image", "success",
+                                                    "--tooling", "success", "--isolation", "success"])
+                setattr(args, gate, "failure")
+                sm.phase_record_prerequisites(args, state, runner)
+                for phase in ("prepare", "backports", "release", "validate"):
+                    with mock.patch.dict(sm.PHASES, {phase: mock.Mock()}) as phases:
+                        sm.run_best_effort_phase(self.args(phase), state, runner)
+                        phases[phase].assert_not_called()
+                value = state.load()
+                self.assertEqual(value["phase_failures"][0]["gate"], gate)
+                self.assertIn("recovery_head", value)
+                self.assertNotIn("validated_head", value)
+                self.assertEqual(value["recovery_head"], runner.git(["rev-parse", "HEAD"]).stdout.strip())
+
+    def test_prepare_retry_can_enable_work_but_retains_historical_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            state = sm.State(Path(tmp) / "state")
+            with mock.patch.dict(sm.PHASES, {"prepare": mock.Mock(side_effect=sm.MaintenanceError("incomplete"))}):
+                sm.run_best_effort_phase(self.args("prepare"), state, runner)
+            with mock.patch.dict(sm.PHASES, {"backports": mock.Mock()}) as phases:
+                sm.run_best_effort_phase(self.args("backports"), state, runner)
+                phases["backports"].assert_not_called()
+            with mock.patch.dict(sm.PHASES, {"prepare": mock.Mock(), "backports": mock.Mock()}) as phases:
+                sm.run_best_effort_phase(self.args("prepare"), state, runner)
+                sm.run_best_effort_phase(self.args("backports"), state, runner)
+                phases["backports"].assert_called_once()
+            self.assertEqual(len(state.load()["phase_failures"]), 2)
+            self.assertNotIn("cache_prepared", sm.CHECKPOINT_KEYS)
+            self.assertNotIn("prerequisites_ready", sm.CHECKPOINT_KEYS)
+
+    def test_workflow_records_checks_before_work_and_uses_trusted_app_identity(self):
+        workflow = STAGE_WORKFLOW.read_text()
+        self.assertLess(workflow.index("Initialize —"), workflow.index("Build pinned maintenance image"))
+        self.assertLess(workflow.index("record-prerequisites --branch"), workflow.index("Prepare exact locked"))
+        for step in ("image", "tooling-smoke", "isolation-smoke"):
+            self.assertIn("steps." + step + ".outcome", workflow)
+        self.assertIn("MAINTENANCE_PUBLISHER_LOGIN: ${{ steps.guard-token.outputs.app-slug }}[bot]", workflow)
+
+    def test_custom_app_unlabeled_draft_blocks_duplicate_but_spoofs_do_not(self):
+        pr = {"state": "open", "number": 9, "draft": True, "labels": [],
+              "head": {"ref": sm.AUTOMATION_PREFIX + "stable-4.x-x", "repo": {"full_name": "o/r"}},
+              "user": {"login": "maintenance-app[bot]"}}
+        fork = dict(pr, head={"ref": pr["head"]["ref"], "repo": {"full_name": "attacker/r"}})
+        spoof = dict(pr, user={"login": "attacker[bot]"})
+        self.assertEqual(sm.validated_automation_prs([fork, spoof, pr], "o/r", publisher="maintenance-app[bot]"), [pr])
+        with tempfile.TemporaryDirectory() as tmp:
+            state = sm.State(Path(tmp) / "state")
+            with mock.patch.object(sm, "github_repository", return_value="o/r"), \
+                 mock.patch.object(sm, "github_paginated", return_value=[pr]), \
+                 mock.patch.object(sm, "github_search_items", return_value=[]), \
+                 mock.patch.dict(os.environ, {"MAINTENANCE_PUBLISHER_LOGIN": "maintenance-app[bot]"}):
+                sm.phase_guard(self.args("guard"), state, mock.Mock())
+            self.assertTrue(state.load()["skip"])
+
+    def test_multiple_versions_with_different_library_name_resolve_or_report_ambiguity(self):
+        registry = "registry+https://github.com/rust-lang/crates.io-index"
+        metadata = {"workspace_members": ["member"], "packages": [
+            {"id": "member", "manifest_path": "/repo/Cargo.toml", "dependencies": [
+                {"name": "libfoo", "req": "^1.0.0", "source": registry},
+                {"name": "libfoo", "rename": "foo2", "req": "^2.0.0", "source": registry}]},
+            {"id": "foo1", "name": "libfoo", "version": "1.2.0", "source": registry},
+            {"id": "foo2", "name": "libfoo", "version": "2.3.0", "source": registry}],
+            "resolve": {"nodes": [{"id": "member", "deps": [
+                {"name": "foo", "pkg": "foo1"}, {"name": "foo2", "pkg": "foo2"}]}]}}
+        self.assertEqual([(t.version, t.bindings[0][1]) for t in sm.direct_registry_packages(metadata)],
+                         [("1.2.0", "libfoo"), ("2.3.0", "foo2")])
+        metadata["resolve"]["nodes"][0]["deps"][1]["name"] = "foo"
+        with self.assertRaisesRegex(sm.MaintenanceError, "ambiguous direct dependency binding"):
+            sm.direct_registry_packages(metadata)
+        metadata["resolve"]["nodes"][0]["deps"][1]["name"] = "foo2"
+        metadata["packages"][0]["dependencies"][0]["rename"] = "unrecognized"
+        with self.assertRaisesRegex(sm.MaintenanceError, "ambiguous direct dependency binding"):
+            sm.direct_registry_packages(metadata)
+
+    def test_repair_reserves_large_metadata_and_instruction_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self.repository(Path(tmp) / "repo")
+            (runner.root / "value.rs").write_text("stable source\n" * 20000)
+            head = self.commit(runner, "Large stable source")
+            for size in (20 * 1024, sm.MAX_BACKPORT_INPUT_BYTES):
+                with self.subTest(metadata_bytes=size):
+                    record = {"paths": ["value.rs"], "subject": "Fix", "body": "é" * size}
+                    ai = mock.Mock(call=mock.Mock(return_value={"decision": False, "patch": ""}))
+                    with mock.patch.object(sm, "_commit_record", return_value=record), \
+                         mock.patch.object(sm, "backport_patch", return_value="upstream patch\n" * 4000):
+                        if size == sm.MAX_BACKPORT_INPUT_BYTES:
+                            with self.assertRaisesRegex(sm.MaintenanceError, "context exceeds budget"):
+                                sm.repair_backport(runner, head, head, ai)
+                            ai.call.assert_not_called()
+                        else:
+                            self.assertFalse(sm.repair_backport(runner, head, head, ai))
+                            instructions, data = ai.call.call_args.args[:2]
+                            self.assertLessEqual(len((instructions + data).encode()), sm.MAX_BACKPORT_INPUT_BYTES)
+
+
+def _unittest_explicit_test_selectors(argv):
+    """Return whether argv names unittest targets beyond flags such as ``-v``."""
+    args = argv[1:]
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "-k":
+            index += 2
+            continue
+        if arg.startswith("-") and not arg.startswith("--"):
+            index += 1
+            continue
+        if arg.startswith("--"):
+            if "=" in arg:
+                index += 1
+                continue
+            index += 1
+            continue
+        return True
+    return False
+
+
+def premutation_quick_argv(argv):
+    """Honor explicit unittest selectors; otherwise run resume-stage suites in quick mode."""
+    if os.environ.get("MAINTENANCE_PREMUTATION_QUICK") != "1":
+        return argv
+    if _unittest_explicit_test_selectors(argv):
+        return argv
+    return [*argv, *PREMUTATION_RESUME_TEST_CLASSES]
+
+
+class PremutationQuickArgvTests(unittest.TestCase):
+    def test_verbose_flag_still_uses_quick_default_classes(self):
+        """Quick mode still appends resume classes when only ``-v`` is present."""
+        with mock.patch.dict(os.environ, {"MAINTENANCE_PREMUTATION_QUICK": "1"}):
+            argv = premutation_quick_argv(["test_stable_maintenance.py", "-v"])
+        self.assertEqual(argv[:2], ["test_stable_maintenance.py", "-v"])
+        self.assertEqual(argv[2:], list(PREMUTATION_RESUME_TEST_CLASSES))
+
+    def test_explicit_test_class_skips_quick_injection(self):
+        """An explicit class name must not be overridden by quick defaults."""
+        with mock.patch.dict(os.environ, {"MAINTENANCE_PREMUTATION_QUICK": "1"}):
+            argv = premutation_quick_argv(["test_stable_maintenance.py", "GuardTests"])
+        self.assertEqual(argv, ["test_stable_maintenance.py", "GuardTests"])
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    import sys
+
+    sys.argv = premutation_quick_argv(sys.argv)
+    faulthandler.dump_traceback_later(300, repeat=True)
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
 
 

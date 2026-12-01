@@ -25,9 +25,11 @@ before formatting/acceptance. There is no shared build cache.
 ## Image provisioning
 
 The pinned image retains APT's three per-file acquisition retries. If an index
-refresh still fails solely with explicit transient HTTP 408/429/500/502/503/504
-fetch errors, provisioning retries that refresh up to three more times after
-60, 120 and 240 seconds. Integrity, signature, configuration and local execution
+refresh or download-only acquisition still fails solely with explicit transient
+HTTP 408/429/500/502/503/504 fetch errors or connection timeouts, provisioning
+retries the acquisition up to three more times after 60, 120 and 240 seconds.
+APT's cached connection failure is retryable only when the same host also has
+an explicit timeout. Integrity, signature, configuration and local execution
 errors fail immediately; package installation is not replayed. The reviewed
 snapshot, signature/hash checks, 35-minute combined native provisioning deadline
 and 45-minute image-step deadline remain unchanged. A sustained remote outage
@@ -53,7 +55,29 @@ captures, model responses, credentials and final-gate claims are not transferred
 The next job downloads the named artifact from the same workflow run, checks its
 SHA-256 against its predecessor's job output, and verifies the run, stage,
 immutable trusted main/tooling SHA, expected source commit, stable base and Git
-ancestry. A changed staging ref or advanced stable branch stops the pipeline.
+ancestry.
+
+Two distinct resume failures are easy to confuse from logs alone:
+
+1. **Empty artifact output** — reusable workflows sometimes omit the predecessor's
+   `artifact` job output even when head/digest/ref propagate. Branch callers key
+   `previous-stage` and `incomplete-stages` off checkpoint `ref`, not artifact name.
+   The stage download step falls back to the canonical
+   `maintenance-checkpoint-<run>-<attempt>-<branch>-<stage>` name, using the
+   producer attempt encoded in the checkpoint ref (not necessarily the consumer's
+   `run_attempt`). The download shell validates that ref's run, stable branch and
+   previous stage before deriving a missing name; parsing does not use unsupported
+   Actions expression functions.
+2. **Transient Results API outage** — the download step can already have the correct
+   artifact name yet fail with `ListArtifacts: … ECONNREFUSED` while the blob still
+   exists (for example
+   [run 43279859768 / backports-4](https://github.com/himmelblau-idm/himmelblau/actions/runs/43279859768/job/131529533296)).
+   Canonical naming does not fix that class of failure; address it with hardened-runner
+   allowlisting for Actions Results endpoints, bounded `gh run download` retries, and
+   a single upload retry for checkpoint/report artifacts. Checkpoint digest/ref/head
+   checks stay unchanged.
+
+A changed staging ref or advanced stable branch stops the pipeline.
 All scripts, reusable workflows and the pinned image definition come from the
 original trusted workflow commit, never from the mutable staged tree. Each fresh
 runner fetches only locked dependency payloads into a new private Cargo cache.
@@ -67,22 +91,55 @@ neither a new process nor a fresh runner resets server-requested backoff.
 
 After four batches, unexamined commits are reported explicitly and retain the old
 cutoff along with failed/deferred candidates. Earlier accepted fixes can still
-produce a useful partial maintenance PR. Final build/test/fmt/NSS/available
-packaging, metadata/Nix regeneration and clean-tree failures still block it.
-Both final cargo-audit and locked, frozen cargo-vet checks run even when the first
-audit fails. Findings
-or audit execution failures become explicit manual work in the report and PR;
-the job can publish a **draft**, with unchecked remediation/rerun tasks, rather
-than discard the tested changes. This path does not claim a validated release
-or mark the PR ready for review. It creates no exemptions or audit approvals.
-Only a run passing both audits can use normal ready-for-review publication.
+be published when later maintenance or CI checks fail. The scheduled operational
+commands use `--best-effort`: a failed mutation rolls back to its clean entry
+commit and preserves earlier phases. Backport failures roll back only the current
+candidate, keep it pending, and continue with later independent candidates.
+Recovery removes only untracked files created since the clean phase entry.
 
-Publication checks that either the fully validated HEAD or the separately
-recorded draft-only HEAD is still the exact clean staged HEAD, and that stable
-has not advanced. A fresh validation clears both earlier outcomes before any
-checks run. Neither outcome is transferred in checkpoint artifacts. A checkpoint
-is never evidence that final gates passed. Maintainers must remediate the listed
-audit work and rerun full release validation before approving a draft for release.
+Final build, test, formatting, packaging, metadata and Nix failures produce a
+**draft recovery PR**, bound to the exact clean recovered HEAD, with the failed
+phase/gate and checks completed before failure. Later checks may not have run.
+The failed operation is not recorded as passing; no release approval is granted.
+Recovered failures travel as data-only checkpoint progress, never as validation
+approval. A moved stable base also produces a draft requiring reconciliation.
+Label/readiness failures preserve the already-created PR for human intervention.
+The duplicate guard trusts same-repository automation branches from the configured
+publication App (resolved from its credentials), even if labeling failed.
+
+Image, tooling and isolation smoke-check failures are recorded in checkpointed
+recovery state. Cache-dependent phases stop after a failed prerequisite or cache
+preparation, while checkpointing and draft publication still run. A later stage
+may retry preparation with its fresh cache; earlier failures still require human
+review. A failed backport baseline stops the batch once, retaining unexamined
+candidates. Candidate metadata errors and cache teardown failures preserve earlier
+accepted backports. Any backport phase failure retains the previous main cutoff,
+including in the recovery PR description used for squash merges.
+
+Both final cargo-audit and locked cargo-vet checks run when non-audit gates allow
+validation to reach them. Audit findings or execution failures retain the existing
+manual-audit draft behavior. Only complete passing validation without recovered
+phase failures can mark a PR ready for review. Maintainers must fix the listed
+work and rerun full release validation in a fresh state directory before release.
+
+Tooling-integrity, checkpoint-provenance, unsafe initial trees and Git/API transport
+errors remain explicit failures: recovery never substitutes an unverified tree.
+The durable checkpoint source parent remains available for manual recovery when
+runner failure or a GitHub outage makes publication impossible.
+
+The select job and dependencies stage run the full tooling test suite. Later
+stages run the guard, checkpoint, mutation-boundary, recovery and version-policy
+checks with `MAINTENANCE_PREMUTATION_QUICK=1`; all stages retain the same pinned
+tooling SHA and checkpoint verification. Explicit unittest selectors still take
+precedence over quick mode. Pre-mutation tests have a ten-minute step limit,
+unbuffered output and Python stack dumps every five minutes to diagnose hangs.
+These bounds help when the runner remains alive; runner loss still requires a
+retry or manual recovery from the last completed checkpoint.
+
+Stage outputs expose checkpoint metadata only after its artifact upload succeeds.
+An upload failure leaves no resumable output for downstream jobs, even if the
+checkpoint ref was pushed. Existing phase failures can still propagate a fully
+uploaded recovered checkpoint for draft publication.
 
 Use Actions' **Re-run failed jobs** to resume a failed, pre-publication stage
 from its predecessor without repeating successful earlier stages. Reruns keep the original trusted
@@ -162,6 +219,7 @@ from pathlib import Path
 state = json.loads(Path(sys.argv[1]).read_text())
 if (state.get("validated_head") != sys.argv[2]
         or state.get("manual_audit_work") or state.get("manual_audit_head")
+        or state.get("phase_failures") or state.get("recovery_head")
         or state.get("failed_phase") or state.get("skip")):
     raise SystemExit("Release validation is incomplete; keep the PR in draft")
 print(f"All final gates passed for repaired HEAD {sys.argv[2]}")
@@ -177,3 +235,4 @@ its current remote HEAD still equals `EXPECTED_HEAD`, review the audit remediati
 and ensure its stable base is still appropriate. Any later source change requires
 fresh full validation. Keep the draft open if a gate fails; the next automated
 maintenance run may proceed only after the existing PR is merged or closed.
+

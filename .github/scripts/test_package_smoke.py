@@ -13,6 +13,35 @@ import package_smoke_guest as guest
 
 
 class SmokeTests(unittest.TestCase):
+    def test_nss_resolves_live_user_without_group_cache(self):
+        output = 'tux@himmelblau-idm.org:x:861796083:861796083::/home/tux@himmelblau-idm.org:/bin/bash\n'
+        with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, output)) as run:
+            guest.nss()
+        run.assert_called_once_with('getent', 'passwd', 'tux@himmelblau-idm.org', timeout=60)
+
+    def test_nss_rejects_missing_user_and_timeouts(self):
+        for error in (subprocess.CalledProcessError(2, 'getent'), subprocess.TimeoutExpired('getent', 60)):
+            with self.subTest(error=error), patch.object(guest, 'command', side_effect=error):
+                with self.assertRaises(type(error)):
+                    guest.nss()
+
+    def test_nss_rejects_empty_wrong_or_malformed_records(self):
+        valid = 'tux@himmelblau-idm.org:x:12345:67890:Tux:/home/tux:/bin/bash\n'
+        cases = ['', 'root:x:0:0:root:/root:/bin/bash\n', valid * 2,
+                 'tux@himmelblau-idm.org:x:12345\n']
+        # Both UID and GID must be decimal ASCII numbers; they need not match.
+        for field in (2, 3):
+            for value in ('', '-1', 'invalid', '１２３'):
+                fields = valid.rstrip('\n').split(':')
+                fields[field] = value
+                cases.append(':'.join(fields) + '\n')
+        for output in cases:
+            with self.subTest(output=output), patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, output)):
+                with self.assertRaises(RuntimeError):
+                    guest.nss()
+        with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, valid)):
+            guest.nss()
+
     def test_stable_pr_only_and_exact_two_targets(self):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
@@ -115,3 +144,5 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+

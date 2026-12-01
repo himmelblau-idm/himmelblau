@@ -87,6 +87,10 @@ You may want to install this one extra if you use a browser other than firefox /
 
 - `himmelblau.packages.<arch>.sso`: Used to facilitate the communication to the broker
 
+For Firefox, the module adds the linux-entra-sso extension policy and its native messaging host to
+`programs.firefox`. nixpkgs only applies them when `programs.firefox.enable = true;` is set, which also
+installs Firefox through its NixOS module. Set it if you want Entra ID SSO in Firefox.
+
 These packages are optional and need to be installed by you:
 
 - `himmelblau.packages.<arch>.aad-tool`: The cli to interact with your daemon - you probably want to install it.
@@ -215,6 +219,149 @@ Flake based configurations add this repository to their inputs and enable the se
 }
 ```
 
+### Portable Service and sysext DDIs
+
+Signed [Discoverable Disk Images (DDIs)](https://uapi-group.org/specifications/specs/discoverable_disk_image/)
+are published alongside the distribution packages. These can be used, for example,
+on immutable systems where packages are not supported.
+
+For each architecture, there is one
+[**Portable Service DDI**](https://systemd.io/PORTABLE_SERVICES/), based on the
+latest Fedora release (Rawhide excluded). It contains the service binaries, their
+dependencies and runtime helpers, and their unit files.
+The broker binary and user unit are included only
+in the portable; its D-Bus activation file is included in both images so the host
+session bus can activate the attached broker user service. The image permits both system
+and user scopes: attach the `himmelblaud` and `himmelblau-hsm-pin-init` prefixes
+for the system services, and the `himmelblau-broker` prefix separately for the
+per-user session service.
+
+Each distro/release/architecture also gets a **sysext DDI** containing
+`aad-tool`, PAM and NSS modules, D-Bus integration config file, and more, using
+each distribution's library paths and host libraries. Each sysext can be installed
+on the respective distribution/release, as a companion to the distribution-agnostic
+Portable Service DDI.
+
+The available portable images, for x86-64 and arm64 respectively, are listed in these
+SHA256SUMS files (with a corresponding SHA256SUMS.gpg signature to verify them) and
+published (versioned) in the same directory, available for downloads:
+
+```bash
+$ wget -O- -q https://repo.himmelblau-idm.org/public/himmelblau/nightly/raw/versions/himmelblau-nightly-portable-x86-64/SHA256SUMS
+beb53fcf425adddd48b008d47dfa61783e1c2efc3f84cb041127ccfcc8a7eef2 *himmelblaud_2026-11-19.060403367496-0b6793501f96-x86-64.raw
+$ wget -O- -q https://repo.himmelblau-idm.org/public/himmelblau/nightly/raw/versions/himmelblau-nightly-portable-arm64/SHA256SUMS
+d38a5b205f4e82a1514b5cbfbd28a6571b01ae05cc45de0447e5558fe4850c8e *himmelblaud_2026-11-19.060403367496-0b6793501f96-arm64.raw
+```
+
+sysext for each distribution and release, and again for x86-64 and arm64, are also
+listed in distro-specific SHA256SUMS files with their nightly version strings:
+
+```bash
+$ wget -O- -q https://repo.himmelblau-idm.org/public/himmelblau/nightly/raw/versions/himmelblau-nightly-fedora44-x86-64-sysext/SHA256SUMS
+42113a7f470b9689a626b7377c39d99d2f73583fc4ef9f94cc8217519c3534cb *himmelblau_2026-11-19.060403367496-0b6793501f96-fedora44-x86-64.sysext.raw
+$ wget -O- -q https://repo.himmelblau-idm.org/public/himmelblau/nightly/raw/versions/himmelblau-nightly-debian13-arm64-sysext/SHA256SUMS
+24be393a0d2424a2ef4fa43cbdc5b51fa1066ec60154592553bab8334f685573 *himmelblau_2026-11-19.060403367496-0b6793501f96-debian13-arm64.sysext.raw
+[...]
+```
+
+First, download the correct **sysext** for your host distribution, release and architecture into
+`/var/lib/extensions/himmelblau.sysext.raw.v/`, and merge it to the host with
+`systemd-sysext merge`.
+Then, download the **Portable Service DDI** into `/var/lib/himmelblau-ddi/himmelblaud.v/`.
+
+Then, attach the system units (requires privileges):
+
+
+```bash
+# portablectl attach --now  --enable --profile trusted /var/lib/himmelblau-ddi/himmelblaud.v/ himmelblaud himmelblau-hsm-pin-init
+```
+
+Attach the user units and enable periodic compliance checks (as your user):
+
+```bash
+$ portablectl --user attach --now --enable --profile trusted /var/lib/himmelblau-ddi/himmelblaud.v/ himmelblau-broker himmelblau-compliance-check
+```
+
+The user attach command requires systemd 260 or newer on the host and a
+sufficiently recent kernel.
+Automated updates of the images are WIP.
+
+#### Configure PAM and NSS on the host
+
+Choose the PAM setup appropriate for the host:
+
+* **Debian/Ubuntu:** run `sudo pam-auth-update` and enable
+  **Azure Entra Id authentication**, retaining local UNIX authentication.
+* **Fedora/RHEL/Rocky/Amazon Linux using authselect:** inspect
+  `sudo authselect current`, then select the shipped `himmelblau` profile.
+  Append any required existing feature flags to the selection command; reconcile
+  custom profiles or local modifications rather than forcing their replacement.
+
+  ```bash
+  sudo authselect select himmelblau
+  sudo authselect apply-changes
+  ```
+
+  This profile configures **both PAM and NSS**.
+* **openSUSE/SLE using pam-config:** run `sudo pam-config --add --himmelblau`.
+* **Arch Linux or hosts with manually managed PAM:** preview the changes with
+  `sudo aad-tool configure-pam`, then apply the reviewed changes with
+  `sudo aad-tool configure-pam --really`.
+
+#### Updating the images automatically with systemd-sysupdate
+
+Each sysext includes a `himmelblau` systemd-sysupdate component under
+`/usr/lib/sysupdate.himmelblau.d/`. Its two `.transfer` files update the
+distribution-specific sysext and the portable image together, using the same
+version, channel and architecture. This configuration requires systemd 257 or newer.
+This lets the systemd-sysupdate daily run update himmelblau automatically.
+
+As root on the target machine, initialize the local keyring from the system
+keyring only if the local one does not already exist:
+
+```bash
+if [ ! -e /etc/systemd/import-pubring.pgp ]; then
+    cp /usr/lib/systemd/import-pubring.pgp /etc/systemd/import-pubring.pgp
+fi
+```
+
+Download the Himmelblau public signing key:
+
+```bash
+curl --fail --location --output himmelblau.asc \
+    https://packages.himmelblau-idm.org/himmelblau.asc
+gpg --show-keys --with-fingerprint himmelblau.asc
+```
+
+After confirming the fingerprint
+`E87F D8D4 63A5 E481 4B9C DBA9 0CC0 D400 2C42 5E03`, import it into the
+local systemd keyring without replacing existing keys:
+
+```bash
+gpg --no-default-keyring --keyring /etc/systemd/import-pubring.pgp \
+    --import himmelblau.asc
+```
+
+The transfers keep three versions and protect the version of the installed
+sysext. Images are staged in versioned directories:
+
+* `/var/lib/himmelblau-ddi/himmelblaud.v/`
+* `/var/lib/extensions/himmelblau.sysext.raw.v/`
+
+For a manual update, run:
+
+```bash
+systemd-sysupdate --component=himmelblau list
+systemd-sysupdate --component=himmelblau update
+```
+
+On hosts with systemd 262 or newer, the attached
+`himmelblaud-sysupdate-notify.socket` handles completed updates of the `himmelblau`
+component automatically whenever systemd-sysupdate is scheduled to run by its timer.
+It refreshes the host sysexts, attaches or reattaches the broker and
+compliance units for every running user manager and for the system instance.
+Older OSes may have to run the merge/reattach operations manually.
+
 ## Demos
 
 ### Windows Hello on Linux via GDM
@@ -263,7 +410,7 @@ You can also target specific distros explicitly.
 Available targets (as of now):
 
 - **DEB:** `ubuntu22.04` `ubuntu24.04` `ubuntu26.04` `debian12` `debian13`
-- **RHEL family:** `rocky8` `rocky9` `rocky10` `fedora43` `fedora44` `rawhide`
+- **RHEL family:** `rocky8` `rocky9` `rocky10` `fedora43` `fedora44` `fedora45` `rawhide`
 - **SUSE:** `sle15sp7` `sle16` `tumbleweed`
 
 Examples:
