@@ -113,8 +113,8 @@ class UpgradeTests(unittest.TestCase):
     def verify_fixture(self, before_version, actual_version, old_state, new_state):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
-            (state / 'snapshot.json').write_text(json.dumps({'version': before_version, 'persistent': old_state, 'identity': ['1', '2']}))
-            with patch.object(upgrade, 'STATE', state), patch.object(upgrade, 'installed', return_value=actual_version), patch.object(upgrade, 'persistent', return_value=new_state), patch.object(upgrade, 'assert_disabled'):
+            (state / 'snapshot.json').write_text(json.dumps({'version': before_version, 'persistent': old_state, 'identity': ['1', '2'], 'journal_cursor': 'checkpoint'}))
+            with patch.object(upgrade, 'STATE', state), patch.object(upgrade, 'installed', return_value=actual_version), patch.object(upgrade, 'persistent', return_value=new_state), patch.object(upgrade, 'assert_disabled'), patch.object(upgrade, 'assert_no_starts'):
                 upgrade.verify(True, '4.0.10-1')
 
     def test_reinstall_and_wrong_candidate_are_rejected(self):
@@ -141,10 +141,13 @@ class UpgradeTests(unittest.TestCase):
             config.write_text('[global]')
             pin = root / 'hsm-pin-nopcr.enc'
             pin.write_bytes(b'ciphertext-1')
-            with patch.object(upgrade, 'DB', dbpath), patch.object(upgrade, 'CONFIG', config), patch.object(upgrade, 'PIN_DIRECTORY', root), patch.object(upgrade.subprocess, 'check_output', return_value=b'same-pin\n'):
+            with patch.object(upgrade, 'DB', dbpath), patch.object(upgrade, 'CONFIG', config), patch.object(upgrade, 'PIN_DIRECTORY', root), patch.object(upgrade.subprocess, 'check_output', return_value=b'same-pin\n') as decrypt:
                 before = upgrade.persistent()
                 pin.write_bytes(b'ciphertext-2')
                 self.assertTrue(upgrade.preserved(before, upgrade.persistent()))
+                decrypt.return_value = b'same-pin\n\n'
+                self.assertFalse(upgrade.preserved(before, upgrade.persistent()))
+                decrypt.return_value = b'same-pin\n'
                 # Tagged keys are optional at startup, but must be retained once
                 # present, even if a tag happens to match an internal key name.
                 with sqlite3.connect(dbpath) as db:
@@ -161,6 +164,35 @@ class UpgradeTests(unittest.TestCase):
                     db.execute("DELETE FROM hsm_int_t WHERE key = 'hmac'")
                 with self.assertRaisesRegex(RuntimeError, 'machine and HMAC'):
                     upgrade.persistent()
+
+    def test_disabled_upgrade_rejects_listening_sockets_and_accepts_absent_ones(self):
+        for code in (0, 1, 3, 4):
+            with self.subTest(socket_status=code):
+                def command(*args, **kwargs):
+                    status = code if args[-1] in upgrade.SOCKETS else 1
+                    return subprocess.CompletedProcess(args, status, '')
+                with patch.object(upgrade.guest, 'command', side_effect=command):
+                    if code in (3, 4):
+                        upgrade.assert_disabled()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'socket'):
+                            upgrade.assert_disabled()
+
+    def test_disabled_upgrade_rejects_transient_start_history(self):
+        for event in ({'_SYSTEMD_UNIT': 'himmelblaud.service'},
+                      {'UNIT': 'himmelblaud-tasks.service', 'MESSAGE_ID': '7d4958e842da4a758f6c1cdc7b36dcc5'},
+                      {'UNIT': 'himmelblaud.service', 'MESSAGE_ID': '39f53479d3a045ac8e11786248231fbf'}):
+            with patch.object(upgrade.guest, 'command', return_value=subprocess.CompletedProcess([], 0, json.dumps(event))):
+                with self.assertRaisesRegex(RuntimeError, 'transient'):
+                    upgrade.assert_no_starts('checkpoint')
+        records = '\n'.join(map(json.dumps, [{'UNIT': 'other.service'}, {'UNIT': 'himmelblaud.service', 'MESSAGE_ID': 'stopped'}]))
+        with patch.object(upgrade.guest, 'command', return_value=subprocess.CompletedProcess([], 0, records)) as command:
+            upgrade.assert_no_starts('checkpoint')
+            self.assertIn('--after-cursor=checkpoint', command.call_args.args)
+
+    def test_upgrade_lane_is_limited_to_main_and_stable_4(self):
+        workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
+        self.assertIn("contains(fromJSON('[\"main\", \"stable-4.x\"]'), github.base_ref || github.ref_name)", workflow)
 
     def test_live_upgrade_must_replace_both_service_invocations(self):
         before = {'himmelblaud.service': '1' * 32, 'himmelblaud-tasks.service': '2' * 32}
@@ -186,6 +218,19 @@ class UpgradeTests(unittest.TestCase):
 
 
 class VMTests(unittest.TestCase):
+    def test_vm_prerequisite_failure_clears_old_success_markers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            logs = root / 'vm-diagnostics'
+            logs.mkdir()
+            markers = [logs / name for name in ('passed', 'tpm-passed', 'lifecycle-passed', 'policy-passed')]
+            for marker in markers:
+                marker.write_text('old success')
+            with patch.object(vm, 'ROOT', root), patch.object(vm.Path, 'exists', return_value=False):
+                with self.assertRaisesRegex(RuntimeError, 'KVM'):
+                    vm.main('fedora44')
+            self.assertTrue(all(not marker.exists() for marker in markers))
+
     def test_requires_exact_official_fedora_image_and_checksum(self):
         record = {'version': '44', 'arch': 'x86_64', 'variant': 'Cloud', 'subvariant': 'Cloud_Base',
                   'link': 'https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2', 'sha256': 'a' * 64}
@@ -276,11 +321,15 @@ class HomeFixtureTests(unittest.TestCase):
     def test_fixture_cleanup_preserves_original_install_error(self):
         home = self.fixture()
         original = subprocess.CalledProcessError(1, ['semodule', '-i'])
-        with patch.object(home.Path, 'read_text', return_value='unconfined_u:unconfined_r:unconfined_t:s0'), patch.object(home.subprocess, 'run', side_effect=[original, subprocess.TimeoutExpired('semodule', 30)]):
+        with patch.object(home.Path, 'read_text', return_value='unconfined_u:unconfined_r:unconfined_t:s0'), patch.object(home.subprocess, 'run', side_effect=[original, subprocess.TimeoutExpired('semodule', 30)]) as commands:
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 with home.fixture_socket_permission():
                     self.fail('Failed installation must not enter fixture')
             self.assertIs(failure.exception, original)
+            self.assertEqual(commands.call_count, 2)
+            install, cleanup = [call.args[0] for call in commands.call_args_list]
+            self.assertEqual(install[:2], ['semodule', '-i'])
+            self.assertEqual(cleanup, ['semodule', '-r', Path(install[2]).stem])
 
     def test_confined_fixture_fails_before_installing_policy(self):
         home = self.fixture()

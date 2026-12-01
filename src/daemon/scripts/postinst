@@ -71,7 +71,7 @@ record_selinux_deferred_start() {
 skip_start=0
 if ! selinux_policy_loaded; then
     skip_start=1
-else
+elif [ -z "${DPKG_ROOT:-}" ]; then
     # A previous deferred transaction must not authorize a future policy
     # reinstall to start units the administrator has since stopped.
     record_selinux_deferred_start
