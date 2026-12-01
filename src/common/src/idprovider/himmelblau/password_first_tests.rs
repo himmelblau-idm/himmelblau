@@ -216,6 +216,7 @@ fn password_first_handler() -> AuthCredHandler {
         // ForceMFA must be added by the production transition, not the fixture.
         auth_options: vec![AuthOption::Fido, AuthOption::IntuneEnable],
         is_domain_joined: true,
+        gdm_browser: false,
     }
 }
 

@@ -33,7 +33,7 @@ struct Script {
     steps: VecDeque<AuthStep>,
 }
 
-pub(super) struct TestBrokerClient {
+pub(in crate::idprovider) struct TestBrokerClient {
     inner: BrokerClientApplication,
     script: Mutex<Option<Script>>,
 }
