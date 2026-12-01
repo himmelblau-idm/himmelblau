@@ -20,14 +20,14 @@ use crate::i18n::tr;
 use crate::unix_passwd::parse_etc_passwd;
 use configparser::ini::Ini;
 use oauth2::url;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::Error;
-use std::io::Read;
+use std::io::{Error, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use tracing::{debug, error};
 
 use crate::constants::{
@@ -53,7 +53,7 @@ use idmap::{DEFAULT_IDMAP_RANGE, DEFAULT_SUBID_RANGE};
 use reqwest::Url;
 use serde::Deserialize;
 use std::env;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum IdAttr {
@@ -359,6 +359,102 @@ fn load_config_hierarchy(
     }
 
     Ok(effective_config_paths)
+}
+
+/// Bound for the NSS reverse-mapping script. Logon scripts use a much longer
+/// timeout; this path runs inside getent, sshd, and sudo and must not wait.
+const NAME_MAPPING_SCRIPT_TIMEOUT: Duration = Duration::from_secs(3);
+const SCRIPT_MAP_MEMO_LIMIT: usize = 4096;
+
+fn script_mapping_memo() -> &'static Mutex<HashMap<(String, String, String), bool>> {
+    static MEMO: OnceLock<Mutex<HashMap<(String, String, String), bool>>> = OnceLock::new();
+    MEMO.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn script_mapping_unavailable_set() -> &'static Mutex<HashSet<String>> {
+    static UNAVAILABLE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    UNAVAILABLE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn script_mapping_unavailable(script: &str) -> bool {
+    script_mapping_unavailable_set()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .contains(script)
+}
+
+fn mark_script_mapping_unavailable(script: &str) {
+    script_mapping_unavailable_set()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(script.to_string());
+}
+
+fn script_mapping_memo_get(key: &(String, String, String)) -> Option<bool> {
+    script_mapping_memo()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(key)
+        .copied()
+}
+
+fn script_mapping_memo_insert(key: (String, String, String), mapped: bool) {
+    let mut memo = script_mapping_memo()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if memo.len() >= SCRIPT_MAP_MEMO_LIMIT {
+        return;
+    }
+    memo.insert(key, mapped);
+}
+
+fn command_output_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<std::process::Output, Error> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "name mapping script timed out",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout_thread.join().unwrap_or_default(),
+        stderr: stderr_thread.join().unwrap_or_default(),
+    })
 }
 
 impl HimmelblauConfig {
@@ -1008,15 +1104,41 @@ impl HimmelblauConfig {
         Some(account_id.to_string())
     }
 
-    /// Map a UPN to the local name. With a mapping script the name comes from the
-    /// mapping cache, falling back to the lowercase cn when the script maps it back
-    /// to the UPN, so the result does not depend on the cache state.
+    /// Map a UPN to the local name. NSS and other readers open the mapping cache
+    /// read-only and never create it. With a mapping script the name comes from
+    /// the cache, falling back to the lowercase cn when the script maps it back
+    /// to the UPN.
     pub fn map_upn_to_name(&self, upn: &str) -> String {
         self.map_upn_to_name_impl(upn, MAPPED_NAME_CACHE)
     }
 
+    /// Same mapping as [`Self::map_upn_to_name`], and a confirmed cn fallback is
+    /// written when this process can open the cache for writing. himmelblaud and
+    /// himmelblaud-tasks use this. NSS must not.
+    pub fn map_upn_to_name_persisting(&self, upn: &str) -> String {
+        let cache = MappedNameCache::new(MAPPED_NAME_CACHE, &Mode::ReadWrite).ok();
+        self.map_upn_to_name_with_cache(upn, cache.as_ref(), true)
+    }
+
     /// Inner impl with an injectable mapping cache path for hermetic unit tests.
+    /// The cache is opened read-only and nothing is inserted.
     fn map_upn_to_name_impl(&self, upn: &str, cache_path: &str) -> String {
+        let cache = MappedNameCache::new(cache_path, &Mode::ReadOnly).ok();
+        self.map_upn_to_name_with_cache(upn, cache.as_ref(), false)
+    }
+
+    #[cfg(test)]
+    fn map_upn_to_name_persisting_impl(&self, upn: &str, cache_path: &str) -> String {
+        let cache = MappedNameCache::new_writable_for_test(cache_path).ok();
+        self.map_upn_to_name_with_cache(upn, cache.as_ref(), true)
+    }
+
+    fn map_upn_to_name_with_cache(
+        &self,
+        upn: &str,
+        cache: Option<&MappedNameCache>,
+        persist: bool,
+    ) -> String {
         let Some((name, domain)) = split_username(upn) else {
             // This isn't a upn, just return the input unchanged
             return upn.to_string();
@@ -1036,11 +1158,7 @@ impl HimmelblauConfig {
             };
         }
 
-        // Writable only for root, so root callers cache a confirmed cn.
-        let cache = MappedNameCache::new(cache_path, &Mode::ReadWrite).ok();
-        let cached = cache
-            .as_ref()
-            .and_then(|cache| cache.lookup_mapped_name(upn));
+        let cached = cache.and_then(|cache| cache.lookup_mapped_name(upn));
         match cached {
             Some(mapped)
                 if is_primary_cn
@@ -1053,7 +1171,7 @@ impl HimmelblauConfig {
             Some(mapped) => mapped,
             None if is_primary_cn && self.script_maps_to(&name.to_lowercase(), upn) => {
                 let cn = name.to_lowercase();
-                if let Some(cache) = &cache {
+                if let Some(cache) = cache.filter(|_| persist) {
                     // Failing to insert a name map is not a critical failure.
                     if let Err(e) = cache.insert_mapping(upn, &cn) {
                         error!("Failed to cache name mapping for {} as {}: {}", upn, cn, e);
@@ -1067,19 +1185,47 @@ impl HimmelblauConfig {
 
     /// True when the mapping script maps `name` to `upn`, so `name` resolves back.
     fn script_maps_to(&self, name: &str, upn: &str) -> bool {
+        self.script_maps_to_timeout(name, upn, NAME_MAPPING_SCRIPT_TIMEOUT)
+    }
+
+    fn script_maps_to_timeout(&self, name: &str, upn: &str, timeout: Duration) -> bool {
         let Some(script) = self.get_name_mapping_script() else {
             return false;
         };
-        Command::new(script)
-            .arg(name)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .is_some_and(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .eq_ignore_ascii_case(upn)
-            })
+        if script_mapping_unavailable(&script) {
+            return false;
+        }
+        let key = (script.clone(), name.to_string(), upn.to_lowercase());
+        if let Some(mapped) = script_mapping_memo_get(&key) {
+            return mapped;
+        }
+        let mut command = Command::new(&script);
+        command.arg(name);
+        let mapped = match command_output_with_timeout(&mut command, timeout) {
+            Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .eq_ignore_ascii_case(upn),
+            Ok(output) => {
+                debug!(
+                    "Name mapping script `{}` exited {:?} stderr={}",
+                    script,
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                false
+            }
+            Err(error) if error.kind() == ErrorKind::TimedOut => {
+                debug!("Name mapping script `{}` timed out; skipping it", script);
+                mark_script_mapping_unavailable(&script);
+                false
+            }
+            Err(error) => {
+                debug!("Name mapping script `{}` failed: {}", script, error);
+                false
+            }
+        };
+        script_mapping_memo_insert(key, mapped);
+        mapped
     }
 
     pub fn get_sudo_groups(&self) -> Vec<String> {
@@ -1144,6 +1290,8 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     // Helper function to create temporary configuration files
@@ -2416,13 +2564,14 @@ mod tests {
 
     #[test]
     fn test_map_name_to_upn_script_execution_success() {
-        let config = HimmelblauConfig::new(Some(&create_temp_config(
+        let config = HimmelblauConfig::new(Some(&create_temp_config(&format!(
             r#"
         [global]
-        name_mapping_script = ../../scripts/test_script_echo.sh
+        name_mapping_script = {}
         domains = example.com
         "#,
-        )))
+            test_script("test_script_echo.sh")
+        ))))
         .unwrap();
         let (_cache_dir, cache) = temp_mapping_cache_path();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
@@ -2569,6 +2718,14 @@ mod tests {
         );
     }
 
+    fn test_script(name: &str) -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn script_config_with(script: &str) -> HimmelblauConfig {
         HimmelblauConfig::new(Some(&create_temp_config(&format!(
             r#"
@@ -2581,7 +2738,7 @@ mod tests {
     }
 
     fn script_config() -> HimmelblauConfig {
-        script_config_with("../../scripts/test_script_domain.sh")
+        script_config_with(&test_script("test_script_domain.sh"))
     }
 
     #[test]
@@ -2677,7 +2834,7 @@ mod tests {
     fn test_map_upn_to_name_script_keeps_renamed_mapping() {
         let (_dir, cache) = create_temp_mapping_cache(&[("john.doe@example.com", "jdoe")]);
         assert_eq!(
-            script_config_with("../../scripts/test_script_rename.sh")
+            script_config_with(&test_script("test_script_rename.sh"))
                 .map_upn_to_name_impl("john.doe@example.com", &cache),
             "jdoe"
         );
@@ -2686,7 +2843,7 @@ mod tests {
     #[test]
     fn test_map_upn_to_name_script_miss_keeps_upn_when_cn_does_not_map_back() {
         // The script maps jdoe, not john.doe, to john.doe@example.com.
-        let config = script_config_with("../../scripts/test_script_rename.sh");
+        let config = script_config_with(&test_script("test_script_rename.sh"));
         let (_dir, cache) = create_temp_mapping_cache(&[]);
         let name = config.map_upn_to_name_impl("john.doe@example.com", &cache);
         assert_eq!(name, "john.doe@example.com");
@@ -2719,19 +2876,89 @@ mod tests {
 
     #[test]
     fn test_map_upn_to_name_script_miss_without_cn_mapping_is_unchanged() {
-        let config = HimmelblauConfig::new(Some(&create_temp_config(
+        let config = HimmelblauConfig::new(Some(&create_temp_config(&format!(
             r#"
         [global]
-        name_mapping_script = ../../scripts/test_script_domain.sh
+        name_mapping_script = {}
         cn_name_mapping = false
         domains = example.com
         "#,
-        )))
+            test_script("test_script_domain.sh")
+        ))))
         .unwrap();
         let (_dir, cache) = create_temp_mapping_cache(&[]);
         assert_eq!(
             config.map_upn_to_name_impl("first.last@example.com", &cache),
             "first.last@example.com"
+        );
+    }
+
+    #[test]
+    fn test_map_upn_to_name_reader_does_not_create_or_insert() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nested").join("mapping.db");
+        let missing = missing.to_str().unwrap();
+        let config = script_config();
+        assert_eq!(
+            config.map_upn_to_name_impl("first.last@example.com", missing),
+            "first.last"
+        );
+        assert!(!std::path::Path::new(missing).exists());
+        assert!(!std::path::Path::new(missing).parent().unwrap().exists());
+
+        let (_dir, cache) = create_temp_mapping_cache(&[]);
+        assert_eq!(
+            config.map_upn_to_name_impl("first.last@example.com", &cache),
+            "first.last"
+        );
+        let conn = rusqlite::Connection::open(&cache).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mapping", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn test_map_upn_to_name_persisting_records_confirmed_cn() {
+        let config = script_config();
+        let (_dir, cache) = create_temp_mapping_cache(&[]);
+        assert_eq!(
+            config.map_upn_to_name_persisting_impl("first.last@example.com", &cache),
+            "first.last"
+        );
+        let written = MappedNameCache::new(&cache, &Mode::ReadOnly).unwrap();
+        assert_eq!(
+            written
+                .lookup_mapped_name("first.last@example.com")
+                .as_deref(),
+            Some("first.last")
+        );
+    }
+
+    #[test]
+    fn test_name_mapping_script_timeout_does_not_wait_forever() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang.sh");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = script_config_with(script.to_str().unwrap());
+        let started = std::time::Instant::now();
+        assert!(!config.script_maps_to_timeout(
+            "first.last",
+            "first.last@example.com",
+            Duration::from_millis(200),
+        ));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let started = std::time::Instant::now();
+        assert!(!config.script_maps_to_timeout(
+            "other.name",
+            "other.name@example.com",
+            Duration::from_secs(30),
+        ));
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "a timed-out script must not be forked again"
         );
     }
 
