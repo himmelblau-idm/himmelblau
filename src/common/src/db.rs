@@ -287,7 +287,6 @@ impl<'a> DbTxn<'a> {
         }
     }
 
-    /// This handles an error coming back from an sqlite event and dumps more information from it
     fn disambiguated_group_cache_name(name: &str, gidnumber: u32) -> String {
         format!("{name}~{gidnumber}")
     }
@@ -360,6 +359,7 @@ impl<'a> DbTxn<'a> {
         Ok(())
     }
 
+    /// This handles an error coming back from an sqlite event and dumps more information from it
     fn sqlite_error(&self, msg: &str, error: &rusqlite::Error) -> CacheError {
         error!(
             "sqlite {} error: {:?} db_path={:?}",
