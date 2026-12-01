@@ -2,6 +2,7 @@
 """Offline workflow tests. Set SECURITY_CONTAINER_TEST_IMAGE for live isolation checks."""
 import copy
 import fcntl
+import hashlib
 import io
 import sys
 import json
@@ -760,6 +761,90 @@ else:
         with self.assertRaises(RuntimeError):
             sm.resolve(self.a, self.root, self.state, self.journal)
         self.assertEqual(self.state['branches']['main']['results'][KEY]['status'], 'fixed')
+
+    def test_worktree_hashes_raw_diff_and_skips_directories(self):
+        path = self.root / 'main'
+        (path / 'file').write_text('base\n  \n')
+        raw = subprocess.check_output(['git', '-C', str(path), 'diff', 'HEAD', '--binary'])
+        self.assertNotEqual(raw, raw.decode().strip().encode())
+        self.assertEqual(ar.worktree(path), hashlib.sha256(raw).hexdigest())
+        nested = path / 'nested'
+        subprocess.run(['git', 'init', '-q', str(nested)], check=True)
+        (nested / 'a').write_text('a\n')
+        listing = subprocess.check_output(
+            ['git', '-C', str(path), 'ls-files', '--others', '--exclude-standard', '-z'])
+        self.assertIn(b'nested', listing)
+        self.assertNotEqual(ar.worktree(path), hashlib.sha256(raw).hexdigest())
+
+    def test_mount_rejects_comma(self):
+        weird = self.root / 'comma,dir'
+        weird.mkdir()
+        (weird / '.git').mkdir()
+        with patch.object(ar, 'CONTAINER_IMAGE', 'test-image'), self.assertRaises(RuntimeError):
+            ar.isolated(weird, ['true'])
+        with patch.object(ar, 'CONTAINER_IMAGE', 'test-image'), self.assertRaises(RuntimeError):
+            ar.isolated(self.root / 'main', ['true'], mounts=(self.root / 'a,b',))
+
+    def test_container_tmpfs_can_execute_and_creates_home(self):
+        with patch.object(ar, 'CONTAINER_IMAGE', 'test-image'), patch.object(subprocess, 'run') as run:
+            ar.isolated(self.root / 'main', ['true'])
+            cmd = next(c.args[0] for c in run.call_args_list if c.args[0][1] == 'run')
+            self.assertIn('/tmp:rw,nosuid,nodev,exec,mode=1777', cmd)
+            self.assertIn('mkdir -p "$HOME" && exec "$@"', cmd)
+            self.assertIn('--cap-drop=ALL', cmd)
+            self.assertIn('--security-opt=no-new-privileges', cmd)
+
+    def test_codex_sandbox_bypass_is_container_only(self):
+        def fake(cmd, **kwargs):
+            if '--output-last-message' in cmd:
+                Path(cmd[cmd.index('--output-last-message') + 1]).write_text('{"remaining": []}')
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        with patch.object(subprocess, 'run', side_effect=fake) as run:
+            ar.agent(self.root / 'main', 'prompt', 'codex', 'codex')
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('--sandbox') + 1], 'workspace-write')
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', cmd)
+        with patch.object(subprocess, 'run', side_effect=fake) as run:
+            ar.agent(self.root / 'main', 'prompt', 'codex', 'codex', edit=False)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('--sandbox') + 1], 'read-only')
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', cmd)
+        with patch.object(ar, 'CONTAINER_IMAGE', 'test-image'), \
+             patch.object(subprocess, 'run', side_effect=fake) as run:
+            self.assertEqual(ar.agent(self.root / 'main', 'prompt', 'codex', 'codex'), {'remaining': []})
+            docker = next(c for c in run.call_args_list if c.args[0][1] == 'run')
+            cmd = docker.args[0]
+            self.assertIn('--dangerously-bypass-approvals-and-sandbox', cmd)
+            self.assertNotIn('--sandbox', cmd)
+            self.assertIn('--cap-drop=ALL', cmd)
+            self.assertIn('--security-opt=no-new-privileges', cmd)
+            self.assertNotIn('env', docker.kwargs)
+
+    def test_agent_environment_is_allowlisted(self):
+        secret_env = {
+            'PATH': '/usr/bin:/bin', 'HOME': '/tmp/home', 'LANG': 'C.UTF-8',
+            'OPENAI_API_KEY': 'provider-key', 'CODEX_HOME': '/tmp/codex',
+            'GH_TOKEN': 'gh', 'GITHUB_TOKEN': 'gh', 'AWS_SECRET_ACCESS_KEY': 'aws',
+            'AWS_ACCESS_KEY_ID': 'aws', 'NPM_TOKEN': 'npm', 'CARGO_REGISTRY_TOKEN': 'cargo',
+            'SSH_AUTH_SOCK': '/tmp/ssh', 'SSH_PRIVATE_KEY': 'key', 'UNRELATED_SECRET': 'nope',
+        }
+        def fake(cmd, **kwargs):
+            if '--output-last-message' in cmd:
+                Path(cmd[cmd.index('--output-last-message') + 1]).write_text('{"remaining": []}')
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+        with patch.dict(os.environ, secret_env, clear=True), \
+             patch.object(subprocess, 'run', side_effect=fake) as run:
+            self.assertEqual(ar.agent(self.root / 'main', 'prompt', 'codex', 'codex'), {'remaining': []})
+        env = run.call_args.kwargs['env']
+        self.assertEqual(env['OPENAI_API_KEY'], 'provider-key')
+        self.assertEqual(env['CODEX_HOME'], '/tmp/codex')
+        self.assertEqual(env['PATH'], '/usr/bin:/bin')
+        self.assertEqual(env['HOME'], '/tmp/home')
+        self.assertEqual(env['LANG'], 'C.UTF-8')
+        for banned in ('GH_TOKEN', 'GITHUB_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'AWS_ACCESS_KEY_ID',
+                       'NPM_TOKEN', 'CARGO_REGISTRY_TOKEN', 'SSH_AUTH_SOCK', 'SSH_PRIVATE_KEY',
+                       'UNRELATED_SECRET'):
+            self.assertNotIn(banned, env)
 
 
 if __name__ == '__main__':

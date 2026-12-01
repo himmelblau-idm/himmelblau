@@ -16,9 +16,11 @@ Preparation requires `--agent-image IMAGE`. Build and inspect a trusted Linux
 image containing Git, the selected Codex/OpenCode CLI, Rust, the project's native
 build dependencies and every local test tool. Pull/build this image beforehand:
 the runtime uses `--pull=never`. Configure writable Cargo/Rust caches in `/tmp`,
-or include pre-populated caches and offline dependencies in the image. Test
-containers have no network; install/fetch dependencies in advance. Container
-HOME is `/tmp/home`; image binaries must be accessible to the host user's UID.
+or include pre-populated caches and offline dependencies in the image. `/tmp`
+is mounted `exec` (along with `nosuid` and `nodev`) because those caches and
+provider helpers run from there. Test containers have no network; install/fetch
+dependencies in advance. Container HOME is `/tmp/home`, created at start on
+that tmpfs; image binaries must be accessible to the host user's UID.
 Do not bake GitHub credentials, release keys or personal home directories into
 this image. Provider CLI paths passed with `--ai-cli`/`--review-cli` refer to paths
 inside the image.
@@ -31,11 +33,21 @@ confidential provider. Network access is not restricted to a provider allowlist;
 configure an external egress policy if required by your environment.
 
 Containers mount only the branch checkout and a temporary response directory.
-Git metadata is read-only, capabilities are dropped, privilege escalation is
-disabled, and the image filesystem is read-only. Tests receive neither provider
-credentials nor network access. The Docker socket, orchestrator home, batch
-journal and other branch checkouts are not mounted. The container runtime and
-image are trusted; this is not protection against a container runtime escape.
+A mount path containing a comma is rejected. Git metadata is read-only,
+capabilities are dropped, privilege escalation is disabled, and the image
+filesystem is read-only. Inside this container, Codex is started with
+`--dangerously-bypass-approvals-and-sandbox` because it cannot build its own
+sandbox after the capability drop; that does not relax the container limits.
+Tests receive neither provider credentials nor network access. The Docker
+socket, orchestrator home, batch journal and other branch checkouts are not
+mounted. The container runtime and image are trusted; this is not protection
+against a container runtime escape.
+
+`ai_review.py` uses the same container options. Without `--agent-image` it runs
+on the host, and the agent process receives only an allowlisted environment:
+`PATH`, `HOME`, locale, CA certificate paths, and the provider variables the
+CLIs read. GitHub tokens, `AWS_*`, `NPM_TOKEN`, `CARGO_REGISTRY_TOKEN`, and
+`SSH_*` are not passed through.
 
 ## Prepare and inspect
 
