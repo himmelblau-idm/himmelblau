@@ -403,7 +403,18 @@ impl HimmelblauConfig {
         })
     }
 
-    /// Check that `idmap_range` and `subid_range` do not overlap.
+    /// Check that the id range the active provider allocates from does not
+    /// overlap `subid_range`.
+    ///
+    /// Startup used to call `get_idmap_range("_")`, which ignores a per-domain
+    /// or `[oidc]` `idmap_range` and only sees the global value. Entra and OIDC
+    /// providers allocate from the active section (`provider_section`: the
+    /// configured domain, or `oidc`), so an overlapping override is a real
+    /// uid/gid conflict with subordinate ids. Startup and reload both reject
+    /// it. Upgrade impact: a host whose domain or `oidc` range overlaps
+    /// `subid_range`, while the global range does not, used to start and now
+    /// fails the next start and any SIGHUP reload until those ranges are
+    /// separated.
     pub fn validate(&self) -> Result<(), String> {
         let subid_range = self.get_subid_range();
         let idmap_range = self.get_idmap_range(&self.provider_section());
@@ -3119,12 +3130,18 @@ mod tests {
 
     #[test]
     fn validate_checks_the_active_provider_range() {
-        let cfg = HimmelblauConfig::new(Some(&create_temp_config(
-            "[global]\ndomain = example.com\nsubid_range = 3000000-4000000\n\n\
-             [example.com]\nidmap_range = 3500000-3600000\n",
-        )))
-        .unwrap();
-        assert!(cfg.validate().is_err());
+        // Legacy startup called get_idmap_range("_"). That misses the domain
+        // override and sees only the non-overlapping global range, so this
+        // file used to start. The provider allocates from the domain range,
+        // and both startup validation and reload now refuse the overlap.
+        let text = "[global]\ndomain = example.com\nidmap_range = 1000000-2000000\n\
+                    subid_range = 3000000-4000000\n\n\
+                    [example.com]\nidmap_range = 3500000-3600000\n";
+        let path = create_temp_config(text);
+        let cfg = HimmelblauConfig::new(Some(&path)).unwrap();
+        assert_eq!(cfg.get_idmap_range("_"), (1000000, 2000000));
+        assert!(cfg.validate().unwrap_err().contains("overlaps"));
+        assert!(cfg.reload_from(&path).unwrap_err().contains("overlaps"));
     }
 
     #[test]

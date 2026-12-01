@@ -92,6 +92,46 @@ class GeneratorTests(unittest.TestCase):
                     for path in units:
                         self.assertFalse(path.exists(), path)
 
+    def test_tasks_reload_line_keeps_legacy_units_byte_stable(self):
+        """systemd < 253, and --disable-notify-reload, must not gain a blank line."""
+        legacy = "Requires=himmelblaud.service\n\n# This prevents"
+        propagated = (
+            "Requires=himmelblaud.service\n"
+            "ReloadPropagatedFrom=himmelblaud.service\n\n# This prevents"
+        )
+        for version in (239, 252):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                text = (generate(Path(tmp), version) / "himmelblaud-tasks.service").read_text()
+                self.assertNotIn("ReloadPropagatedFrom=", text)
+                self.assertIn(legacy, text)
+                self.assertNotIn("Requires=himmelblaud.service\n\n\n", text)
+        with tempfile.TemporaryDirectory() as tmp:
+            text = (generate(Path(tmp), 253) / "himmelblaud-tasks.service").read_text()
+            self.assertIn(propagated, text)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(GENERATOR, scripts / GENERATOR.name)
+            out = root / "units"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(scripts / GENERATOR.name),
+                    "--out-dir",
+                    str(out),
+                    "--assume-version",
+                    "253",
+                    "--disable-notify-reload",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            text = (out / "himmelblaud-tasks.service").read_text()
+            self.assertNotIn("ReloadPropagatedFrom=", text)
+            self.assertIn(legacy, text)
+
 
 @unittest.skipUnless(os.getenv("HIMMELBLAU_SYSTEMD_TESTS") == "1", "opt-in user systemd integration tests")
 class LifecycleTests(unittest.TestCase):

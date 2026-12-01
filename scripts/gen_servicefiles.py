@@ -119,7 +119,13 @@ def main():
     else:
         type_line = "Type=notify-reload" if supported("TypeNotifyReload") else "Type=notify"
     # `systemctl reload himmelblaud` also reloads the tasks daemon.
-    tasks_reload_line = "ReloadPropagatedFrom=himmelblaud.service" if type_line == "Type=notify-reload" else ""
+    # The newline belongs to the directive. An empty substitution must not
+    # insert a blank line, or systemd < 253 units stop matching the previous text.
+    tasks_reload_line = (
+        "ReloadPropagatedFrom=himmelblaud.service\n"
+        if type_line == "Type=notify-reload"
+        else ""
+    )
 
     # ---- Decide DynamicUser vs static ----
     service_user_block = []
@@ -289,7 +295,6 @@ Description=Himmelblau Local Tasks
 After={' '.join(tasks_after)} himmelblaud.service
 Requires=himmelblaud.service
 {tasks_reload_line}
-
 # This prevents starting himmelblaud-tasks before himmelblaud is running and
 # has created the socket necessary for communication.
 # We need the check so that fs namespacing used by `ReadWritePaths` has a
