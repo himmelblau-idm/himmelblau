@@ -71,6 +71,33 @@ def require_home_prefix(prefix):
                          "and restorecon it first; see home_prefix documentation")
 
 
+@contextmanager
+def fixture_socket_permission():
+    """Let only the unconfined fixture create sockets labeled like the daemon.
+
+    setsockcreatecon does not authorize the subsequent socket operations.
+    Install a temporary module for the Python server only, with no additional
+    permissions for any shipped daemon domain. The task still exercises the
+    packaged task-to-daemon connectto and home-creation permissions.
+    """
+    if ':unconfined_t:' not in Path('/proc/self/attr/current').read_text():
+        raise RuntimeError('Run the synthetic server from unconfined_t in the disposable VM')
+    with tempfile.TemporaryDirectory(prefix='himmelblau_home_fixture_') as directory:
+        name = Path(directory).name
+        source = Path(directory) / (name + '.cil')
+        source.write_text(
+            '(allow unconfined_t himmelblaud_t (unix_stream_socket '
+            '(create bind listen accept read write getattr getopt setopt shutdown)))\n'
+        )
+        try:
+            subprocess.run(['semodule', '-i', str(source)], check=True, timeout=COMMAND_TIMEOUT)
+            yield
+        finally:
+            # Installation may have committed before a command timeout.
+            subprocess.run(['semodule', '-r', name], check=True, timeout=COMMAND_TIMEOUT)
+
+
+@contextmanager
 def daemon_peer_socket():
     """Label the synthetic server like the real daemon the task connects to.
 
@@ -81,13 +108,16 @@ def daemon_peer_socket():
     selinux.setsockcreatecon.argtypes = [ctypes.c_char_p]
     selinux.setsockcreatecon.restype = ctypes.c_int
     context = b'system_u:system_r:himmelblaud_t:s0'
-    if selinux.setsockcreatecon(context) != 0:
-        raise OSError(ctypes.get_errno(), 'Cannot label the synthetic daemon socket')
-    try:
-        return socket.socket(socket.AF_UNIX)
-    finally:
-        if selinux.setsockcreatecon(None) != 0:
-            raise OSError(ctypes.get_errno(), 'Cannot reset socket creation context')
+    with fixture_socket_permission():
+        if selinux.setsockcreatecon(context) != 0:
+            raise OSError(ctypes.get_errno(), 'Cannot label the synthetic daemon socket')
+        try:
+            server = socket.socket(socket.AF_UNIX)
+        finally:
+            if selinux.setsockcreatecon(None) != 0:
+                raise OSError(ctypes.get_errno(), 'Cannot reset socket creation context')
+        with server:
+            yield server
 
 
 def test_home_prefix(prefix):
