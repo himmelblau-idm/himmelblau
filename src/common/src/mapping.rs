@@ -36,11 +36,20 @@ impl MappedNameCache {
         Self::new_impl(db_path, mode, unsafe { libc::getuid() } == 0)
     }
 
+    /// Writable cache for tests. Production opens are gated on the real uid.
+    #[cfg(test)]
+    pub(crate) fn new_writable_for_test(db_path: &str) -> Result<Self> {
+        Self::new_impl(db_path, &Mode::ReadWrite, true)
+    }
+
     fn new_impl(db_path: &str, mode: &Mode, is_root: bool) -> Result<Self> {
         let path = Path::new(db_path);
         let mut writable = false;
 
-        if !path.exists() && is_root {
+        // Read-only callers (NSS) must not create the cache directory or the
+        // database. Confined root domains hit create_dir_all and set_permissions
+        // as AVC denials, and the first writer would own the file.
+        if !path.exists() && is_root && *mode == Mode::ReadWrite {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|_| rusqlite::Error::InvalidPath(parent.into()))?;
@@ -113,11 +122,7 @@ impl MappedNameCache {
                 conn.execute(
                     "INSERT OR REPLACE INTO mapping (upn, mapped_name) VALUES (?1, ?2)",
                     params![upn, mapped_name],
-                )
-                .map_err(|e| {
-                    error!("Failed to insert name mapping for {}: {}", upn, e);
-                    e
-                })?;
+                )?;
             }
         }
         Ok(())
@@ -138,7 +143,7 @@ impl MappedNameCache {
         .or_else(|| {
             conn.query_row(
                 "SELECT mapped_name FROM mapping WHERE lower(upn) = lower(?1) \
-                 ORDER BY upn LIMIT 1",
+                 ORDER BY (upn = lower(?1)) DESC, upn LIMIT 1",
                 params![upn],
                 |row| row.get(0),
             )
@@ -207,7 +212,7 @@ mod tests {
             cache
                 .lookup_mapped_name("FIRST.LAST@EXAMPLE.COM")
                 .as_deref(),
-            Some("First.Last")
+            Some("lowercase")
         );
     }
 
@@ -244,7 +249,7 @@ mod tests {
             MappedNameCache::new_impl(path.to_str().unwrap(), &Mode::ReadWrite, true).unwrap();
         let conn = cache.conn.as_ref().unwrap();
         let plan: String = conn.query_row(
-            "EXPLAIN QUERY PLAN SELECT mapped_name FROM mapping WHERE lower(upn) = lower(?1) ORDER BY upn LIMIT 1",
+            "EXPLAIN QUERY PLAN SELECT mapped_name FROM mapping WHERE lower(upn) = lower(?1) ORDER BY (upn = lower(?1)) DESC, upn LIMIT 1",
             ["FIRST.LAST@EXAMPLE.COM"], |row| row.get(3)).unwrap();
         assert!(
             plan.contains("SEARCH") && plan.contains("mapping_upn_lower"),
@@ -254,7 +259,7 @@ mod tests {
             cache
                 .lookup_mapped_name("FIRST.LAST@EXAMPLE.COM")
                 .as_deref(),
-            Some("First.Last")
+            Some("lowercase")
         );
         assert_eq!(
             cache
@@ -262,5 +267,17 @@ mod tests {
                 .as_deref(),
             Some("lowercase")
         );
+    }
+
+    #[test]
+    fn read_only_open_does_not_create_missing_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("mapping.db");
+        let cache =
+            MappedNameCache::new_impl(path.to_str().unwrap(), &Mode::ReadOnly, true).unwrap();
+        assert!(cache.conn.is_none());
+        assert!(!cache.writable);
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
     }
 }
