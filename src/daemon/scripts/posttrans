@@ -5,11 +5,17 @@ config_file="/etc/himmelblau/himmelblau.conf"
 saved_config="${config_file}.rpmsave"
 upgrade_restart_marker="/run/himmelblau-rpm-upgrade-restart"
 config_restored=0
-upgrade_restart=0
+upgrade_units=""
 
 # Consume this transaction's marker before configuration restoration can fail.
 if [ -f "$upgrade_restart_marker" ]; then
-    upgrade_restart=1
+    # Accept only known unit names from the pre-transaction running snapshot.
+    while IFS= read -r unit; do
+        case "$unit" in
+            himmelblaud.service|himmelblaud-tasks.service)
+                upgrade_units="$upgrade_units $unit" ;;
+        esac
+    done < "$upgrade_restart_marker"
     rm -f -- "$upgrade_restart_marker"
 fi
 
@@ -24,17 +30,12 @@ if [ -f "$saved_config" ] && [ ! -e "$config_file" ] && [ ! -L "$config_file" ];
     config_restored=1
 fi
 
-# During an upgrade, RPM runs the new package's %post before the old package's
-# %preun. Older %preun scripts stop the newly started daemons, so recover once
-# the transaction is complete. The marker is only created for a live upgrade
-# where postinst was allowed to start services.
-if [ "$upgrade_restart" -eq 1 ]; then
-    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
-        && systemctl is-enabled --quiet himmelblaud.service; then
-        set -- himmelblaud.service
-        if systemctl is-enabled --quiet himmelblaud-tasks.service; then
-            set -- "$@" himmelblaud-tasks.service
-        fi
+# Recover only the units that were running when %post began, even if they
+# were disabled for future boots. Stopped units must remain stopped.
+if [ -n "$upgrade_units" ]; then
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        # Values have been restricted to the two literal unit names above.
+        set -- $upgrade_units
         if [ "$config_restored" -eq 1 ]; then
             systemctl restart "$@" 2>/dev/null || true
         else
@@ -45,3 +46,4 @@ elif [ "$config_restored" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
     # Preserve the existing configuration-recovery behavior outside upgrades.
     systemctl try-restart himmelblaud.service himmelblaud-tasks.service 2>/dev/null || true
 fi
+

@@ -23,7 +23,11 @@ root = Path(os.environ["FIXTURE"])
 with (root / "calls").open("a") as output:
     output.write(json.dumps([command, *args]) + "\n")
 if command == "systemd-detect-virt":
-    sys.exit(1)
+    sys.exit(int(os.environ.get("CONTAINER", "1")))
+if command == "systemctl" and args[:2] == ["is-active", "--quiet"]:
+    if args[2] == "himmelblaud-tasks.service" and os.environ.get("TASKS_STOPPED") == "1":
+        sys.exit(1)
+    sys.exit(int(os.environ.get("SERVICES_STOPPED", "0")))
 if command == "systemctl" and args[:2] == ["is-enabled", "--quiet"]:
     if args[2] == "himmelblaud-tasks.service" and os.environ.get("TASKS_DISABLED") == "1":
         sys.exit(1)
@@ -167,7 +171,7 @@ class DaemonPackagingTests(unittest.TestCase):
                     self.assertLess(calls.index(reset), calls.index(restart))
 
     def test_posttrans_recovers_enabled_upgrade_once(self):
-        self.marker.touch()
+        self.marker.write_text("himmelblaud.service\nhimmelblaud-tasks.service\n")
         result = self.run_script("posttrans", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.marker.exists())
@@ -182,21 +186,27 @@ class DaemonPackagingTests(unittest.TestCase):
         )
 
     def test_posttrans_does_not_start_disabled_service(self):
-        self.marker.touch()
+        result = self.run_script("postinst", "2", SERVICES_STOPPED="1", SERVICE_DISABLED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(any(call[0] == "systemctl" and call[1] in ("enable", "restart")
+                             and "himmelblaud.service" in call for call in self.calls()))
         result = self.run_script("posttrans", "1", SERVICE_DISABLED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.marker.exists())
         self.assertNotIn("start", [arg for call in self.calls() for arg in call])
 
     def test_posttrans_recovers_main_without_starting_disabled_tasks(self):
-        self.marker.touch()
+        result = self.run_script("postinst", "2", TASKS_STOPPED="1", TASKS_DISABLED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.marker.read_text(), "himmelblaud.service\n")
         result = self.run_script("posttrans", "1", TASKS_DISABLED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         starts = [call for call in self.calls() if call[:2] == ["systemctl", "start"]]
         self.assertEqual(starts, [["systemctl", "start", "himmelblaud.service"]])
 
     def test_upgrade_with_restored_config_restarts_enabled_service(self):
-        self.marker.touch()
+        self.marker.write_text("himmelblaud.service\nhimmelblaud-tasks.service\n")
         saved = Path(str(self.config) + ".rpmsave")
         saved.write_text("[global]\n")
         result = self.run_script("posttrans", "1")
@@ -214,7 +224,7 @@ class DaemonPackagingTests(unittest.TestCase):
         )
 
     def test_failed_config_restore_consumes_upgrade_marker(self):
-        self.marker.touch()
+        self.marker.write_text("himmelblaud.service\nhimmelblaud-tasks.service\n")
         saved = Path(str(self.config) + ".rpmsave")
         saved.write_text("[global]\n")
         mv = self.bin / "mv"
@@ -242,6 +252,35 @@ class DaemonPackagingTests(unittest.TestCase):
             [["systemctl", "try-restart", "himmelblaud.service", "himmelblaud-tasks.service"]],
         )
 
+    def test_booted_container_upgrade_recovers_running_services(self):
+        result = self.run_script("postinst", "2", CONTAINER="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.marker.read_text(), "himmelblaud.service\nhimmelblaud-tasks.service\n")
+        result = self.run_script("posttrans", "1", CONTAINER="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["systemctl", "start", "himmelblaud.service", "himmelblaud-tasks.service"], self.calls())
+
+    def test_container_image_install_does_not_start_or_mark_services(self):
+        result = self.run_script("postinst", "1", CONTAINER="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
+    def test_upgrade_preserves_stopped_enabled_services(self):
+        result = self.run_script("postinst", "2", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
+    def test_recovery_preserves_running_but_disabled_service(self):
+        result = self.run_script("postinst", "2", SERVICE_DISABLED="1", TASKS_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.marker.read_text(), "himmelblaud.service\n")
+        result = self.run_script("posttrans", "1", SERVICE_DISABLED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["systemctl", "start", "himmelblaud.service"], self.calls())
+        self.assertFalse(any(call[:2] == ["systemctl", "enable"] and "himmelblaud.service" in call for call in self.calls()))
+
     def test_config_recovery_keeps_existing_try_restart(self):
         saved = Path(str(self.config) + ".rpmsave")
         saved.write_text("[global]\n")
@@ -261,3 +300,4 @@ class DaemonPackagingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
