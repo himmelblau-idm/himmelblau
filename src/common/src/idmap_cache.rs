@@ -15,8 +15,9 @@
    You should have received a copy of the GNU General Public License
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
-use crate::idprovider::common::IdmapScriptResult;
+use crate::idprovider::common::{validate_idmap_script_username, IdmapScriptResult};
 use crate::reserved_ids::{is_systemd_dynamic_id, SYSTEMD_DYNAMIC_ID_MAX, SYSTEMD_DYNAMIC_ID_MIN};
+use crate::unix_passwd::parse_etc_passwd;
 use rusqlite::{params, Connection, OpenFlags, Result};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -64,6 +65,23 @@ fn static_user_is_safe(user: &StaticUser) -> bool {
         return false;
     }
     true
+}
+
+/// True when `username` is an existing local account in passwd bytes.
+///
+/// Compat entries (`+` / `-`) are ignored, matching local-user lookup.
+fn passwd_contains_username(contents: &[u8], username: &str) -> bool {
+    contents
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| parse_etc_passwd(line).ok())
+        .flatten()
+        .any(|user| user.name == username && !user.name.starts_with(['+', '-']))
+}
+
+fn local_account_has_username(username: &str) -> std::result::Result<bool, String> {
+    let contents = fs::read("/etc/passwd")
+        .map_err(|e| format!("failed to read /etc/passwd while checking idmap username: {e}"))?;
+    Ok(passwd_contains_username(&contents, username))
 }
 
 /// Reject a cached group whose GID lands in systemd's dynamic user range.
@@ -221,7 +239,15 @@ impl StaticIdCache {
                                 "idmap script returned different values than cached".to_string()
                             );
                         }
-                        return Ok(());
+                        return self.script_user_is_acceptable(&StaticUser {
+                            name: spn.to_string(),
+                            username: result.username.clone(),
+                            uid,
+                            gid,
+                            script_uid: result.uid,
+                            script_gid: result.gid,
+                            script_ran: true,
+                        });
                     }
                 }
 
@@ -257,7 +283,7 @@ impl StaticIdCache {
         }
     }
 
-    fn persist_script_user(&self, user: &StaticUser) -> std::result::Result<(), String> {
+    fn script_user_is_acceptable(&self, user: &StaticUser) -> std::result::Result<(), String> {
         if user.uid == 0 || user.gid == 0 || !static_user_is_safe(user) {
             let msg = "idmap resolved to a reserved uid or gid";
             error!(
@@ -266,6 +292,41 @@ impl StaticIdCache {
             );
             return Err(msg.to_string());
         }
+        if let Some(username) = user.username.as_deref() {
+            if let Err(msg) = validate_idmap_script_username(username) {
+                error!("{} for {}", msg, user.name);
+                return Err(msg.to_string());
+            }
+            match local_account_has_username(username) {
+                Ok(true) => {
+                    let msg = "idmap script username collides with a local account";
+                    error!("{} ({}) for {}", msg, username, user.name);
+                    return Err(msg.to_string());
+                }
+                Ok(false) => {}
+                Err(msg) => {
+                    error!("{}", msg);
+                    return Err(msg);
+                }
+            }
+        }
+        if let Some(other) = self
+            .list_users()
+            .into_iter()
+            .find(|existing| existing.name != user.name && existing.uid == user.uid)
+        {
+            let msg = format!(
+                "idmap script uid {} for {} collides with cached user {}",
+                user.uid, user.name, other.name
+            );
+            error!("{}", msg);
+            return Err(msg);
+        }
+        Ok(())
+    }
+
+    fn persist_script_user(&self, user: &StaticUser) -> std::result::Result<(), String> {
+        self.script_user_is_acceptable(user)?;
         if !self.writable {
             let msg = "idmap cache is not writable";
             error!("{} for {}", msg, user.name);
@@ -750,6 +811,84 @@ mod tests {
                 Some((SYSTEMD_DYNAMIC_ID_MIN, SYSTEMD_DYNAMIC_ID_MIN)),
             )
             .is_err());
+
+        let _ = fs::remove_dir_all(db_dir);
+    }
+
+    #[test]
+    fn passwd_contains_username_ignores_compat_entries() {
+        let passwd = b"\
+root:x:0:0:root:/root:/bin/bash
++alice::::::
+local:x:1000:1000::/home/local:/bin/sh
+";
+        assert!(passwd_contains_username(passwd, "root"));
+        assert!(passwd_contains_username(passwd, "local"));
+        assert!(!passwd_contains_username(passwd, "alice"));
+        assert!(!passwd_contains_username(passwd, "+alice"));
+        assert!(!passwd_contains_username(passwd, "missing"));
+    }
+
+    #[test]
+    fn apply_idmap_script_rejects_bad_usernames_local_names_and_duplicate_uids() {
+        let db_dir = std::env::temp_dir().join(format!("idmap-names-{}", Uuid::new_v4()));
+        let db_path = db_dir.join("idmap.cache.db");
+        let cache = StaticIdCache::open_for_test(db_path.to_str().unwrap(), true).unwrap();
+
+        for username in [
+            "",
+            "   ",
+            "bad:name",
+            "a/b",
+            "bad name",
+            "bad\nname",
+            "bad\0name",
+        ] {
+            let result = IdmapScriptResult {
+                username: Some(username.to_string()),
+                uid: Some(4100),
+                gid: Some(4100),
+            };
+            assert!(
+                cache
+                    .apply_idmap_script("bad@example.com", Some(&result), None)
+                    .is_err(),
+                "{username:?}"
+            );
+            assert!(cache.get_user_by_name("bad@example.com").is_none());
+        }
+
+        let root_name = IdmapScriptResult {
+            username: Some("root".to_string()),
+            uid: Some(4101),
+            gid: Some(4101),
+        };
+        assert!(cache
+            .apply_idmap_script("rootuser@example.com", Some(&root_name), None)
+            .is_err());
+        assert!(cache.get_user_by_name("rootuser@example.com").is_none());
+
+        let first = IdmapScriptResult {
+            username: Some("alpha".to_string()),
+            uid: Some(4200),
+            gid: Some(4200),
+        };
+        cache
+            .apply_idmap_script("alpha@example.com", Some(&first), None)
+            .unwrap();
+        let second = IdmapScriptResult {
+            username: Some("beta".to_string()),
+            uid: Some(4200),
+            gid: Some(4201),
+        };
+        let err = cache
+            .apply_idmap_script("beta@example.com", Some(&second), None)
+            .unwrap_err();
+        assert!(err.contains("collides"), "{err}");
+        assert!(cache.get_user_by_name("beta@example.com").is_none());
+        cache
+            .apply_idmap_script("alpha@example.com", Some(&first), None)
+            .unwrap();
 
         let _ = fs::remove_dir_all(db_dir);
     }

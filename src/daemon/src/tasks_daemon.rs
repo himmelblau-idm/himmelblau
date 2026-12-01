@@ -1325,6 +1325,76 @@ mod tests {
         assert_eq!(fs::read_to_string(observed_path).unwrap(), "hang\nnext\n");
     }
 
+    #[tokio::test]
+    async fn idmap_task_does_not_execute_untrusted_script() {
+        use std::os::unix::fs::symlink;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("himmelblau.conf");
+        let marker = tempdir.path().join("ran");
+        let body = format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display());
+
+        let world_writable = tempdir.path().join("world.sh");
+        fs::write(&world_writable, &body).unwrap();
+        fs::set_permissions(&world_writable, fs::Permissions::from_mode(0o777)).unwrap();
+
+        let real = tempdir.path().join("real.sh");
+        fs::write(&real, &body).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = tempdir.path().join("link.sh");
+        symlink(&real, &link).unwrap();
+
+        for script in [
+            world_writable.as_path(),
+            link.as_path(),
+            std::path::Path::new("idmap.sh"),
+        ] {
+            let _ = fs::remove_file(&marker);
+            fs::write(
+                &config_path,
+                format!("[global]\nidmap_script = {}\n", script.display()),
+            )
+            .unwrap();
+            let cfg = HimmelblauConfig::new(Some(config_path.to_str().unwrap())).unwrap();
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let request = TaskRequest::IdmapScript(
+                "user@example.com".into(),
+                "access-token".into(),
+                "object-id".into(),
+                "tenant-id".into(),
+                "example.com".into(),
+                None,
+            );
+            let exchange = async {
+                client
+                    .write_all(&serde_json::to_vec(&request).unwrap())
+                    .await
+                    .unwrap();
+                client.shutdown().await.unwrap();
+                let mut response = Vec::new();
+                client.read_to_end(&mut response).await.unwrap();
+                serde_json::from_slice::<TaskResponse>(&response).unwrap()
+            };
+            let (response, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(exchange, handle_tasks(server, &cfg))
+            })
+            .await
+            .unwrap();
+            match response {
+                TaskResponse::Error(message) => {
+                    assert!(message.starts_with("idmap script failed:"), "{message}");
+                }
+                response => panic!("expected task error, got {response:?}"),
+            }
+            assert!(
+                !marker.exists(),
+                "untrusted script ran for {}",
+                script.display()
+            );
+        }
+    }
+
     #[test]
     fn validate_subid_username_accepts_legitimate_names() {
         for username in [

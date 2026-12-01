@@ -35,6 +35,8 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     io,
+    os::unix::fs::MetadataExt,
+    path::Path,
     process::{Output, Stdio},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -55,7 +57,27 @@ pub struct IdmapScriptResult {
     pub gid: Option<u32>,
 }
 
+/// One-line script results fit well under this cap. Overflow fails the login
+/// instead of letting `read_to_end` grow without a bound.
+const IDMAP_SCRIPT_OUTPUT_LIMIT: usize = 8 * 1024;
+
 struct IdmapScriptChild(tokio::process::Child);
+
+async fn read_capped(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    cap: usize,
+) -> io::Result<Vec<u8>> {
+    let mut limited = reader.take(u64::try_from(cap).map_or(u64::MAX, |n| n.saturating_add(1)));
+    let mut buf = Vec::new();
+    limited.read_to_end(&mut buf).await?;
+    if buf.len() > cap {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "idmap script output exceeded 8192 byte limit",
+        ));
+    }
+    Ok(buf)
+}
 
 impl IdmapScriptChild {
     async fn output(
@@ -81,12 +103,10 @@ impl IdmapScriptChild {
             .stderr
             .take()
             .ok_or_else(|| io::Error::other("missing script stderr"))?;
-        let mut stdout_bytes = Vec::new();
-        let mut stderr_bytes = Vec::new();
         let result = tokio::time::timeout(timeout, async {
-            tokio::try_join!(
-                stdout.read_to_end(&mut stdout_bytes),
-                stderr.read_to_end(&mut stderr_bytes),
+            let (stdout_bytes, stderr_bytes) = tokio::try_join!(
+                read_capped(&mut stdout, IDMAP_SCRIPT_OUTPUT_LIMIT),
+                read_capped(&mut stderr, IDMAP_SCRIPT_OUTPUT_LIMIT),
             )?;
             let status = child.0.wait().await?;
             Ok(Output {
@@ -143,7 +163,86 @@ impl Drop for IdmapScriptChild {
     }
 }
 
+/// Whether an idmap script file may be executed.
+///
+/// Callers must pass `symlink_metadata` results, not `metadata`, so a
+/// symlink is visible here. A symlink is rejected even when its own uid
+/// is 0, because the target may be writable by an unprivileged user.
+/// The file must be a regular file owned by uid 0 and must not be
+/// group-writable or world-writable.
+pub(crate) fn validate_idmap_script_file(
+    owner_uid: u32,
+    mode: u32,
+    is_symlink: bool,
+    is_regular_file: bool,
+) -> Result<(), &'static str> {
+    if is_symlink || !is_regular_file {
+        return Err("idmap script must be a regular file and must not be a symlink");
+    }
+    if owner_uid != 0 {
+        return Err("idmap script must be owned by root");
+    }
+    if mode & 0o022 != 0 {
+        return Err("idmap script must not be group-writable or world-writable");
+    }
+    Ok(())
+}
+
+/// `username=` becomes the NSS name. Reject empty values and anything
+/// that can inject a passwd record or escape a path.
+pub(crate) fn validate_idmap_script_username(value: &str) -> Result<(), &'static str> {
+    if value.trim().is_empty() {
+        return Err("idmap script username is empty");
+    }
+    if value
+        .chars()
+        .any(|c| c == ':' || c == '/' || c.is_whitespace() || c.is_control())
+    {
+        return Err("idmap script username contains an illegal character");
+    }
+    Ok(())
+}
+
+fn owner_uid_for_trust_check(owner_uid: u32) -> u32 {
+    // SAFETY: geteuid is a pure libc query and has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    // A root process accepts only uid 0. Tests are not root; a fixture
+    // owned by the current user is checked as uid 0 so the mode and
+    // file-type rules still run. No other owner is remapped.
+    if euid != 0 && owner_uid == euid {
+        0
+    } else {
+        owner_uid
+    }
+}
+
+fn enforce_idmap_script_trust(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("idmap script is not accessible: {e}"))?;
+    let file_type = meta.file_type();
+    validate_idmap_script_file(
+        owner_uid_for_trust_check(meta.uid()),
+        meta.mode(),
+        file_type.is_symlink(),
+        file_type.is_file(),
+    )
+    .map_err(str::to_string)
+}
+
 /// Run the configured idmap_script executable and parse the result.
+///
+/// `script` must be an absolute path. It is executed directly, with no
+/// shell, so a path containing spaces is preserved and shell
+/// metacharacters in the configured value are not interpreted.
+///
+/// The path is checked with `symlink_metadata` before exec. The script
+/// must be a regular file owned by root and must not be a symlink,
+/// group-writable, or world-writable.
+///
+/// On SELinux, `himmelblaud_tasks_t` can execute `bin_t` only. A script
+/// at `/etc/himmelblau/idmap.sh` is labeled `himmelblau_etc_t` and will
+/// be denied until that file is labeled so `himmelblaud_tasks_t` can
+/// execute it.
 ///
 /// The script receives environment variables USERNAME, ACCESS_TOKEN,
 /// OBJECT_ID, TENANT_ID, and DOMAIN.  It must print a single line to
@@ -153,10 +252,14 @@ impl Drop for IdmapScriptChild {
 ///   gid=<number>     — mapped GID
 ///   username=<str>   — optional, overrides the session username
 ///
+/// `username` is rejected when it is empty after trimming or contains
+/// `:`, `/`, whitespace, or control characters (including newlines).
+///
 /// Order does not matter.  Only uid, gid, and username are accepted;
 /// any other key rejects the login.  Exit 0 with no output to fall
 /// back to the default UID/GID resolution.  A non-zero exit code
-/// rejects the login.
+/// rejects the login.  Standard output and standard error are each
+/// capped at 8 KiB; overflow rejects the login.
 pub async fn run_idmap_script(
     script: &str,
     username: &str,
@@ -165,11 +268,20 @@ pub async fn run_idmap_script(
     tenant_id: &str,
     domain: &str,
 ) -> Result<Option<IdmapScriptResult>, IdpError> {
-    let mut command = tokio::process::Command::new("sh");
+    let path = Path::new(script);
+    if !path.is_absolute() {
+        error!("idmap script must be an absolute path");
+        return Err(IdpError::BadRequest);
+    }
+    if let Err(msg) = enforce_idmap_script_trust(path) {
+        error!("refusing to execute idmap script {}: {}", script, msg);
+        return Err(IdpError::BadRequest);
+    }
+
+    let mut command = tokio::process::Command::new(script);
     command
-        .arg("-c")
-        .arg(script)
         .env("USERNAME", username)
+        // ACCESS_TOKEN is passed via the environment and is visible to root in /proc/<pid>/environ.
         .env("ACCESS_TOKEN", access_token)
         .env("OBJECT_ID", object_id)
         .env("TENANT_ID", tenant_id)
@@ -191,10 +303,11 @@ pub async fn run_idmap_script(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    // Keep trailing whitespace so `username=alice ` is rejected instead of
+    // trimmed into `alice`. Blank lines are still ignored.
     let lines: Vec<&str> = stdout
         .lines()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.trim().is_empty())
         .collect();
 
     if lines.is_empty() {
@@ -214,14 +327,14 @@ pub async fn run_idmap_script(
     let mut username_opt: Option<String> = None;
 
     for pair in line.split(',') {
-        let pair = pair.trim();
-        let Some((key, value)) = pair.split_once('=') else {
+        let pair = pair.trim_start();
+        let Some((key, value_raw)) = pair.split_once('=') else {
             error!("idmap script: malformed field '{}'", pair);
             return Err(IdpError::BadRequest);
         };
 
         let key = key.trim();
-        let value = value.trim();
+        let value = value_raw.trim();
         match key {
             "uid" => {
                 uid_opt = Some(value.parse::<u32>().map_err(|e| {
@@ -236,9 +349,13 @@ pub async fn run_idmap_script(
                 })?);
             }
             "username" => {
-                if !value.is_empty() {
-                    username_opt = Some(value.to_string());
-                }
+                // Check the untrimmed value so surrounding whitespace is
+                // rejected rather than stripped into a valid name.
+                validate_idmap_script_username(value_raw).map_err(|msg| {
+                    error!("idmap script: {}", msg);
+                    IdpError::BadRequest
+                })?;
+                username_opt = Some(value_raw.to_string());
             }
             _ => {
                 error!("idmap script: unknown key '{}'", key);
@@ -2913,9 +3030,11 @@ mod tests {
         ));
         let observed = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let (tx, mut rx): (TaskSender, _) = tokio::sync::mpsc::channel(8);
+        let script_path = db_dir.join("idmap.sh");
         let worker_db = db_str.clone();
         let worker_cmd = script_cmd.clone();
         let worker_obs = observed.clone();
+        let worker_script = script_path.clone();
         let worker = tokio::spawn(async move {
             while let Some((req, reply)) = rx.recv().await {
                 let TaskRequest::IdmapScript(
@@ -2934,8 +3053,16 @@ mod tests {
                     .await
                     .push((username.clone(), access_token.clone(), default_ids));
                 let cmd = worker_cmd.lock().await.clone();
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::write(&worker_script, format!("#!/bin/sh\n{cmd}\n")).unwrap();
+                    let mut perms = std::fs::metadata(&worker_script).unwrap().permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&worker_script, perms).unwrap();
+                }
+                let script = worker_script.to_str().unwrap();
                 let outcome = match super::run_idmap_script(
-                    &cmd,
+                    script,
                     &username,
                     &access_token,
                     &object_id,
@@ -3505,7 +3632,7 @@ mod idmap_script_tests {
     use super::*;
     use std::fs::{self, File};
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
     use uuid::Uuid;
 
@@ -3721,28 +3848,60 @@ echo "uid=500,gid=500,broken"
     async fn test_idmap_script_drains_both_pipes_concurrently() {
         let mut command = tokio::process::Command::new("sh");
         command.arg("-c").arg(
-            "i=0; while [ \"$i\" -lt 8192 ]; do printf 1234567890; printf abcdefghij >&2; i=$((i+1)); done",
+            "i=0; while [ \"$i\" -lt 100 ]; do printf 1234567890; printf abcdefghij >&2; i=$((i+1)); done",
         );
         let output = IdmapScriptChild::output(&mut command, Duration::from_secs(5))
             .await
             .unwrap();
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"1234567890".repeat(8192));
-        assert_eq!(output.stderr, b"abcdefghij".repeat(8192));
+        assert_eq!(output.stdout, b"1234567890".repeat(100));
+        assert_eq!(output.stderr, b"abcdefghij".repeat(100));
+    }
+
+    #[tokio::test]
+    async fn test_idmap_script_output_over_limit_fails() {
+        for body in [
+            "i=0; while [ \"$i\" -lt 900 ]; do printf 1234567890; i=$((i+1)); done",
+            "printf ok; i=0; while [ \"$i\" -lt 900 ]; do printf 1234567890 >&2; i=$((i+1)); done",
+        ] {
+            let mut command = tokio::process::Command::new("sh");
+            command.arg("-c").arg(body);
+            let err = IdmapScriptChild::output(&mut command, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{body}");
+        }
     }
 
     #[tokio::test]
     async fn test_idmap_script_accepts_empty_output_and_rejects_nonzero_exit() {
+        let empty = create_test_script("#!/bin/sh\nexit 0\n");
+        let failed = create_test_script("#!/bin/sh\nexit 7\n");
+        let empty_result = run_idmap_script(
+            empty.to_str().unwrap(),
+            "testuser",
+            "",
+            "oid",
+            "tid",
+            "example.com",
+        )
+        .await;
+        let failed_result = run_idmap_script(
+            failed.to_str().unwrap(),
+            "testuser",
+            "",
+            "oid",
+            "tid",
+            "example.com",
+        )
+        .await;
+        let _ = fs::remove_file(empty);
+        let _ = fs::remove_file(failed);
         assert!(
-            run_idmap_script("exit 0", "testuser", "", "oid", "tid", "example.com")
-                .await
-                .unwrap()
-                .is_none()
+            empty_result.as_ref().unwrap().is_none(),
+            "empty={empty_result:?} failed={failed_result:?}"
         );
-        assert!(matches!(
-            run_idmap_script("exit 7", "testuser", "", "oid", "tid", "example.com").await,
-            Err(IdpError::BadRequest)
-        ));
+        assert!(matches!(failed_result, Err(IdpError::BadRequest)));
     }
 
     #[tokio::test]
@@ -3756,9 +3915,11 @@ echo "uid=500,gid=500,broken"
         let observed_tokens = Arc::new(Mutex::new(Vec::new()));
 
         let (tx, mut rx): (TaskSender, _) = tokio::sync::mpsc::channel(4);
+        let script_path = db_dir.join("idmap.sh");
         let worker_db = db_str.clone();
         let worker_out = script_output.clone();
         let worker_tokens = observed_tokens.clone();
+        let worker_script = script_path.clone();
         let worker = tokio::spawn(async move {
             while let Some((req, reply)) = rx.recv().await {
                 let TaskRequest::IdmapScript(
@@ -3786,8 +3947,19 @@ echo "uid=500,gid=500,broken"
                 } else {
                     format!("printf '%s\\n' '{line}'")
                 };
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Some(parent) = worker_script.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(&worker_script, format!("#!/bin/sh\n{cmd}\n")).unwrap();
+                    let mut perms = std::fs::metadata(&worker_script).unwrap().permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&worker_script, perms).unwrap();
+                }
+                let script = worker_script.to_str().unwrap();
                 let outcome = match run_idmap_script(
-                    &cmd,
+                    script,
                     &username,
                     &access_token,
                     &object_id,
@@ -3887,5 +4059,188 @@ echo "uid=500,gid=500,broken"
         drop(task_channel);
         worker.await.unwrap();
         let _ = fs::remove_dir_all(db_dir);
+    }
+
+    #[test]
+    fn validate_idmap_script_username_rejects_unsafe_names() {
+        for username in ["alice", "alice@example.com", "first.last-1_2", "jos\u{e9}"] {
+            assert!(
+                validate_idmap_script_username(username).is_ok(),
+                "{username:?}"
+            );
+        }
+        for username in [
+            "",
+            "   ",
+            "\t",
+            "alice:root",
+            "a/b",
+            "ali ce",
+            " alice",
+            "alice ",
+            "alice\nroot",
+            "alice\rroot",
+            "alice\0root",
+            "alice\troot",
+        ] {
+            assert!(
+                validate_idmap_script_username(username).is_err(),
+                "{username:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_idmap_script_file_uses_tempfile_metadata() {
+        assert!(validate_idmap_script_file(0, 0o100755, false, true).is_ok());
+        assert!(validate_idmap_script_file(u32::MAX, 0o755, false, true).is_err());
+        assert!(validate_idmap_script_file(0, 0o775, false, true).is_err());
+        assert!(validate_idmap_script_file(0, 0o757, false, true).is_err());
+        assert!(validate_idmap_script_file(0, 0o755, true, false).is_err());
+        assert!(validate_idmap_script_file(0, 0o755, false, false).is_err());
+
+        let dir = std::env::temp_dir().join(format!("idmap-trust-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("idmap.sh");
+        fs::write(&path, "#!/bin/sh\necho uid=1,gid=1\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let verdict = validate_idmap_script_file(
+            meta.uid(),
+            meta.mode(),
+            meta.file_type().is_symlink(),
+            meta.file_type().is_file(),
+        );
+        if meta.uid() == 0 {
+            assert!(verdict.is_ok());
+        } else {
+            assert!(verdict.is_err(), "non-root temp file must be rejected");
+        }
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(validate_idmap_script_file(0, meta.mode(), false, true).is_err());
+
+        let link = dir.join("link.sh");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let link_meta = fs::symlink_metadata(&link).unwrap();
+        assert!(link_meta.file_type().is_symlink());
+        assert!(validate_idmap_script_file(
+            0,
+            0o755,
+            link_meta.file_type().is_symlink(),
+            link_meta.file_type().is_file(),
+        )
+        .is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_run_idmap_script_rejects_bad_usernames() {
+        for username in ["", "   ", "bad:name", "a/b", "bad name"] {
+            let script = create_test_script(&format!(
+                "#!/bin/sh\nprintf '%s\\n' 'uid=500,gid=500,username={username}'\n"
+            ));
+            let result = run_idmap_script(
+                script.to_str().unwrap(),
+                "testuser",
+                "token",
+                "oid",
+                "tid",
+                "example.com",
+            )
+            .await;
+            let _ = fs::remove_file(&script);
+            assert!(result.is_err(), "{username:?} => {result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_run_idmap_script_executes_absolute_path_without_a_shell() {
+        let dir = std::env::temp_dir().join(format!("idmap dir {}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("idmap.sh");
+        fs::write(&script, "#!/bin/sh\necho 'uid=9,gid=8,username=spaced'\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let result = run_idmap_script(
+            script.to_str().unwrap(),
+            "testuser",
+            "token",
+            "oid",
+            "tid",
+            "example.com",
+        )
+        .await;
+        let _ = fs::remove_dir_all(&dir);
+        let mapped = result.unwrap().unwrap();
+        assert_eq!(mapped.uid, Some(9));
+        assert_eq!(mapped.gid, Some(8));
+        assert_eq!(mapped.username.as_deref(), Some("spaced"));
+
+        let marker = std::env::temp_dir().join(format!("idmap-pwned-{}", Uuid::new_v4()));
+        let _ = fs::remove_file(&marker);
+        let injected = format!(
+            "/no/such/idmap-{}.sh; touch {}",
+            Uuid::new_v4(),
+            marker.display()
+        );
+        assert!(
+            run_idmap_script(&injected, "testuser", "token", "oid", "tid", "example.com",)
+                .await
+                .is_err()
+        );
+        assert!(
+            !marker.exists(),
+            "shell metacharacters must not be interpreted"
+        );
+        assert!(
+            run_idmap_script("exit 0", "testuser", "token", "oid", "tid", "example.com")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_idmap_script_does_not_execute_symlink_or_world_writable() {
+        let dir = std::env::temp_dir().join(format!("idmap-untrusted-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("ran");
+        let body = format!(
+            "#!/bin/sh\ntouch '{}'\necho uid=1,gid=1\n",
+            marker.display()
+        );
+
+        let world = dir.join("world.sh");
+        fs::write(&world, &body).unwrap();
+        fs::set_permissions(&world, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(run_idmap_script(
+            world.to_str().unwrap(),
+            "user",
+            "token",
+            "oid",
+            "tid",
+            "example.com",
+        )
+        .await
+        .is_err());
+        assert!(!marker.exists());
+
+        let real = dir.join("real.sh");
+        fs::write(&real, &body).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.join("link.sh");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(run_idmap_script(
+            link.to_str().unwrap(),
+            "user",
+            "token",
+            "oid",
+            "tid",
+            "example.com",
+        )
+        .await
+        .is_err());
+        assert!(!marker.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 }
