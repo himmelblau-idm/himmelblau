@@ -176,6 +176,10 @@ restart_preserving_inactive_units() {
 skip_start=0
 if ! selinux_policy_loaded; then
     skip_start=1
+else
+    # A previous deferred transaction must not authorize a future policy
+    # reinstall to start units the administrator has since stopped.
+    record_selinux_deferred_start
 fi
 
 # Ensure cache directory is created with correct permissions
@@ -243,7 +247,7 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
     fi
 
     if [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ] && ! is_live_system \
-        && ! systemd-detect-virt -c -q 2>/dev/null; then
+        && { [ -n "${2:-}" ] || ! systemd-detect-virt -c -q 2>/dev/null; }; then
         deb-systemd-invoke daemon-reload --system >/dev/null || true
         if [ "$skip_start" -eq 1 ]; then
             echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
@@ -377,4 +381,3 @@ fi
 
 echo "Support Himmelblau: Financial support helps keep cloud identity for Linux open."
 echo "Learn more: https://himmelblau-idm.org/donations/"
-

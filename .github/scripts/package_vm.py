@@ -191,5 +191,3 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('target', choices=['ubuntu26.04', 'fedora44'])
     main(parser.parse_args().target)
-
-

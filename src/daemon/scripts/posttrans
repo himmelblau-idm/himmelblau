@@ -156,4 +156,3 @@ elif [ "$config_restored" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
     # Preserve the existing configuration-recovery behavior outside upgrades.
     systemctl try-restart himmelblaud.service himmelblaud-tasks.service 2>/dev/null || true
 fi
-

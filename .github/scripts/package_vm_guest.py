@@ -92,7 +92,17 @@ def no_policy_denials(since):
 
 def prepare(target):
     fmt = 'rpm' if target == 'fedora44' else 'deb'
-    packages = sorted((HOME / 'packages').rglob('*.' + fmt))
+    wanted = {'himmelblau', 'nss-himmelblau',
+              'himmelblau-selinux' if fmt == 'rpm' else 'himmelblau-apparmor'}
+    selected = {}
+    for package in sorted((HOME / 'packages').rglob('*.' + fmt)):
+        query = ('rpm', '-qp', '--qf', '%{NAME}', str(package)) if fmt == 'rpm' else ('dpkg-deb', '--field', str(package), 'Package')
+        name = smoke.command(*query).stdout.strip()
+        if name in wanted:
+            if name in selected:
+                raise RuntimeError('Duplicate VM candidate package: ' + name)
+            selected[name] = package
+    packages = list(selected.values())
     if len(packages) != 3:
         raise RuntimeError('VM tests require exactly daemon, NSS and native policy packages')
     config = Path('/etc/himmelblau/himmelblau.conf')
@@ -169,4 +179,3 @@ if __name__ == '__main__':
         lifecycle(target)
     else:
         raise ValueError('Unknown VM probe')
-

@@ -239,7 +239,7 @@ class SmokeTests(unittest.TestCase):
         with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, valid)):
             guest.nss()
 
-    def test_triggers_keep_credentials_out_of_untrusted_events(self):
+    def test_main_and_stable_share_one_build_for_all_smoke_scenarios(self):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
@@ -604,5 +604,3 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-

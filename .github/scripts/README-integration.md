@@ -121,8 +121,9 @@ conflicts in the overlapping smoke files must retain these integration checks.
 ## Check downloads locally with your entitlement
 
 On either PR branch, the following Bash commands download and verify the latest
-baseline for both distros in disposable containers. No candidate build, rootful
-VM, or package installation on the host is needed. The token is prompted without
+baseline for both distros in disposable containers. Build candidate packages for each target first (as below); no package
+installation on the host is needed. Native package metadata is required to
+reject epoch/revision downgrades. The token is prompted without
 echoing and is passed only through the environment. Run without shell tracing.
 
 ```bash
@@ -134,15 +135,22 @@ for target in ubuntu26.04 fedora44; do
     ubuntu26.04) image=ubuntu:26.04 ;;
     fedora44) image=fedora:44 ;;
   esac
+  python3 .github/scripts/package_smoke.py build "$target" --with-policy
   docker run --rm --platform linux/amd64 --env CLOUDSMITH_ENTITLEMENT_TOKEN \
+    -v "$PWD/smoke-artifacts:/candidate:ro" \
     -v "$PWD/.github/scripts:/smoke:ro" "$image" sh -ec '
       if command -v apt-get >/dev/null; then
         apt-get update && apt-get install -y python3
       else
         dnf install -y python3
       fi
-      exec python3 /smoke/fetch_previous_packages.py "$1" "$2" /tmp/packages
+      exec python3 /smoke/fetch_previous_packages.py "$1" "$2" /tmp/packages --candidate-packages /candidate
     ' sh "$target" "$candidate" || break
+  rm -rf smoke-artifacts
 done
 unset CLOUDSMITH_ENTITLEMENT_TOKEN
 ```
+
+The active upgrade scenario records both daemon InvocationIDs and requires new
+invocations immediately after the package transaction, before restarting the
+container. A healthy baseline process cannot satisfy the upgrade check.

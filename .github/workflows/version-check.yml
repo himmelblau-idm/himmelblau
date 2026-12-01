@@ -50,4 +50,3 @@ jobs:
         else
           echo "No existing tag found for version $VERSION."
         fi
-
