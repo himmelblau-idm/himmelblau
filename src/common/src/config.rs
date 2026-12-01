@@ -948,10 +948,7 @@ impl HimmelblauConfig {
             .map(|u| u.name.to_string())
             .collect::<Vec<String>>()
             .iter()
-            .any(|name| {
-                name == account_id
-                    || (self.get_sam_name_mapping() && name.eq_ignore_ascii_case(account_id))
-            })
+            .any(|name| name.eq_ignore_ascii_case(account_id))
         {
             return Some(account_id.to_string());
         }
@@ -1009,8 +1006,7 @@ impl HimmelblauConfig {
                 }
             }
         }
-        if self.get_sam_name_mapping() && name_mapping_script.is_none() && !account_id.contains('@')
-        {
+        if name_mapping_script.is_none() && !account_id.contains('@') {
             if let Some(upn) = NssCache::new(NSS_CACHE, &NssMode::ReadOnly)
                 .ok()
                 .and_then(|cache| cache.get_upn_by_local_name(account_id))
@@ -2964,20 +2960,17 @@ mod tests {
     }
     #[test]
     #[allow(clippy::unwrap_used)]
-    fn sam_mapping_is_optional_and_preserves_existing_naming_rules() {
-        for options in ["", "sam_name_mapping = true"] {
+    fn sam_aliases_preserve_existing_naming_rules() {
+        for options in ["", "cn_name_mapping = true"] {
             let path = create_temp_config(&format!("[global]\ndomains = example.com\n{options}\n"));
             let config = HimmelblauConfig::new(Some(&path)).unwrap();
-            assert_eq!(config.get_sam_name_mapping(), options.contains("true"));
             assert_eq!(config.map_upn_to_name("user@example.com"), "user");
             assert_eq!(
                 config.map_name_to_upn("user@example.com"),
                 Some("user@example.com".into())
             );
         }
-        let path = create_temp_config(
-            "[global]\ndomains = example.com\ncn_name_mapping = false\nsam_name_mapping = true\n",
-        );
+        let path = create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = false\n");
         let config = HimmelblauConfig::new(Some(&path)).unwrap();
         assert_eq!(
             config.map_upn_to_name("user@example.com"),
