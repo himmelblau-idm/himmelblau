@@ -71,7 +71,10 @@ the tested paths are failures, even when they expose existing policy gaps. TPM
 restart and reboot persistence run first; lifecycle and strict-policy phases
 then report independently, so policy failures do not hide the TPM result.
 The synthetic home-test server socket is labeled like the real daemon peer;
-this does not add any policy allowances or change the Python fixture domain.
+the Python fixture remains in `unconfined_t`. A temporary CIL module allows
+only that unconfined server to create/use sockets labeled `himmelblaud_t` and
+is removed when the fixture exits. It grants no new permissions to any
+Himmelblau domain; packaged task-to-daemon and home access remain under test.
 
 Ubuntu parses and loads the candidate AppArmor profile, checks its enforce mode,
 and verifies a process attached with `aa-exec` reports the expected enforcement

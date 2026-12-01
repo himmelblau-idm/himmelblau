@@ -65,9 +65,20 @@ def policy_checks(target):
             raise RuntimeError('Probe process did not enter the packaged AppArmor profile: ' + context)
 
 
+def message_text(value):
+    """Decode journal binary fields and repeated fields without losing denials."""
+    if value is None:
+        return ''
+    if isinstance(value, list):
+        if all(type(part) is int and 0 <= part <= 255 for part in value):
+            return bytes(value).decode('utf-8', errors='replace')
+        return '\n'.join(message_text(part) for part in value)
+    return str(value)
+
+
 def no_policy_denials(since):
-    entries = smoke.command('journalctl', '--no-pager', '-o', 'json', '--since', '@' + str(since)).stdout
-    messages = [json.loads(line).get('MESSAGE', '') for line in entries.splitlines()]
+    entries = smoke.command('journalctl', '--no-pager', '--all', '-o', 'json', '--since', '@' + str(since)).stdout
+    messages = [message_text(json.loads(line).get('MESSAGE')) for line in entries.splitlines()]
     audit = Path('/var/log/audit/audit.log')
     if audit.exists():
         for line in audit.read_text().splitlines():
