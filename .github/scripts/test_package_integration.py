@@ -4,27 +4,67 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import urllib.request
 
 import fetch_previous_packages as fetch
+import package_smoke as smoke
 import package_upgrade_guest as upgrade
 import package_vm as vm
 import package_vm_guest as policy
 
 
 class BaselineTests(unittest.TestCase):
-    def test_selects_latest_older_stable_not_candidate_future_or_prerelease(self):
-        versions = ['4.0.8-1', '4.0.9-1.fc44', '4.0.10-1', '4.0.11-1',
-                    '4.0.9-rc.1', 'garbage', '3.9.99-1', '5.0.0-1']
-        self.assertEqual(fetch.select_version(versions, '4.0.10'), '4.0.9-1.fc44')
-        self.assertEqual(fetch.select_version(['4.0.9-1'], '5.0.0'), '4.0.9-1')
+    def test_selects_latest_stable_with_real_cloudsmith_distro_revision(self):
+        versions = ['4.0.8-ubuntu26.04', '4.0.9-ubuntu26.04',
+                    '4.0.9-rc.1', 'garbage', '3.9.99-1']
+        self.assertEqual(fetch.select_version(versions, '4.0.10'), '4.0.9-ubuntu26.04')
+        self.assertEqual(fetch.select_version(['4.0.9-ubuntu26.04'], '5.0.0'), '4.0.9-ubuntu26.04')
 
-    def test_refuses_absent_baseline_instead_of_testing_reinstallation(self):
+    def test_latest_is_required_even_when_an_older_baseline_exists(self):
+        for latest in ('4.0.10-1', '4.0.11-1'):
+            with self.subTest(latest=latest), self.assertRaisesRegex(ValueError, 'bump the candidate'):
+                fetch.select_version(['4.0.8-1', latest], '4.0.10')
         with self.assertRaisesRegex(ValueError, 'No earlier'):
-            fetch.select_version(['4.0.10-1', '4.0.11-1'], '4.0.10')
+            fetch.select_version([], '4.0.10')
         with self.assertRaisesRegex(ValueError, 'semantic'):
             fetch.select_version(['4.0.9-1'], 'invalid')
+
+    def test_packaging_revisions_use_native_order_and_keep_epoch(self):
+        self.assertEqual(fetch.select_version(['4.0.9-2', '4.0.9-10'], '4.0.10'), '4.0.9-10')
+        self.assertEqual(fetch.select_version(['4.0.9-1~x', '4.0.9-1'], '4.0.10'), '4.0.9-1')
+        self.assertEqual(fetch.select_version(['1:4.0.9-ubuntu26.04'], '4.0.10'), '1:4.0.9-ubuntu26.04')
+        for version in ('4.0.9~rc1', '4.0.9-rc.1', '4.0.9-beta1'):
+            self.assertIsNone(fetch.release(version))
+
+    def test_dnf5_query_separates_every_package(self):
+        def dnf(*args, **kwargs):
+            # Emulate dnf5: the custom format itself provides the separator.
+            fmt = args[args.index('--queryformat') + 1]
+            records = [{'epoch': '0', 'version': '4.0.8', 'release': '1'},
+                       {'epoch': '0', 'version': '4.0.9', 'release': '1'}]
+            result = ''
+            for record in records:
+                line = fmt.replace(r'\n', '\n')
+                for key, value in record.items():
+                    line = line.replace('%{' + key + '}', value)
+                result += line
+            return subprocess.CompletedProcess(args, 0, result)
+        with patch.object(fetch, 'run', side_effect=dnf):
+            self.assertEqual(fetch.available_versions('himmelblau', 'rpm'), {'0:4.0.8-1', '0:4.0.9-1'})
+
+    def test_rpm4_and_rpm6_signatures_but_not_digests_are_accepted(self):
+        for signature in ('Header V4 RSA/SHA512 Signature, key ID abcd: OK',
+                          'Header OpenPGP V4 RSA/SHA512 signature, key ID abcd: OK'):
+            with patch.object(fetch, 'run', return_value=subprocess.CompletedProcess([], 0, signature)):
+                fetch.verify_rpm(Path('baseline.rpm'))
+        for verification in ('Payload SHA256 digest: OK', 'Header Signature: NOT OK', ''):
+            with patch.object(fetch, 'run', return_value=subprocess.CompletedProcess([], 0, verification)):
+                with self.assertRaisesRegex(RuntimeError, 'signature'):
+                    fetch.verify_rpm(Path('baseline.rpm'))
+        with patch.object(fetch, 'run', side_effect=subprocess.CalledProcessError(1, 'rpmkeys')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                fetch.verify_rpm(Path('baseline.rpm'))
 
     def test_redirect_does_not_forward_entitlement_to_another_host(self):
         request = urllib.request.Request(fetch.BASE + '/gpg.key', headers={'Authorization': 'Basic secret'})
@@ -101,6 +141,12 @@ class UpgradeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'started'):
                 upgrade.assert_disabled()
 
+    def test_disabled_scenario_runs_after_active_scenario_failure(self):
+        with patch.object(smoke, 'smoke', side_effect=[RuntimeError('active failed'), None]) as scenario, patch.object(smoke.argparse.ArgumentParser, 'parse_args', return_value=Mock(command='upgrade', target='fedora44')):
+            with self.assertRaisesRegex(RuntimeError, 'active'):
+                smoke.main()
+            self.assertEqual([call.args[-1] for call in scenario.call_args_list], ['active', 'disabled'])
+
 
 class VMTests(unittest.TestCase):
     def test_requires_exact_official_fedora_image_and_checksum(self):
@@ -114,6 +160,28 @@ class VMTests(unittest.TestCase):
     def test_vm_exit_fails_instead_of_waiting_forever(self):
         with self.assertRaisesRegex(RuntimeError, 'QEMU exited'):
             vm.wait_for(lambda: True, type('DeadVM', (), {'poll': lambda self: 1})())
+
+    def test_cloud_init_degraded_completion_requires_ready_systemd(self):
+        for code in (0, 2):
+            remote = Mock(side_effect=[subprocess.CompletedProcess([], code, '{"status":"done","errors":[]}', ''),
+                                       subprocess.CompletedProcess([], 1, 'degraded\n', '')])
+            vm.cloud_init_ready(remote)
+        for code, status in [(1, '{"status":"done"}'), (2, '{"status":"error"}'),
+                             (2, '{"status":"done","errors":["fatal"]}')]:
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                vm.cloud_init_ready(Mock(return_value=subprocess.CompletedProcess([], code, status, 'error')))
+
+    def test_swtpm_exit_fails_readiness(self):
+        with self.assertRaisesRegex(RuntimeError, 'swtpm exited'):
+            vm.wait_for(lambda: True, Mock(poll=lambda: None), tpm=Mock(poll=lambda: 1))
+
+    def test_apparmor_requires_the_probe_process_to_be_confined(self):
+        for context in ('unconfined', 'himmelblau-orchestrator-container (complain)'):
+            with patch.object(Path, 'read_text', return_value='himmelblau-orchestrator-container (enforce)'), patch.object(policy.smoke, 'command', return_value=subprocess.CompletedProcess([], 0, context)):
+                with self.assertRaisesRegex(RuntimeError, 'Probe process'):
+                    policy.policy_checks('ubuntu26.04')
+        with patch.object(Path, 'read_text', return_value='himmelblau-orchestrator-container (enforce)'), patch.object(policy.smoke, 'command', return_value=subprocess.CompletedProcess([], 0, 'himmelblau-orchestrator-container (enforce)\n')):
+            policy.policy_checks('ubuntu26.04')
 
     def test_domain_permissive_is_rejected_even_when_global_enforcing(self):
         with patch.object(policy.smoke, 'command', side_effect=[subprocess.CompletedProcess([], 0, 'Enforcing\n'), subprocess.CompletedProcess([], 0, 'Permissive Types: 1\n   himmelblaud_tasks_t\n')]):
@@ -129,4 +197,5 @@ class VMTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 

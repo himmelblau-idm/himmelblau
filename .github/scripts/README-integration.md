@@ -1,7 +1,9 @@
 # Package and system integration checks
 
 `package-smoke.yml` runs on PRs to main and the supported stable branches, on
-manual dispatch, and weekly on the default branch. It builds the candidate once
+manual dispatch, and weekly on the default branch. Stable branches receive PR-time coverage;
+scheduled runs do not exercise stable branches. Documentation-only changes skip
+the package workflow. It builds the candidate once
 per target (Ubuntu 26.04 and Fedora 44) and shares those packages with:
 
 * Fresh installation and systemd lifecycle/NSS checks in disposable containers.
@@ -26,8 +28,12 @@ entitlement, not the package-publisher API key. See Cloudsmith's
 [entitlement documentation](https://docs.cloudsmith.com/software-distribution/entitlement-tokens).
 
 The downloader uses native APT/DNF repositories and signing-key verification.
-It selects the latest published 4.x upstream version strictly older than the
-candidate workspace version, and downloads matching daemon and NSS packages.
+It selects the latest published stable 4.x daemon package for the target distro
+from `v_4`, then requires a matching NSS package and a strictly newer candidate
+workspace version. It never chooses an older release to make an outdated candidate
+pass. Debian distro revisions (such as `4.0.9-ubuntu26.04`) and package epochs are
+accepted; native dpkg/RPM comparisons order packaging revisions. Published
+versions are logged without credentials when baseline discovery fails.
 Missing baselines, absent credentials and failed signature verification fail
 explicitly. There is no fallback to a fresh install or same-version reinstall.
 
@@ -61,10 +67,15 @@ Fedora checks the actual daemon SELinux domains and runs
 The shipped policy currently declares Himmelblau domains permissive. The test
 compiles and installs a **test-only** copy with those declarations removed, then
 asserts the domains enforce. It does not change the shipped policy. Denials in
-the tested paths are failures, even when they expose existing policy gaps.
+the tested paths are failures, even when they expose existing policy gaps. TPM
+restart and reboot persistence run first; lifecycle and strict-policy phases
+then report independently, so policy failures do not hide the TPM result.
+The synthetic home-test server socket is labeled like the real daemon peer;
+this does not add any policy allowances or change the Python fixture domain.
 
 Ubuntu parses and loads the candidate AppArmor profile, checks its enforce mode,
-and attaches a real process with `aa-exec`. This validates profile installation
+and verifies a process attached with `aa-exec` reports the expected enforcement
+context through `/proc/self/attr/current`. This validates profile installation
 and attachment, not the full orchestrator/browser workflow or PAM login.
 
 Both guests require `/dev/tpmrm0`, initialize the daemon with `hsm_type = tpm`,
@@ -85,10 +96,50 @@ python3 .github/scripts/test_package_smoke.py
 python3 .github/scripts/test_package_integration.py
 python3 scripts/test_gen_dockerfiles.py
 python3 scripts/test_systemd_fdstore.py
-# main also has scripts/test_daemon_packaging.py
+# Also run scripts/test_daemon_packaging.py on branches that provide it.
 ```
 
 Full runs need Docker, Podman/systemd containers and root; the VM lane additionally
 needs qemu-system-x86, qemu-utils, cloud-image-utils, swtpm, OpenSSH and KVM.
 Use a disposable Linux runner and follow the commands in the workflows. Missing
 infrastructure is not reported as a successful runtime test.
+
+
+## Release-version guard
+
+`version-check.yml` permits an unchanged workspace version relative to the PR
+base. A changed version must still have no existing release tag. This allows
+ordinary changes on an already-tagged stable tip; it does not publish a release.
+The package-upgrade lane separately requires the candidate upstream version to
+be newer than the latest published Cloudsmith baseline. The stable integration
+PR uses 4.0.10 for this purpose and is independent of the maintenance PR; merge
+conflicts in the overlapping smoke files must retain these integration checks.
+
+## Check downloads locally with your entitlement
+
+On either PR branch, the following Bash commands download and verify the latest
+baseline for both distros in disposable containers. No candidate build, rootful
+VM, or package installation on the host is needed. The token is prompted without
+echoing and is passed only through the environment. Run without shell tracing.
+
+```bash
+read -rsp 'Cloudsmith entitlement: ' CLOUDSMITH_ENTITLEMENT_TOKEN; echo
+export CLOUDSMITH_ENTITLEMENT_TOKEN
+candidate=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+for target in ubuntu26.04 fedora44; do
+  case "$target" in
+    ubuntu26.04) image=ubuntu:26.04 ;;
+    fedora44) image=fedora:44 ;;
+  esac
+  docker run --rm --platform linux/amd64 --env CLOUDSMITH_ENTITLEMENT_TOKEN \
+    -v "$PWD/.github/scripts:/smoke:ro" "$image" sh -ec '
+      if command -v apt-get >/dev/null; then
+        apt-get update && apt-get install -y python3
+      else
+        dnf install -y python3
+      fi
+      exec python3 /smoke/fetch_previous_packages.py "$1" "$2" /tmp/packages
+    ' sh "$target" "$candidate" || break
+done
+unset CLOUDSMITH_ENTITLEMENT_TOKEN
+```

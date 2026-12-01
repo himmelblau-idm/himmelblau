@@ -352,8 +352,7 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
                 raise ValueError("Expected exactly two previous-version packages")
             install(name, fmt, ["/previous/" + p.name for p in old])
             run("podman", "exec", name, "python3", "/smoke/package_upgrade_guest.py", "prepare", scenario, timeout=600)
-        install(name, fmt, ["/packages/" + p.name for p in packages])
-        if previous:
+            install(name, fmt, ["/packages/" + p.name for p in packages])
             candidate = next(p for p in packages if package_name(name, fmt, p.name) == "himmelblau")
             query = ["dpkg-deb", "--field", "/packages/" + candidate.name, "Version"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{VERSION}-%{RELEASE}", "/packages/" + candidate.name]
             expected = subprocess.check_output(["podman", "exec", name, *query], text=True, timeout=30).strip()
@@ -518,7 +517,7 @@ def fetch_previous(target):
     output.mkdir(exist_ok=False)
     # No secret in arguments: Docker forwards only this variable from the
     # environment. The disposable downloader is separate from candidate builds.
-    run("docker", "run", "--rm", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
+    run("docker", "run", "--rm", "--platform", "linux/amd64", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
         "-v", str(output) + ":/downloads", "-v", str(ROOT / ".github/scripts") + ":/smoke:ro",
         TARGETS[target][1], "sh", "-ec",
         "if command -v apt-get >/dev/null; then apt-get update && apt-get install -y python3; else dnf install -y python3; fi; exec python3 /smoke/fetch_previous_packages.py \"$1\" \"$2\" /downloads/packages",
@@ -548,9 +547,16 @@ def main():
         elif args.command == "fetch-previous":
             fetch_previous(args.target)
         elif args.command == "upgrade":
+            failures = []
             for scenario in ("active", "disabled"):
-                smoke(args.target, artifacts, (ROOT / "smoke-diagnostics" / scenario).resolve(),
-                      previous=ROOT / "previous-artifacts/packages", scenario=scenario)
+                try:
+                    smoke(args.target, artifacts, (ROOT / "smoke-diagnostics" / scenario).resolve(),
+                          previous=ROOT / "previous-artifacts/packages", scenario=scenario)
+                except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
+                    print(f"Upgrade scenario {scenario} failed: {error}", flush=True)
+                    failures.append(scenario)
+            if failures:
+                raise RuntimeError("Upgrade scenarios failed: " + ", ".join(failures))
         elif args.command == "smoke-all":
             smoke_all(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
         else:
@@ -563,4 +569,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
