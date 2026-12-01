@@ -153,16 +153,6 @@ session optional    pam_himmelblau.so
 session optional    pam_env.so
 .EE
 .PP
-Opening a session for a Himmelblau account exports
-\f[CR]KRB5CCNAME=KEYRING:persistent:<uid>\f[R] when that variable is
-unset. Programs that receive the PAM environment, including login
-shells, then use the same persistent keyring cache
-\f[CR]himmelblaud_tasks\f[R] writes. This does not change
-\f[CR]default_ccache_name\f[R] for other accounts, and an existing
-\f[CR]KRB5CCNAME\f[R] is left unchanged. User services started by
-\f[CR]pam_systemd\f[R] before this module runs do not inherit the
-variable.
-.PP
 In \f[CR]/etc/pam.d/common\-password\f[R], set
 \f[CR]pam_himmelblau.so\f[R] as sufficient.
 .IP

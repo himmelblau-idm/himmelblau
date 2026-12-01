@@ -43,12 +43,8 @@ hsm_pin_initializer_supported() {
     command -v systemd-creds >/dev/null 2>&1
 }
 
-# Ensure MIT Kerberos reads the tenant snippets the daemon writes under
-# /etc/krb5.conf.d. Do not ship a default_ccache_name drop-in: files in that
-# directory are alphabetical and the first value wins, so a 00- snippet would
-# override distro defaults such as Fedora/RHEL KCM for every Kerberos user.
-# pam_himmelblau exports KRB5CCNAME=KEYRING:persistent:<uid> for Himmelblau
-# logins only.
+# Ensure MIT Kerberos reads tenant snippets and the packaged keyring default.
+# The system-wide default intentionally matches the cache used by himmelblaud_tasks.
 #
 # The includedir line is appended to the shared /etc/krb5.conf, which this
 # package does not own as a conffile. Do not delete it on purge: an
@@ -65,7 +61,7 @@ configure_kerberos() {
     fi
     # MIT krb5 treats trailing whitespace and inline comments as part of the
     # directory name. Only recognize directives with an exact path ending.
-    if ! grep -Eq '^[[:space:]]*includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
+    if ! grep -Eq '^includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
         if ! (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF"); then
             echo "Warning: could not update $KRB5_CONF; Kerberos include was not added" >&2
             return 0

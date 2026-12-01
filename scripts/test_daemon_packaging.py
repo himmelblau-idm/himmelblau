@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise daemon maintainer-script configuration and upgrade ordering in isolation."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,10 @@ import sys
 import tempfile
 import unittest
 
+MODULE_PATH = Path(__file__).with_name("gen_rpm_spec.py")
+SPEC = importlib.util.spec_from_file_location("gen_rpm_spec", MODULE_PATH)
+gen_rpm_spec = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(gen_rpm_spec)
 try:
     import tomllib
 except ImportError:
@@ -121,7 +126,7 @@ class DaemonPackagingTests(unittest.TestCase):
         profile = self.enable_debian()
         for directive in (
             "includedir /etc/krb5.conf.d",
-            "  includedir\t/etc/krb5.conf.d/",
+            "includedir\t/etc/krb5.conf.d/",
         ):
             with self.subTest(directive=directive):
                 before = directive + "\n[libdefaults]\n    default_realm = EXAMPLE.COM\n"
@@ -143,19 +148,21 @@ class DaemonPackagingTests(unittest.TestCase):
                 # an include does not repair the pre-existing invalid line.
                 self.assertEqual(profile.read_text(), before + "\nincludedir /etc/krb5.conf.d\n")
 
-    def test_keyring_default_is_not_a_system_krb5_snippet(self):
+    def test_keyring_default_is_packaged_for_debian_and_rpm(self):
         manifest = SCRIPTS.parent / "Cargo.toml"
         metadata = tomllib.loads(manifest.read_text())["package"]["metadata"]
+        snippet = "etc/krb5.conf.d/00-himmelblau-cache.conf"
+        assets = [asset for asset in metadata["deb"]["assets"] if asset[1] == snippet]
+        self.assertEqual(len(assets), 1)
+        self.assertTrue((manifest.parent / assets[0][0]).is_file())
         self.assertIn("krb5-config", metadata["deb"]["depends"])
-        packaged = []
-        for asset in metadata["deb"]["assets"]:
-            packaged.append(asset[1])
-        for asset in metadata["generate-rpm"]["assets"]:
-            packaged.append(asset["dest"].lstrip("/"))
-        for dest in packaged:
-            self.assertNotIn("krb5.conf.d", dest)
-            self.assertNotIn("00-himmelblau-cache", dest)
-        self.assertFalse((manifest.parents[1] / "platform/krb5/00-himmelblau-cache.conf").exists())
+        rpm_asset = next(asset for asset in metadata["generate-rpm"]["assets"]
+                         if asset["dest"].lstrip("/") == snippet)
+        self.assertEqual((manifest.parent / rpm_asset["source"]).resolve(),
+                         (manifest.parent / assets[0][0]).resolve())
+        self.assertEqual(rpm_asset["config"], "noreplace")
+        self.assertIn("%config(noreplace)", gen_rpm_spec.file_line(rpm_asset, {}))
+        self.assertIn("00-himmelblau-cache.conf", gen_rpm_spec.install_line(rpm_asset, {}))
 
     def test_kerberos_include_is_not_removed_on_purge(self):
         postinst = (SCRIPTS / "postinst").read_text()
