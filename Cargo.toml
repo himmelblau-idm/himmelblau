@@ -181,7 +181,7 @@ rand = "^0.10.2"
 sketching = "1.10.0"
 rusqlite = "^0.37.0"
 hashbrown = { version = "0.17.0", features = ["serde", "inline-more"] }
-lru = "^0.18.0"
+lru = "^0.19.2"
 kanidm_lib_crypto = { version = "1.12.1" }
 kanidm_utils_users = { version = "1.12.1" }
 walkdir = "2"
