@@ -123,10 +123,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "android_system_properties"
-version = "0.1.5"
-
-[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -264,10 +260,6 @@ dependencies = [
  "quote",
  "syn 3.0.3",
 ]
-
-[[package]]
-name = "atomic-polyfill"
-version = "1.0.3"
 
 [[package]]
 name = "atomic-waker"
@@ -745,7 +737,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b6dd31f7069836e87169bc5910212571b873cebe389c7c7f2d8b1fb3e55c80d"
 dependencies = [
  "delog",
- "heapless",
+ "heapless 0.7.17",
  "heapless-bytes",
  "serde_core",
 ]
@@ -821,15 +813,10 @@ dependencies = [
 [[package]]
 name = "chrono"
 version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
- "iana-time-zone",
- "js-sys",
- "num-traits",
+ "jiff",
  "serde",
- "wasm-bindgen",
- "windows-link",
+ "serde_json",
 ]
 
 [[package]]
@@ -1012,9 +999,9 @@ checksum = "7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6"
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -1187,7 +1174,7 @@ dependencies = [
  "const-oid 0.10.1",
  "crypto-common 0.2.2",
  "cts",
- "der 0.8.2",
+ "der 0.8.3",
  "digest 0.11.3",
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
@@ -1213,7 +1200,7 @@ dependencies = [
  "subtle",
  "tracing",
  "uuid",
- "x509-cert 0.3.0",
+ "x509-cert 0.3.1",
  "zeroize",
 ]
 
@@ -1281,7 +1268,7 @@ dependencies = [
  "cbor-smol",
  "cosey",
  "delog",
- "heapless",
+ "heapless 0.7.17",
  "heapless-bytes",
  "iso7816",
  "serde",
@@ -1330,14 +1317,22 @@ dependencies = [
 [[package]]
 name = "curve25519-dalek"
 version = "4.1.3"
+dependencies = [
+ "curve25519-dalek 5.1.0",
+ "digest 0.10.7",
+ "subtle",
+]
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.0",
  "curve25519-dalek-derive",
- "digest 0.10.7",
- "fiat-crypto 0.2.9",
+ "fiat-crypto",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -1481,9 +1476,9 @@ dependencies = [
 
 [[package]]
 name = "der"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a878c850e9e421b20262e9b41f9c860e4785fa07541c266b62ff9d1ef998a80a"
+checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
 dependencies = [
  "const-oid 0.10.1",
  "der_derive 0.8.0",
@@ -1665,7 +1660,7 @@ version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
- "der 0.8.2",
+ "der 0.8.3",
  "digest 0.11.3",
  "elliptic-curve 0.14.3",
  "rfc6979 0.6.0",
@@ -1690,7 +1685,7 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
 dependencies = [
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "ed25519",
  "serde",
  "sha2 0.10.9",
@@ -1875,10 +1870,6 @@ dependencies = [
 
 [[package]]
 name = "fiat-crypto"
-version = "0.2.9"
-
-[[package]]
-name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
@@ -1962,9 +1953,9 @@ checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -2254,9 +2245,9 @@ dependencies = [
 
 [[package]]
 name = "hash32"
-version = "0.2.1"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67"
+checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
 dependencies = [
  "byteorder",
 ]
@@ -2307,14 +2298,19 @@ dependencies = [
 [[package]]
 name = "heapless"
 version = "0.7.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdc6457c0eb62c71aac4bc17216026d8410337c4126773b9c5daba343f17964f"
 dependencies = [
- "atomic-polyfill",
- "hash32",
- "rustc_version",
+ "heapless 0.9.4",
  "serde",
- "spin",
+]
+
+[[package]]
+name = "heapless"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
+dependencies = [
+ "hash32",
+ "serde_core",
  "stable_deref_trait",
 ]
 
@@ -2324,7 +2320,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7285eba272c6af3e9f15fb9e1c1b6e7d35aa70580ffe0d47af017e97dfb6f48b"
 dependencies = [
- "heapless",
+ "heapless 0.7.17",
  "serde",
  "typenum",
 ]
@@ -2443,7 +2439,7 @@ dependencies = [
  "bytes",
  "configparser",
  "csv",
- "der 0.8.2",
+ "der 0.8.3",
  "futures",
  "gettext-rs",
  "hashbrown 0.17.1",
@@ -2480,7 +2476,7 @@ dependencies = [
  "tracing-subscriber",
  "urlencoding",
  "uuid",
- "x509-cert 0.3.0",
+ "x509-cert 0.3.1",
  "zbus",
  "zeroize",
 ]
@@ -2634,8 +2630,9 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 [[package]]
 name = "humantime"
 version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b112acc8b3adf4b107a8ec20977da0273a8c386765a3ec0229bd500a1443f9f"
+dependencies = [
+ "jiff",
+]
 
 [[package]]
 name = "hybrid-array"
@@ -2724,25 +2721,6 @@ dependencies = [
  "tracing",
  "windows-registry",
 ]
-
-[[package]]
-name = "iana-time-zone"
-version = "0.1.63"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0c919e5debc312ad217002b8048a17b7d83f80703865bbfcfebb0458b0b27d8"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
 
 [[package]]
 name = "icu_collections"
@@ -2990,7 +2968,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd3c7e91da489667bb054f9cd2f1c60cc2ac4478a899f403d11dbc62189215b0"
 dependencies = [
- "heapless",
+ "heapless 0.7.17",
 ]
 
 [[package]]
@@ -3109,8 +3087,9 @@ dependencies = [
 
 [[package]]
 name = "kanidm_lib_crypto"
-version = "1.12.0"
-source = "git+https://github.com/kanidm/kanidm.git?tag=v1.12.0#a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a97d97010212f4e8e15d0ce521571422f4006b74c6e6dda26fd43d399dd100f"
 dependencies = [
  "base64 0.23.1",
  "base64urlsafedata",
@@ -3128,16 +3107,18 @@ dependencies = [
 
 [[package]]
 name = "kanidm_lib_file_permissions"
-version = "1.12.0"
-source = "git+https://github.com/kanidm/kanidm.git?tag=v1.12.0#a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb3edd6108344f23e3f8e043cf6bf1f1254b4ddb40ccd70ebcce293206caeea9"
 dependencies = [
  "kanidm_utils_users",
 ]
 
 [[package]]
 name = "kanidm_utils_users"
-version = "1.12.0"
-source = "git+https://github.com/kanidm/kanidm.git?tag=v1.12.0#a52b723ce8efb1f4d0a6bc2a2c36b4071f95317d"
+version = "1.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a137ba9204414f0d02549966109be25804df8b255d1cf9adec0ef89b303a1cb"
 dependencies = [
  "libc",
 ]
@@ -3241,16 +3222,16 @@ dependencies = [
 
 [[package]]
 name = "libhimmelblau"
-version = "0.8.46"
+version = "0.8.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d1cdc7418bcbb744eb32109190f035ac6c4f13ebcb2317b6ce1fe4514194581"
+checksum = "7c705443663e0e249731c3dade447ad3ded28c47098c93ec93fd9997583474e2"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",
  "chrono",
  "compact_jwt",
  "crypto-glue",
- "der 0.8.2",
+ "der 0.8.3",
  "hostname",
  "kanidm-hsm-crypto",
  "libkrimes",
@@ -3272,15 +3253,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "x509-cert 0.3.0",
+ "x509-cert 0.3.1",
  "zeroize",
 ]
 
 [[package]]
 name = "libkrimes"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d2938d4fef4497adf3f1edcb9fd00b67e22e7338542b499d4cc50e1d11fd35c"
+checksum = "138d2f4a661030a22c66e1fb00025054f6e04a0b6479bf2d0dae3c8c67bd2d51"
 dependencies = [
  "binrw",
  "bitflags 2.13.2",
@@ -3289,7 +3270,7 @@ dependencies = [
  "c-types",
  "chrono",
  "crypto-glue",
- "der 0.8.2",
+ "der 0.8.3",
  "errno 0.3.12",
  "futures-util",
  "hex",
@@ -3307,7 +3288,6 @@ dependencies = [
  "tracing",
  "uuid",
  "uzers",
- "walkdir",
 ]
 
 [[package]]
@@ -3389,12 +3369,12 @@ dependencies = [
  "cbc 0.1.2",
  "cosey",
  "ctap-types",
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "dbus",
  "der 0.7.10",
  "flate2",
  "futures",
- "heapless",
+ "heapless 0.7.17",
  "hex",
  "hidapi",
  "hkdf 0.12.4",
@@ -4121,7 +4101,7 @@ checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
- "fiat-crypto 0.3.0",
+ "fiat-crypto",
  "primefield",
  "primeorder 0.14.0",
  "sha2 0.11.0",
@@ -4422,7 +4402,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
 dependencies = [
- "der 0.8.2",
+ "der 0.8.3",
  "spki 0.8.1",
 ]
 
@@ -4435,7 +4415,7 @@ dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
  "cbc 0.2.1",
- "der 0.8.2",
+ "der 0.8.3",
  "pbkdf2",
  "rand_core 0.10.0",
  "scrypt",
@@ -4459,7 +4439,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
- "der 0.8.2",
+ "der 0.8.3",
  "pkcs5",
  "rand_core 0.10.0",
  "spki 0.8.1",
@@ -5251,7 +5231,7 @@ checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
 dependencies = [
  "base16ct 1.0.0",
  "ctutils",
- "der 0.8.2",
+ "der 0.8.3",
  "hybrid-array",
  "subtle",
  "zeroize",
@@ -5717,7 +5697,7 @@ dependencies = [
  "aes-gcm 0.10.3",
  "blake2",
  "chacha20poly1305",
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "getrandom 0.3.3",
  "p256 0.13.2",
  "ring",
@@ -5744,15 +5724,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-dependencies = [
- "lock_api",
-]
-
-[[package]]
 name = "spki"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5769,7 +5740,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
- "der 0.8.2",
+ "der 0.8.3",
  "digest 0.11.3",
  "sha2 0.11.0",
 ]
@@ -6479,9 +6450,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ucd-trie"
-version = "0.1.7"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2896d95c02a80c6d6a5d6e953d479f5ddf2dfdb6a244441010e373ac0fb88971"
+checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
 
 [[package]]
 name = "uds_windows"
@@ -6536,9 +6507,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -6696,10 +6667,6 @@ name = "windows"
 version = "0.61.3"
 
 [[package]]
-name = "windows-core"
-version = "0.61.2"
-
-[[package]]
 name = "windows-future"
 version = "0.2.1"
 
@@ -6785,12 +6752,12 @@ dependencies = [
 
 [[package]]
 name = "x509-cert"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "105ef4642d9cb137ef83d623d0e4bf08b8adf69e9918ca904a174adb6d3d038b"
+checksum = "e9f58ad685a2945c7c063f5d69b5c27105d75bb85c740380d8fc64e79a098417"
 dependencies = [
  "const-oid 0.10.1",
- "der 0.8.2",
+ "der 0.8.3",
  "sha1 0.11.0",
  "signature 3.0.0",
  "spki 0.8.1",

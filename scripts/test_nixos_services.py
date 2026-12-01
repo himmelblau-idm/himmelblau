@@ -49,6 +49,8 @@ NixOS-specific requirements and intentional deviations from the generated units:
 - Use configurable Nix package/configuration paths and Nix-provided tools,
   with additional network/time-service Wants and accounts-daemon/TPM-device
   startup dependencies.
+- Include graphical pinentry and xdg-open in the broker's service PATH.
+- Unset TERM for the broker so pinentry does not receive an empty ttytype.
 - Units ordered after network-online.target also explicitly Want it, including
   tasks and sockets, to satisfy NixOS's per-unit dependency checks.
 - Retain conditional TPM device access, DeviceAllow, and the configured TPM
@@ -75,6 +77,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # "add"/"remove" adjust list entries without exempting the rest of a directive;
 # "set" replaces an entire directive. Patterns cover matching unit names.
 NIXOS_DIRECTIVE_DIFFERENCES = {
+    "himmelblau-broker.service": {
+        "Service": {
+            "UnsetEnvironment": ("set", "TERM"),
+        },
+    },
     "himmelblaud.service": {
         "Unit": {
             "After": ("add", "tpm2-udev-trigger.service"),
@@ -127,7 +134,7 @@ NIXOS_DIRECTIVE_DIFFERENCES = {
 NIXOS_EXEC_START_PATHS = {
     "himmelblaud.service": (
         "/usr/sbin/himmelblaud",
-        "{daemon}/bin/himmelblaud --config {config}",
+        "{daemon}/bin/himmelblaud",
     ),
     "himmelblaud-tasks.service": (
         "/usr/sbin/himmelblaud_tasks",
@@ -156,7 +163,7 @@ NIXOS_ENVIRONMENT_TOOLS = {
     "himmelblaud.service": None,
     "himmelblaud-tasks.service": "tasksTools",
     "himmelblau-hsm-pin-init.service": "initializerTools",
-    "himmelblau-broker.service": None,
+    "himmelblau-broker.service": "brokerTools",
     "himmelblau-compliance-check.service": None,
 }
 
@@ -518,13 +525,22 @@ class NixosServiceTests(unittest.TestCase):
         }
 
     def nixos_scoped_units(self):
-        return {
-            **{f"system/{name}": unit for name, unit in self.units.items()},
+        units = {
+            **{
+                f"system/{name}": copy.deepcopy(unit)
+                for name, unit in self.units.items()
+            },
             **{
                 f"user/{name}": parse_unit(text)
                 for name, text in self.evaluated["userUnits"].items()
             },
         }
+        # restartTriggers renders a Nix-store helper file whose hash is not
+        # meaningful to the packaged-unit comparison. Its exact source values
+        # are checked separately below.
+        for name in ["himmelblaud.service", "himmelblaud-tasks.service"]:
+            units[f"system/{name}"]["Unit"].pop("X-Restart-Triggers", None)
+        return units
 
     def test_unit_inventory_has_only_documented_gaps(self):
         differences = inventory_differences(
@@ -547,6 +563,51 @@ class NixosServiceTests(unittest.TestCase):
             GENERATED_ONLY,
         )
         self.assertEqual(differences, [], "\n".join(differences))
+
+    def test_daemons_share_the_default_configuration_hierarchy(self):
+        config = self.evaluated["paths"]["config"]
+        daemon = self.units["himmelblaud.service"]
+        tasks = self.units["himmelblaud-tasks.service"]
+
+        self.assertNotIn("--config", daemon["Service"]["ExecStart"])
+        self.assertNotIn("--config", tasks["Service"]["ExecStart"])
+        daemon_triggers = set(self.evaluated["restartTriggers"]["daemon"])
+        tasks_triggers = set(self.evaluated["restartTriggers"]["tasks"])
+        self.assertEqual(daemon_triggers, tasks_triggers)
+        self.assertIn(config, daemon_triggers)
+        self.assertEqual(len(daemon_triggers), 2)
+        self.assertIn("X-Restart-Triggers", daemon["Unit"])
+        self.assertIn("X-Restart-Triggers", tasks["Unit"])
+
+    def test_drop_in_target_changes_restart_trigger(self):
+        renamed = evaluate(
+            dropInTarget="himmelblau/himmelblau.conf.d/10-renamed.conf"
+        )
+        self.assertEqual(
+            renamed["paths"]["dropIn"],
+            self.evaluated["paths"]["dropIn"],
+        )
+        self.assertNotEqual(
+            set(renamed["restartTriggers"]["daemon"]),
+            set(self.evaluated["restartTriggers"]["daemon"]),
+        )
+
+    def test_drop_in_directory_target_is_tracked(self):
+        directory = evaluate(dropInTarget="himmelblau/himmelblau.conf.d")
+        outside = evaluate(dropInTarget="himmelblau/unrelated.conf")
+        self.assertEqual(
+            directory["paths"]["dropIn"],
+            outside["paths"]["dropIn"],
+        )
+        self.assertEqual(
+            set(directory["restartTriggers"]["daemon"]),
+            set(directory["restartTriggers"]["tasks"]),
+        )
+        self.assertEqual(len(set(directory["restartTriggers"]["daemon"])), 2)
+        self.assertNotEqual(
+            set(directory["restartTriggers"]["daemon"]),
+            set(outside["restartTriggers"]["daemon"]),
+        )
 
     def test_comparison_rejects_drift_in_evaluated_units(self):
         expected = self.scoped_units(
@@ -599,6 +660,15 @@ class NixosServiceTests(unittest.TestCase):
                     actual, generated, GENERATED_ONLY
                 ))
 
+    def test_broker_uses_configured_pinentry(self):
+        evaluated = evaluate(customPinentry=True)
+        unit = canonical_unit(parse_unit(evaluated["userUnits"]["himmelblau-broker.service"]))
+        environment = dict(unit["Service"]["Environment"])
+        path = environment["PATH"][0].split(":")
+        self.assertIn(f"{evaluated['paths']['customPinentry']}/bin", path)
+        self.assertNotIn(f"{evaluated['paths']['brokerTools'][0]}/bin", path)
+        self.assertIn(f"{evaluated['paths']['brokerTools'][1]}/bin", path)
+
     def test_policy_cache_tmpfiles_rules_match_packaged_file(self):
         rules = "\n".join(self.evaluated["tmpfilesRules"]).splitlines()
         source = ROOT / "src/daemon/src/himmelblau-policies.tmpfiles.conf"
@@ -638,6 +708,43 @@ class NixosServiceTests(unittest.TestCase):
         daemon = self.units["himmelblaud.service"]["Unit"]
         self.assertIn("nscd.service", daemon["After"].split())
         self.assertNotIn("nscd.service", daemon.get("Conflicts", "").split())
+
+    def test_nixos_default_shell_is_a_registered_bash(self):
+        self.assertEqual(
+            self.evaluated["defaultShell"],
+            "/run/current-system/sw/bin/bash",
+        )
+        self.assertIn(
+            self.evaluated["defaultShell"],
+            self.evaluated["allowedShells"].splitlines(),
+        )
+
+    def test_default_shell_survives_empty_core_packages(self):
+        evaluated = evaluate(emptyCorePackages=True)
+        self.assertEqual(evaluated["corePackages"], [])
+        self.assertEqual(evaluated["defaultShell"], "/run/current-system/sw/bin/bash")
+        self.assertIn(evaluated["bashPackage"], evaluated["systemPackages"])
+        self.assertIn(
+            evaluated["defaultShell"], evaluated["allowedShells"].splitlines()
+        )
+
+    def test_explicit_shell_overrides_nixos_default(self):
+        self.assertEqual(
+            evaluate(shell="/bin/custom-shell")["defaultShell"],
+            "/bin/custom-shell",
+        )
+
+    def test_explicit_shell_override_with_empty_core_packages(self):
+        # An administrator's override must still win when Bash is supplied
+        # independently of corePackages for the NixOS default.
+        evaluated = evaluate(shell="/bin/custom-shell", emptyCorePackages=True)
+        self.assertEqual(evaluated["defaultShell"], "/bin/custom-shell")
+        self.assertEqual(evaluated["corePackages"], [])
+        self.assertIn(evaluated["bashPackage"], evaluated["systemPackages"])
+        self.assertIn(
+            "/run/current-system/sw/bin/bash",
+            evaluated["allowedShells"].splitlines(),
+        )
 
     def test_network_online_ordering_has_explicit_dependencies(self):
         for name, unit in self.units.items():

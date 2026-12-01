@@ -62,6 +62,21 @@ let
 
   ini = pkgs.formats.ini { };
   configFile = ini.generate "himmelblau.conf" (toIniSettings cfg.settings);
+  managedConfigDropIns = lib.filterAttrs (
+    _: entry:
+    entry.enable
+    && (
+      entry.target == "himmelblau/himmelblau.conf.d"
+      || lib.hasPrefix "himmelblau/himmelblau.conf.d/" entry.target
+    )
+  ) config.environment.etc;
+  managedConfigDropInsTrigger = pkgs.writeText "himmelblau-managed-drop-ins.json" (
+    builtins.toJSON (
+      lib.mapAttrsToList (_: entry: {
+        inherit (entry) target source;
+      }) managedConfigDropIns
+    )
+  );
 in
 {
   # Import the auto-generated typed options
@@ -89,6 +104,13 @@ in
       brokerPackage = lib.mkOption {
         type = lib.types.path;
         description = "Package himmelblau_broker - used for sso";
+      };
+
+      pinentryPackage = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.pinentry-gnome3;
+        defaultText = lib.literalExpression "pkgs.pinentry-gnome3";
+        description = "Package providing bin/pinentry for graphical broker authentication.";
       };
 
       pamPackage = lib.mkOption {
@@ -147,6 +169,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The cross-platform default is /bin/bash, which does not exist on NixOS.
+    # Use a stable path so cached identities survive Bash upgrades and store GC.
+    # Keep this override weaker than an explicit user setting.
+    services.himmelblau.settings.shell = lib.mkDefault "/run/current-system/sw/bin/bash";
+    # Keep Bash in the system profile independently of environment.corePackages.
+    environment.systemPackages = [ pkgs.bashInteractive ];
+    environment.shells = [ "/run/current-system/sw/bin/bash" ];
+
     security.tpm2.enable = lib.mkDefault mayUseLocalTpmDevice;
 
     assertions = [
@@ -280,11 +310,16 @@ in
       description = "Himmelblau Authentication Broker";
       after = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
+      path = [
+        cfg.pinentryPackage
+        pkgs.xdg-utils
+      ];
       serviceConfig = {
         Type = "dbus";
         BusName = "com.microsoft.identity.broker1";
         ExecStart = "${cfg.brokerPackage}/bin/himmelblau_broker";
         PassEnvironment = [ "DISPLAY" "WAYLAND_DISPLAY" "XAUTHORITY" ];
+        UnsetEnvironment = [ "TERM" ];
         Slice = "background.slice";
         TimeoutStopSec = 5;
         Restart = "on-failure";
@@ -350,6 +385,7 @@ in
 
         himmelblaud = {
           description = "Himmelblau Authentication Daemon";
+          restartTriggers = [ configFile managedConfigDropInsTrigger ];
           wants = [
             "chronyd.service"
             "ntpd.service"
@@ -378,7 +414,7 @@ in
           serviceConfig = commonServiceConfig // {
             UMask = "0027";
             ExecStart =
-              "${cfg.daemonPackage}/bin/himmelblaud --config ${configFile}"
+              "${cfg.daemonPackage}/bin/himmelblaud"
               + lib.optionalString cfg.debugFlag " -d";
             Restart = "on-failure";
             RestartSec = "500ms";
@@ -444,6 +480,7 @@ in
 
         himmelblaud-tasks = {
           description = "Himmelblau Local Tasks";
+          restartTriggers = [ configFile managedConfigDropInsTrigger ];
           after = commonAfter ++ [ "himmelblaud.service" ];
           wants = [ "network-online.target" ];
           bindsTo = [ "himmelblaud.service" ];
