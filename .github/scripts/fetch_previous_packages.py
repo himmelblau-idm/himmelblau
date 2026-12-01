@@ -43,6 +43,8 @@ def select_version(versions, candidate):
 
 class PublicRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != 'https':
+            raise RuntimeError('Refusing a credential/download redirect outside HTTPS')
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected and urllib.parse.urlsplit(req.full_url).netloc != urllib.parse.urlsplit(newurl).netloc:
             redirected.remove_header('Authorization')
@@ -99,7 +101,9 @@ def fetch(target, candidate, output):
             run('rpm', '--import', str(key))
             run('dnf', 'download', '--repo=himmelblau', '--destdir', str(output), *[f'{p}-{version}.x86_64' for p in PACKAGES])
             for package in output.glob('*.rpm'):
-                run('rpmkeys', '--checksig', str(package))
+                verification = run('rpmkeys', '--checksig', '--verbose', str(package), capture=True).stdout
+                if not re.search(r'Signature.*: OK', verification):
+                    raise RuntimeError('Baseline RPM lacks a verified signature')
         files = sorted(output.glob('*.' + fmt))
         if len(files) != 2:
             raise RuntimeError('Baseline must contain exactly daemon and NSS packages')
