@@ -46,7 +46,9 @@ class DaemonPostinstTests(unittest.TestCase):
         script = self.root / "postinst"
         systemd = self.root / "run/systemd/system"
         systemd.mkdir(parents=True, exist_ok=True)
-        script.write_text(SCRIPT.read_text().replace("/run/systemd/system", str(systemd))
+        script.write_text(SCRIPT.read_text().replace('. /usr/lib/himmelblau/service-state.sh',
+                                                    (SCRIPT.parent.parent / 'service-state.sh').read_text())
+                          .replace("/run/systemd/system", str(systemd))
                           .replace("/run/himmelblau-selinux-deferred-start", str(self.root / "deferred")))
         result = subprocess.run(
             ["/bin/sh", str(script)],
