@@ -9,6 +9,7 @@ import importlib.util
 import inspect
 import json
 import os
+import tomllib
 from pathlib import Path
 import shutil
 import subprocess
@@ -167,9 +168,10 @@ def build_mounts(cargo_cache):
     return mounts
 
 
-def build(target, artifacts, authentication=False, *, reuse_builder=False, cargo_cache=None):
+def build(target, artifacts, authentication=False, *, with_policy=False, reuse_builder=False, cargo_cache=None):
     _, _, fmt = TARGETS[target]
     wanted = AUTH_PACKAGES if authentication else PACKAGES
+    selected = wanted | ({"himmelblau-selinux" if fmt == "rpm" else "himmelblau-apparmor"} if with_policy else set())
     image = builder_image(target)
     artifacts.mkdir(parents=True, exist_ok=False)
     # Cache release compilation directories only, never package output. Keep
@@ -200,13 +202,15 @@ def build(target, artifacts, authentication=False, *, reuse_builder=False, cargo
             for path in sorted(output.glob("*." + fmt)):
                 query = ["dpkg-deb", "--field", "/source/" + str(path.relative_to(ROOT)), "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/source/" + str(path.relative_to(ROOT))]
                 name = subprocess.check_output(["docker", "run", "--rm", "--network", "none", "-v", str(ROOT) + ":/source:ro", "--entrypoint", query[0], image, *query[1:]], text=True, timeout=30).strip()
-                if name in wanted:
+                if name in selected:
                     if name in found:
                         raise ValueError("Duplicate package: " + name)
                     found.add(name)
-                    shutil.copyfile(path, artifacts / path.name)
-            if found != wanted:
-                raise ValueError("Missing candidate packages: " + repr(wanted - found))
+                    destination = artifacts if name in wanted else artifacts / "policy"
+                    destination.mkdir(exist_ok=True)
+                    shutil.copyfile(path, destination / path.name)
+            if found != selected:
+                raise ValueError("Missing candidate packages: " + repr(selected - found))
     finally:
         run("docker", "image", "rm", "-f", image, check=False, timeout=60)
 
@@ -242,11 +246,12 @@ def build_runtime(target, diagnostics, image, authentication):
     run("podman", "build", "-t", image, context)
 
 
-def start_guest(name, image, artifacts, *, offline=False, prepared=False):
+def start_guest(name, image, artifacts, *, offline=False, prepared=False, previous=None):
     # The suite's prepared image is local and never pulled from a registry.
     # Authentication instances never have external networking, even at boot.
     network = ["--network=none"] if offline else []
-    run("podman", "run", "--detach", "--name", name, "--pull=never", *network,
+    previous_mount = ["-v", str(previous.resolve()) + ":/previous:ro"] if previous else []
+    run("podman", "run", "--detach", "--name", name, "--pull=never", *network, *previous_mount,
         "--privileged", "--systemd=always", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp",
         "--tmpfs", "/run/lock", "-v", str(artifacts) + ":/packages:ro",
         "-v", str(ROOT / '.github/scripts') + ":/smoke:ro", image)
@@ -319,11 +324,14 @@ def prepare_runtime(target, artifacts, diagnostics, base_image, prepared_image):
 
 
 def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback",
-          *, prepared_image=None):
+          *, prepared_image=None, previous=None, scenario="active"):
     if authentication_scenario not in SCENARIOS:
         raise ValueError("Unknown authentication scenario")
     packages = candidate_packages(target, artifacts, authentication)
     name = "himmelblau-smoke-" + target
+    if previous:
+        name += "-upgrade-" + scenario
+    _, _, fmt = TARGETS[target]
     image = prepared_image or name + ":runtime"
     diagnostics.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -335,10 +343,29 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
                 build_runtime(target, diagnostics, image, authentication)
         with timed("guest_setup", **labels):
             start_guest(name, image, artifacts, offline=authentication and prepared_image is not None,
-                        prepared=prepared_image is not None)
-            if prepared_image is None:
+                        prepared=prepared_image is not None, previous=previous)
+            if prepared_image is None and previous is None:
                 install_packages(target, name, packages)
-        if authentication:
+        if previous:
+            old = sorted(previous.glob("*." + fmt))
+            if len(old) != 2:
+                raise ValueError("Expected exactly two previous-version packages")
+            install(name, fmt, ["/previous/" + p.name for p in old])
+            run("podman", "exec", name, "python3", "/smoke/package_upgrade_guest.py", "prepare", scenario, timeout=600)
+        install(name, fmt, ["/packages/" + p.name for p in packages])
+        if previous:
+            candidate = next(p for p in packages if package_name(name, fmt, p.name) == "himmelblau")
+            query = ["dpkg-deb", "--field", "/packages/" + candidate.name, "Version"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{VERSION}-%{RELEASE}", "/packages/" + candidate.name]
+            expected = subprocess.check_output(["podman", "exec", name, *query], text=True, timeout=30).strip()
+            verify = ["podman", "exec", name, "python3", "/smoke/package_upgrade_guest.py", "verify", scenario, expected]
+            run(*verify, timeout=600)
+            # Restart PID 1 with the same writable filesystem, approximating a
+            # reboot for service enablement and host-bound credentials.
+            run("podman", "restart", "--time", "30", name, timeout=120)
+            run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "boot", timeout=150)
+            run(*verify, timeout=600)
+            message = "Package upgrade checks passed\n"
+        elif authentication:
             if prepared_image is None:
                 # Standalone smoke still needs the network for native installation.
                 run("podman", "network", "disconnect", "podman", name)
@@ -473,16 +500,42 @@ def smoke_all(target, artifacts, diagnostics):
         raise RuntimeError("Failed smoke scenarios: " + ", ".join(failed))
 
 
+def install(container, fmt, paths):
+    command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", *paths] if fmt == "deb" else ["dnf", "install", "-y", "--setopt=install_weak_deps=False", *paths]
+    run("podman", "exec", container, *command)
+
+
+def package_name(container, fmt, filename):
+    query = ["dpkg-deb", "--field", "/packages/" + filename, "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/packages/" + filename]
+    return subprocess.check_output(["podman", "exec", container, *query], text=True, timeout=30).strip()
+
+
+def fetch_previous(target):
+    if not os.environ.get("CLOUDSMITH_ENTITLEMENT_TOKEN"):
+        raise ValueError("CLOUDSMITH_ENTITLEMENT_TOKEN is required for upgrade tests")
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    output = ROOT / "previous-artifacts"
+    output.mkdir(exist_ok=False)
+    # No secret in arguments: Docker forwards only this variable from the
+    # environment. The disposable downloader is separate from candidate builds.
+    run("docker", "run", "--rm", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
+        "-v", str(output) + ":/downloads", "-v", str(ROOT / ".github/scripts") + ":/smoke:ro",
+        TARGETS[target][1], "sh", "-ec",
+        "if command -v apt-get >/dev/null; then apt-get update && apt-get install -y python3; else dnf install -y python3; fi; exec python3 /smoke/fetch_previous_packages.py \"$1\" \"$2\" /downloads/packages",
+        "sh", target, version, timeout=900)
+
+
 def main():
     global TIMING_FILE
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare-build", "build", "smoke", "smoke-all"])
+    parser.add_argument("command", choices=["prepare-build", "build", "smoke", "smoke-all", "fetch-previous", "upgrade"])
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("--authentication", action="store_true", help="Test installed authentication mechanisms and protocol edges with fake Entra")
     parser.add_argument("--authentication-scenario", choices=SCENARIOS, default="fallback")
     parser.add_argument("--builder-cache", type=Path, help="Local BuildKit cache for prepare-build (requires buildx)")
     parser.add_argument("--cargo-cache", type=Path, help="Cargo registry/git cache mounted into both build containers")
     parser.add_argument("--reuse-builder", action="store_true", help="Use the image created by prepare-build")
+    parser.add_argument("--with-policy", action="store_true")
     args = parser.parse_args()
     TIMING_FILE = ROOT / "smoke-diagnostics" / "timings.jsonl"
     artifacts = (ROOT / "smoke-artifacts").resolve()
@@ -491,7 +544,13 @@ def main():
             prepare_builder(args.target, args.builder_cache)
         elif args.command == "build":
             build(args.target, artifacts, args.authentication,
-                  reuse_builder=args.reuse_builder, cargo_cache=args.cargo_cache)
+                  with_policy=args.with_policy, reuse_builder=args.reuse_builder, cargo_cache=args.cargo_cache)
+        elif args.command == "fetch-previous":
+            fetch_previous(args.target)
+        elif args.command == "upgrade":
+            for scenario in ("active", "disabled"):
+                smoke(args.target, artifacts, (ROOT / "smoke-diagnostics" / scenario).resolve(),
+                      previous=ROOT / "previous-artifacts/packages", scenario=scenario)
         elif args.command == "smoke-all":
             smoke_all(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
         else:
@@ -504,5 +563,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 
