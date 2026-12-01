@@ -343,8 +343,6 @@ def file_line(asset, dest_replace):
         prefix = "%config(noreplace) "
     elif is_etc_file and ('.conf' in dest or '.json' in dest) and not is_manpage and not is_doc:
         prefix = "%config "
-    if is_etc_file and asset.get("config") == "noreplace":
-        prefix = "%config(noreplace) "
     # Man pages may be compressed, so use wildcard
     if "%{_mandir}" in dest or "/man/man" in dest:
         suffix = "*"

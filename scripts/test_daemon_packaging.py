@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise daemon maintainer-script configuration and upgrade ordering in isolation."""
 
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,11 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-
-MODULE_PATH = Path(__file__).with_name("gen_rpm_spec.py")
-SPEC = importlib.util.spec_from_file_location("gen_rpm_spec", MODULE_PATH)
-gen_rpm_spec = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(gen_rpm_spec)
 
 try:
     import tomllib
@@ -72,6 +66,9 @@ class DaemonPackagingTests(unittest.TestCase):
             os.environ,
             PATH=str(self.bin),
             FIXTURE=str(self.root),
+            # configure_kerberos uses ${DPKG_ROOT:-}. Set it for every script
+            # so an RPM-style invocation cannot write the host /etc/krb5.conf.
+            DPKG_ROOT=str(self.root),
         )
 
     def run_script(self, name, argument, **environment):
@@ -84,7 +81,6 @@ class DaemonPackagingTests(unittest.TestCase):
         text = text.replace("/run/live", str(self.live_dir))
         text = text.replace("/.live-installer", str(self.live_installer))
         text = text.replace("/etc/himmelblau/himmelblau.conf", str(self.config))
-        text = text.replace('configure_kerberos ""', f'configure_kerberos "{self.root}"')
         script = self.root / name
         script.write_text(text)
         env = dict(self.env, **environment)
@@ -147,21 +143,48 @@ class DaemonPackagingTests(unittest.TestCase):
                 # an include does not repair the pre-existing invalid line.
                 self.assertEqual(profile.read_text(), before + "\nincludedir /etc/krb5.conf.d\n")
 
-    def test_keyring_default_is_packaged_for_debian_and_rpm(self):
+    def test_keyring_default_is_not_a_system_krb5_snippet(self):
         manifest = SCRIPTS.parent / "Cargo.toml"
         metadata = tomllib.loads(manifest.read_text())["package"]["metadata"]
-        snippet = "etc/krb5.conf.d/00-himmelblau-cache.conf"
-        assets = [asset for asset in metadata["deb"]["assets"] if asset[1] == snippet]
-        self.assertEqual(len(assets), 1)
-        self.assertTrue((manifest.parent / assets[0][0]).is_file())
         self.assertIn("krb5-config", metadata["deb"]["depends"])
-        rpm_asset = next(asset for asset in metadata["generate-rpm"]["assets"]
-                         if asset["dest"].lstrip("/") == snippet)
-        self.assertEqual((manifest.parent / rpm_asset["source"]).resolve(),
-                         (manifest.parent / assets[0][0]).resolve())
-        self.assertEqual(rpm_asset["config"], "noreplace")
-        self.assertIn("%config(noreplace)", gen_rpm_spec.file_line(rpm_asset, {}))
-        self.assertIn("00-himmelblau-cache.conf", gen_rpm_spec.install_line(rpm_asset, {}))
+        packaged = []
+        for asset in metadata["deb"]["assets"]:
+            packaged.append(asset[1])
+        for asset in metadata["generate-rpm"]["assets"]:
+            packaged.append(asset["dest"].lstrip("/"))
+        for dest in packaged:
+            self.assertNotIn("krb5.conf.d", dest)
+            self.assertNotIn("00-himmelblau-cache", dest)
+        self.assertFalse((manifest.parents[1] / "platform/krb5/00-himmelblau-cache.conf").exists())
+
+    def test_kerberos_include_is_not_removed_on_purge(self):
+        postinst = (SCRIPTS / "postinst").read_text()
+        self.assertIn("Do not delete it on purge", postinst)
+        postrm = (SCRIPTS / "postrm").read_text()
+        self.assertNotIn("krb5.conf", postrm)
+
+    def test_configure_kerberos_failures_do_not_abort_postinst(self):
+        profile = self.root / "etc/krb5.conf"
+        install = self.bin / "install"
+        install.unlink()
+        install.write_text("#!/bin/sh\nexit 1\n")
+        install.chmod(0o755)
+        result = self.run_script("postinst", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not create", result.stderr)
+        self.assertFalse(profile.exists())
+        self.assertTrue(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
+        install.unlink()
+        install.symlink_to("/usr/bin/install")
+        (self.root / "calls").unlink(missing_ok=True)
+        profile.mkdir()
+        result = self.run_script("postinst", "configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not update", result.stderr)
+        self.assertTrue(profile.is_dir())
+        # Appending to a directory fails. The script still reaches service setup.
+        self.assertTrue(any(call[:2] == ["systemctl", "daemon-reload"] for call in self.calls()))
 
     def test_debian_creates_missing_profile(self):
         profile = self.enable_debian()
@@ -179,6 +202,21 @@ class DaemonPackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(profile.is_symlink())
         self.assertIn("includedir /etc/krb5.conf.d\n", target.read_text())
+
+    def test_debian_configure_continues_when_kerberos_setup_fails(self):
+        profile = self.enable_debian()
+        install = self.bin / "install"
+        install.unlink()
+        install.write_text("#!/bin/sh\nexit 1\n")
+        install.chmod(0o755)
+        result = self.run_script("postinst", "configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not create", result.stderr)
+        self.assertFalse(profile.exists())
+        self.assertIn(
+            ["deb-systemd-helper", "unmask", "himmelblaud.service", "himmelblaud-tasks.service", "himmelblau-hsm-pin-init.service"],
+            self.calls(),
+        )
 
     def test_debian_abort_does_not_change_kerberos_configuration(self):
         profile = self.enable_debian()
