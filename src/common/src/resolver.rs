@@ -3813,7 +3813,7 @@ where
             tenant_id: token.tenant_id,
             revocation_generation: Some(generation),
         };
-        if current.is_none() {
+        let Some((current_token, _)) = current else {
             // An alias-conflicting write may already have evicted this row.
             // Revoke its outstanding sessions without touching the replacement's
             // aliases or allowing the caller to negative-cache those aliases.
@@ -3826,11 +3826,10 @@ where
             dbtxn.commit().map_err(|_| ResolverError)?;
             generations.insert(key, tombstone);
             return Ok(false);
-        }
+        };
         // The provider lookup may have snapshotted aliases which have since
         // moved to another account. Delete by the current UUID row and fence its
         // current aliases, never the aliases now owned by that other account.
-        let current_token = current.as_ref().map_or(token, |(current, _)| current);
         let keys = [
             PasswordCacheKey::Uuid(current_token.uuid),
             PasswordCacheKey::Name(current_token.name.clone()),
@@ -3859,11 +3858,9 @@ where
                 return Ok(false);
             }
         }
-        if current.is_some() {
-            dbtxn
-                .delete_account(token.uuid)
-                .map_err(|_| ResolverError)?;
-        }
+        dbtxn
+            .delete_account(token.uuid)
+            .map_err(|_| ResolverError)?;
         dbtxn.commit().map_err(|_| ResolverError)?;
 
         generations.extend(keys.into_iter().map(|key| (key, tombstone)));
