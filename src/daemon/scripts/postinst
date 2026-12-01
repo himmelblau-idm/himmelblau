@@ -55,6 +55,19 @@ configure_kerberos() {
     krb5_root="$1"
     krb5_dir="${krb5_root}/etc/krb5.conf.d"
     KRB5_CONF="${krb5_root}/etc/krb5.conf"
+    # Resolve image paths inside the target root, not the host filesystem.
+    if [ -n "$krb5_root" ] && command -v dpkg-realpath >/dev/null 2>&1; then
+        if ! krb5_path=$(dpkg-realpath --root "$krb5_root" /etc/krb5.conf) ||
+           ! krb5_dir_path=$(dpkg-realpath --root "$krb5_root" /etc/krb5.conf.d); then
+            echo "Warning: could not resolve Kerberos configuration inside $krb5_root" >&2
+            return 0
+        fi
+        KRB5_CONF="${krb5_root}${krb5_path}"
+        krb5_dir="${krb5_root}${krb5_dir_path}"
+    elif [ -n "$krb5_root" ] && { [ -L "$KRB5_CONF" ] || [ -L "$krb5_dir" ] || [ -L "$krb5_root/etc" ]; }; then
+        echo "Warning: could not safely resolve Kerberos configuration inside $krb5_root" >&2
+        return 0
+    fi
     if ! install -d -m 0755 "$krb5_dir"; then
         echo "Warning: could not create $krb5_dir; Kerberos include was not updated" >&2
         return 0

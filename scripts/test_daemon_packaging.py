@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -135,6 +136,14 @@ class DaemonPackagingTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(profile.read_text(), before)
 
+    def test_debian_repairs_indented_include(self):
+        profile = self.enable_debian()
+        before = "  includedir /etc/krb5.conf.d\n"
+        profile.write_text(before)
+        result = self.run_script("postinst", "configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(profile.read_text(), before + "\nincludedir /etc/krb5.conf.d\n")
+
     def test_debian_does_not_accept_invalid_include_suffixes(self):
         profile = self.enable_debian()
         for suffix in ("   ", "\t", "  # local settings", " ; local settings"):
@@ -204,7 +213,11 @@ class DaemonPackagingTests(unittest.TestCase):
         profile = self.enable_debian()
         target = self.root / "custom-krb5.conf"
         target.write_text("[libdefaults]\n    default_realm = EXAMPLE.COM\n")
-        profile.symlink_to(target)
+        resolver = shutil.which("dpkg-realpath")
+        if resolver is None:
+            self.skipTest("dpkg-realpath is unavailable")
+        (self.bin / "dpkg-realpath").symlink_to(resolver)
+        profile.symlink_to("/custom-krb5.conf")
         result = self.run_script("postinst", "configure")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(profile.is_symlink())
