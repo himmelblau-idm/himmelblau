@@ -18,6 +18,8 @@ STATE = Path('/var/lib/himmelblau-upgrade-test')
 CONFIG = Path('/etc/himmelblau/himmelblau.conf')
 DB = Path('/var/cache/himmelblaud/himmelblau.cache.db')
 PIN_DIRECTORY = Path('/var/lib/himmelblaud')
+SOCKETS = ('himmelblaud.socket', 'himmelblaud-tasks.socket', 'himmelblaud-broker.socket')
+START_MESSAGES = {'7d4958e842da4a758f6c1cdc7b36dcc5', '39f53479d3a045ac8e11786248231fbf'}
 
 
 def digest(data):
@@ -61,7 +63,7 @@ def persistent():
     else:
         data = pin.read_bytes()
     return {'keys': {key: digest(value.encode() if isinstance(value, str) else value) for key, value in keys},
-            'pin': digest(data.rstrip(b'\n')), 'config': digest(CONFIG.read_bytes())}
+            'pin': digest(data), 'config': digest(CONFIG.read_bytes())}
 
 
 def preserved(before, after):
@@ -75,6 +77,37 @@ def assert_disabled():
             raise RuntimeError('Upgrade enabled a deliberately disabled service')
         if guest.command('systemctl', 'is-active', '--quiet', unit, check=False).returncode == 0:
             raise RuntimeError('Upgrade started a deliberately disabled service')
+
+    for unit in SOCKETS:
+        code = guest.command('systemctl', 'is-active', '--quiet', unit, check=False).returncode
+        if code == 0:
+            raise RuntimeError('Upgrade left an activation socket listening: ' + unit)
+        if code not in (3, 4):  # inactive or not installed on this build
+            raise RuntimeError('Could not inspect activation socket: ' + unit)
+
+
+def journal_checkpoint():
+    # Keep the checkpoint usable after restarting the systemd container.
+    Path('/var/log/journal').mkdir(parents=True, exist_ok=True)
+    guest.command('journalctl', '--flush')
+    guest.command('journalctl', '--sync')
+    output = guest.command('journalctl', '--no-pager', '-n', '0', '--show-cursor').stdout
+    for line in output.splitlines():
+        if line.startswith('-- cursor: '):
+            return line.removeprefix('-- cursor: ').strip()
+    raise RuntimeError('Could not checkpoint service start history')
+
+
+def assert_no_starts(cursor):
+    guest.command('journalctl', '--sync')
+    records = guest.command('journalctl', '--no-pager', '--all', '-o', 'json',
+                            '--after-cursor=' + cursor).stdout
+    for line in records.splitlines():
+        entry = json.loads(line)
+        if (entry.get('_SYSTEMD_UNIT') in guest.SERVICES
+                or (entry.get('UNIT') in guest.SERVICES
+                    and entry.get('MESSAGE_ID') in START_MESSAGES)):
+            raise RuntimeError('Upgrade started a disabled service, including a transient invocation')
 
 
 def invocations():
@@ -99,16 +132,18 @@ def prepare(disabled):
         config.write('# Preserve local configuration across package upgrades\n')
     guest.command('systemctl', 'enable', *guest.SERVICES)
     STATE.mkdir(mode=0o700)
-    (STATE / 'snapshot.json').write_text(json.dumps({
+    snapshot = {
         'version': installed(), 'identity': identity(), 'persistent': persistent(),
         'invocations': invocations(),
-    }))
+    }
     if disabled:
         guest.command('systemctl', 'disable', '--now', *guest.SERVICES)
         # Socket activation must not restart the deliberately stopped services.
-        for unit in ('himmelblaud.socket', 'himmelblaud-tasks.socket', 'himmelblaud-broker.socket'):
+        for unit in SOCKETS:
             guest.command('systemctl', 'disable', '--now', unit, check=False)
         assert_disabled()
+        snapshot['journal_cursor'] = journal_checkpoint()
+    (STATE / 'snapshot.json').write_text(json.dumps(snapshot))
 
 
 def verify(disabled, expected, transaction=False):
@@ -118,6 +153,7 @@ def verify(disabled, expected, transaction=False):
         raise RuntimeError('Package manager did not install a different candidate version')
     if disabled:
         assert_disabled()
+        assert_no_starts(before['journal_cursor'])
         # Inspect the existing database without starting the daemon.
     else:
         guest.healthy()

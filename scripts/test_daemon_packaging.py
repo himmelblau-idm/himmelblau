@@ -38,7 +38,7 @@ def active_state():
 def save_state(state):
     (root / "active-state.json").write_text(json.dumps(state))
 
-def upholds_tasks():
+def disk_upholds_tasks():
     # /etc wins over a runtime override, which wins over the packaged unit.
     for candidate in (
         root / "etc/systemd/system/himmelblaud.service",
@@ -48,6 +48,16 @@ def upholds_tasks():
         if candidate.is_file():
             return any(line.startswith("Upholds=") for line in candidate.read_text().splitlines())
     return False
+
+def upholds_tasks():
+    loaded = root / "loaded-upholds.json"
+    if not loaded.exists():
+        vendor = root / "usr/lib/systemd/system/himmelblaud.service"
+        loaded.write_text(json.dumps(any(line.startswith("Upholds=") for line in vendor.read_text().splitlines())))
+    return json.loads(loaded.read_text())
+
+if command == "systemctl" and args and args[0] == "daemon-reload":
+    (root / "loaded-upholds.json").write_text(json.dumps(disk_upholds_tasks()))
 
 def apply_dependency_effects(action, args):
     ignore = any(
@@ -150,6 +160,8 @@ class DaemonPackagingTests(unittest.TestCase):
         text = text.replace("/usr/lib/systemd/system/", str(self.unit.parent) + "/")
         text = text.replace("/run/himmelblau-rpm-upgrade-restart", str(self.marker))
         text = text.replace("/run/himmelblau-selinux-deferred-start", str(self.deferred))
+        text = text.replace('/var/cache/', str(self.root / 'var/cache') + '/')
+        text = text.replace('/var/lib/', str(self.root / 'var/lib') + '/')
         text = text.replace("/proc/cmdline", str(self.cmdline))
         text = text.replace("/run/live", str(self.live_dir))
         text = text.replace("/.live-installer", str(self.live_installer))
@@ -663,6 +675,34 @@ class DaemonPackagingTests(unittest.TestCase):
         result = self.run_script("selinux-postinst", "2", SERVICES_STOPPED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
+    def test_alternate_root_keeps_host_deferred_start(self):
+        helper = self.bin / 'deb-systemd-helper'
+        helper.write_text('#!/bin/sh\nexit 0\n')
+        helper.chmod(0o755)
+        self.deferred.write_text('himmelblaud.service\n')
+        result = self.run_script('postinst', 'configure', '4.0.9', DPKG_ROOT='/alternate')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.deferred.read_text(), 'himmelblaud.service\n')
+        self.assertFalse(any(call[:2] == ['systemctl', 'restart'] for call in self.calls()))
+
+    def test_final_uninstall_removes_only_our_runtime_unit(self):
+        override = self.systemd / 'himmelblaud.service'
+        for action in ('remove', 'purge', '0', '1', 'upgrade'):
+            for marked in (False, True):
+                with self.subTest(action=action, marked=marked):
+                    text = ('# himmelblau-upgrade-runtime-override\n' if marked else '# administrator\n') + '[Service]\n'
+                    override.write_text(text)
+                    result = self.run_script('postrm', action)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    removed = marked and action in ('remove', 'purge', '0')
+                    self.assertEqual(override.exists(), not removed)
+                    if not removed:
+                        self.assertEqual(override.read_text(), text)
+        override.write_text('# himmelblau-upgrade-runtime-override\n')
+        result = self.run_script('postrm', '0', DPKG_ROOT='/alternate')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(override.exists())
 
     def test_both_hooks_source_the_packaged_service_helpers(self):
         import tomllib

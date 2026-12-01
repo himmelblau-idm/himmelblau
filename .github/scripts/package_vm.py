@@ -78,10 +78,14 @@ def cloud_init_ready(remote):
 
 
 def main(target):
-    if not Path('/dev/kvm').exists():
-        raise RuntimeError('VM checks require a KVM-enabled runner; refusing to silently skip')
     logs = ROOT / 'vm-diagnostics'
     logs.mkdir(exist_ok=True)
+    # Never let diagnostics from a previous successful invocation describe
+    # this run, including a run that fails its first prerequisite.
+    for marker in [logs / 'passed', *logs.glob('*-passed')]:
+        marker.unlink(missing_ok=True)
+    if not Path('/dev/kvm').exists():
+        raise RuntimeError('VM checks require a KVM-enabled runner; refusing to silently skip')
     with tempfile.TemporaryDirectory(prefix='himmel-vm-', dir='/tmp') as temp:
         work = Path(temp)
         url, checksum = image_spec(target)
