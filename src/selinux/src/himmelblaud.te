@@ -698,9 +698,9 @@ optional {
 optional {
 	require {
 		type shadow_t;
-		class file { create getattr open read rename setattr unlink write };
+		class file { create getattr lock open read rename setattr unlink write };
 	}
-	allow himmelblaud_tasks_t shadow_t:file { create getattr open read rename setattr unlink write };
+	allow himmelblaud_tasks_t shadow_t:file { create getattr lock open read rename setattr unlink write };
 }
 
 optional {
@@ -711,12 +711,14 @@ optional {
 	allow himmelblaud_tasks_t user_home_dir_t:lnk_file getattr;
 }
 
-# Both daemons need access to /etc/subuid and /etc/subgid for user namespace management
+# Both daemons need access to /etc/subuid and /etc/subgid for user namespace management.
+# tasks also flocks /etc/subuid.lock and /etc/subgid.lock, which are etc_t here
+# and shadow_t on policies that label subordinate-id files that way.
 require {
 	type etc_t;
 }
 allow himmelblaud_t etc_t:file { append getattr map open read write };
-allow himmelblaud_tasks_t etc_t:file { append getattr map open read write };
+allow himmelblaud_tasks_t etc_t:file { append getattr lock map open read write };
 
 # himmelblaud_tasks needs to manage user home directory symlinks (for profile setup)
 optional {

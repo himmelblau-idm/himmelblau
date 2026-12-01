@@ -24,10 +24,11 @@ use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use bytes::{BufMut, BytesMut};
@@ -53,7 +54,7 @@ use sketching::tracing_forest::traits::*;
 use sketching::tracing_forest::util::*;
 use sketching::tracing_forest::{self};
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::process::Command;
 use tempfile::NamedTempFile;
 use tokio::net::UnixStream;
@@ -522,45 +523,83 @@ fn setup_subordinate_ids(
     Ok(())
 }
 
-/// Lock a subid file the way shadow does: `<file>.lock` holds the pid of its owner.
-struct SubidLock(PathBuf);
+/// Lock a subordinate-id file.
+///
+/// The lock is an exclusive `flock` on `<file>.lock`, held until this guard
+/// drops. A pid is written for operators, but liveness is not decided by
+/// reading that pid: between the read and `remove_file`, another waiter can
+/// publish a new lock, and an unconditional unlink then deletes the live one.
+/// The kernel releases the flock if this process dies, including when `Drop`
+/// does not run.
+#[derive(Debug)]
+struct SubidLock {
+    file: fs::File,
+    path: PathBuf,
+}
 
 impl Drop for SubidLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // Still holding the flock. Unlink only the directory entry that still
+        // names this inode, then let close release the lock.
+        if let (Ok(ours), Ok(current)) = (self.file.metadata(), fs::metadata(&self.path)) {
+            if ours.ino() == current.ino() {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
 fn lock_subid_file(subid_file: &Path) -> Result<SubidLock, String> {
+    // 20 attempts, 50ms apart: the same budget as the create-new retry loop.
+    lock_subid_file_for(subid_file, Duration::from_millis(20 * 50))
+}
+
+fn lock_subid_file_for(subid_file: &Path, wait: Duration) -> Result<SubidLock, String> {
     let mut path = subid_file.as_os_str().to_owned();
     path.push(".lock");
     let path = PathBuf::from(path);
-    for _ in 0..20 {
-        match OpenOptions::new()
+    let deadline = Instant::now() + wait;
+    loop {
+        let mut file = OpenOptions::new()
+            .read(true)
             .write(true)
-            .create_new(true)
+            .create(true)
             .mode(0o600)
             .open(&path)
-        {
-            Ok(mut lock) => {
-                let _ = write!(lock, "{}", std::process::id());
-                return Ok(SubidLock(path));
+            .map_err(|e| format!("Failed to lock {}: {:?}", subid_file.display(), e))?;
+        // Non-blocking so a live holder cannot stall the task daemon past `wait`.
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if locked == 0 {
+            let same_inode = match (file.metadata(), fs::metadata(&path)) {
+                (Ok(ours), Ok(current)) => ours.ino() == current.ino(),
+                _ => false,
+            };
+            if !same_inode {
+                // This fd locks an inode the path no longer names.
+                drop(file);
+            } else {
+                // Best-effort owner record. The flock, not this pid, is the lock.
+                let _ = file.set_len(0);
+                let _ = file.seek(std::io::SeekFrom::Start(0));
+                let _ = write!(file, "{}", std::process::id());
+                return Ok(SubidLock { file, path });
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let stale = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|pid| pid.trim().parse::<u32>().ok())
-                    .is_some_and(|pid| !Path::new(&format!("/proc/{}", pid)).exists());
-                if stale {
-                    let _ = fs::remove_file(&path);
-                } else {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+        } else {
+            let err = io::Error::last_os_error();
+            // On Linux EWOULDBLOCK is EAGAIN, so listing both is an unreachable pattern.
+            if !matches!(err.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) {
+                return Err(format!(
+                    "Failed to lock {}: {:?}",
+                    subid_file.display(),
+                    err
+                ));
             }
-            Err(e) => return Err(format!("Failed to lock {}: {:?}", subid_file.display(), e)),
         }
+        if Instant::now() >= deadline {
+            return Err(format!("Timed out locking {}", subid_file.display()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("Timed out locking {}", subid_file.display()))
 }
 
 /// Create the replacement with the SELinux context of the file it replaces (a random file in
@@ -1934,6 +1973,67 @@ mod tests {
         // A path below a regular file fails with ENOTDIR, not with a missing label.
         assert!(new_labeled_temp_file(&file.join("x"), tmpdir.path()).is_err());
         assert_eq!(fs::read_dir(tmpdir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn subid_lock_does_not_take_a_live_flock() {
+        let dir = tempfile::tempdir().unwrap();
+        let subuid = dir.path().join("subuid");
+        let lock_path = dir.path().join("subuid.lock");
+        let mut held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&lock_path)
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        write!(held, "holder").unwrap();
+        held.flush().unwrap();
+
+        let err = lock_subid_file_for(&subuid, Duration::from_millis(1)).unwrap_err();
+        assert!(err.contains("Timed out"), "{err}");
+        // A busy lock is not treated as stale and replaced.
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), "holder");
+
+        drop(held);
+        let acquired = lock_subid_file(&subuid).unwrap();
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            std::process::id().to_string()
+        );
+        drop(acquired);
+        assert!(!lock_path.exists());
+    }
+
+    #[test]
+    fn subid_lock_drop_does_not_delete_a_replaced_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let subuid = dir.path().join("subuid");
+        let held = lock_subid_file(&subuid).unwrap();
+        let lock_path = dir.path().join("subuid.lock");
+        // A waiter replaced the stale directory entry with its own live lock.
+        fs::remove_file(&lock_path).unwrap();
+        fs::write(&lock_path, "live-lock").unwrap();
+        drop(held);
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), "live-lock");
+    }
+
+    #[test]
+    fn subid_lock_takes_a_leftover_dead_pid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let subuid = dir.path().join("subuid");
+        let lock_path = dir.path().join("subuid.lock");
+        fs::write(&lock_path, format!("{}\n", u32::MAX)).unwrap();
+        let held = lock_subid_file(&subuid).unwrap();
+        assert_eq!(
+            fs::read_to_string(&lock_path).unwrap(),
+            std::process::id().to_string()
+        );
+        drop(held);
+        assert!(!lock_path.exists());
     }
 
     #[test]
