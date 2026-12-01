@@ -93,8 +93,13 @@ if command == "systemctl" and args[:2] == ["is-enabled", "--quiet"]:
         sys.exit(1)
     sys.exit(int(os.environ.get("SERVICE_DISABLED", "0")))
 if command == "systemctl" and args[:2] == ["is-failed", "--quiet"]:
-    failed = [unit for unit in os.environ.get("FAILED_UNITS", "").split(",") if unit]
+    state = root / "failed-state.json"
+    failed = json.loads(state.read_text()) if state.exists() else os.environ.get("FAILED_UNITS", "").split(",")
     sys.exit(0 if args[2] in failed else 1)
+if command == "systemctl" and args and args[0] == "reset-failed":
+    state = root / "failed-state.json"
+    failed = json.loads(state.read_text()) if state.exists() else os.environ.get("FAILED_UNITS", "").split(",")
+    state.write_text(json.dumps([unit for unit in failed if unit not in args[1:]]))
 if command == "systemctl" and args and args[0] in ("start", "restart", "stop", "try-restart"):
     apply_dependency_effects(args[0], args[1:])
 '''
@@ -635,6 +640,38 @@ class DaemonPackagingTests(unittest.TestCase):
         self.assertFalse(self.active()["himmelblaud-tasks.service"])
         self.assertTrue(self.active()["himmelblaud.service"])
 
+    def test_debian_booted_container_upgrade_restarts_but_image_install_does_not(self):
+        for tool in ("deb-systemd-helper", "deb-systemd-invoke"):
+            path = self.bin / tool
+            path.write_text('#!/bin/sh\nexec "${0%/*}/systemctl" "$@"\n')
+            path.chmod(0o755)
+        result = self.run_script("postinst", "configure", "4.0.9-1", CONTAINER="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["systemctl", "restart", "himmelblaud.service", "himmelblaud-tasks.service"], self.calls())
+        (self.root / "calls").unlink()
+        result = self.run_script("postinst", "configure", CONTAINER="0", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
+    def test_loaded_policy_discards_stale_deferred_starts(self):
+        self.deferred.write_text("himmelblaud.service\nhimmelblaud-tasks.service\n")
+        result = self.run_script("postinst", "2", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.deferred.exists())
+        self.prepare_policy_package()
+        result = self.run_script("selinux-postinst", "2", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
+    def test_restart_helpers_do_not_drift_between_rpm_hooks(self):
+        import re
+        hooks = [(SCRIPTS / hook).read_text() for hook in ('postinst', 'posttrans')]
+        for name in ('policy_forbids_action', 'install_runtime_daemon_override_without_upholds',
+                     'clear_runtime_daemon_override', 'restart_preserving_inactive_units'):
+            pattern = rf'(?m)^{name}\(\) \{{\n.*?^\}}'
+            self.assertEqual(re.search(pattern, hooks[0], re.S).group(),
+                             re.search(pattern, hooks[1], re.S).group(), name)
+
     def test_config_recovery_keeps_existing_try_restart(self):
         saved = Path(str(self.config) + ".rpmsave")
         saved.write_text("[global]\n")
@@ -654,4 +691,3 @@ class DaemonPackagingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

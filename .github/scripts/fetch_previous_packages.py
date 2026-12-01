@@ -46,12 +46,14 @@ def compare_versions(left, right, fmt):
     import rpm
     def evr(value):
         epoch, colon, rest = value.partition(':')
-        version, _, revision = (rest if colon else value).rpartition('-')
+        version, sep, revision = (rest if colon else value).rpartition('-')
+        if not sep:
+            version, revision = revision, ''
         return (epoch if colon else '0', version, revision)
     return rpm.labelCompare(evr(left), evr(right))
 
 
-def select_version(versions, candidate, fmt='deb'):
+def select_version(versions, candidate, fmt='deb', candidate_native=None):
     ceiling = release(candidate)
     if ceiling is None or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', candidate):
         raise ValueError('Candidate workspace version must be a stable semantic version')
@@ -65,8 +67,13 @@ def select_version(versions, candidate, fmt='deb'):
     if newest >= ceiling:
         raise ValueError(f'Latest published stable 4.x release {newest} is not older than candidate {candidate}; '
                          'bump the candidate version instead of choosing an older baseline')
-    return max((v for v in eligible if release(v) == newest),
-               key=cmp_to_key(lambda a, b: compare_versions(a, b, fmt)))
+    selected = max(eligible, key=cmp_to_key(lambda a, b: compare_versions(a, b, fmt)))
+    native = candidate_native or candidate
+    if release(native) != ceiling:
+        raise ValueError('Built candidate version does not match the workspace release')
+    if compare_versions(native, selected, fmt) <= 0:
+        raise ValueError(f'Built candidate {native} is not newer than baseline {selected} in native package order')
+    return selected
 
 
 def available_versions(package, fmt):
@@ -109,7 +116,25 @@ def download_key(token):
         raise RuntimeError('Cloudsmith signing-key download failed; credentials withheld') from None
 
 
-def fetch(target, candidate, output):
+def candidate_version(directory, fmt):
+    versions = {}
+    for package in sorted(directory.glob('*.' + fmt)):
+        if fmt == 'deb':
+            name = run('dpkg-deb', '--field', str(package), 'Package', capture=True).stdout.strip()
+            version = run('dpkg-deb', '--field', str(package), 'Version', capture=True).stdout.strip()
+        else:
+            name = run('rpm', '-qp', '--qf', '%{NAME}', str(package), capture=True).stdout.strip()
+            version = run('rpm', '-qp', '--qf', '%{EPOCHNUM}:%{VERSION}-%{RELEASE}', str(package), capture=True).stdout.strip()
+        if name in PACKAGES:
+            if name in versions:
+                raise ValueError('Duplicate candidate package: ' + name)
+            versions[name] = version
+    if set(versions) != set(PACKAGES) or len(set(versions.values())) != 1:
+        raise ValueError('Built daemon and NSS candidates must have the same native version')
+    return versions[PACKAGES[0]]
+
+
+def fetch(target, candidate, output, candidate_packages=None):
     token = os.environ.pop('CLOUDSMITH_ENTITLEMENT_TOKEN', '')
     if not token or any(c in token for c in '\n\r\"'):
         raise ValueError('Set CLOUDSMITH_ENTITLEMENT_TOKEN to a read-only v_4 entitlement token')
@@ -139,9 +164,10 @@ def fetch(target, candidate, output):
             credentials.append(repo)
             repo.touch(mode=0o600)
             repo.write_text(f'[himmelblau]\nname=Himmelblau upgrade baseline\nbaseurl={BASE}/rpm/{distro}/{suite}/$basearch\nenabled=1\ngpgcheck=1\ngpgkey=file://{key}\nusername=token\npassword={token}\n')
+        native = candidate_version(candidate_packages, fmt) if candidate_packages else candidate
         versions = [available_versions(package, fmt) for package in PACKAGES]
         print('Published daemon/NSS versions:', dict(zip(PACKAGES, map(sorted, versions))), flush=True)
-        version = select_version(versions[0], candidate, fmt)
+        version = select_version(versions[0], candidate, fmt, native)
         if version not in versions[1]:
             raise ValueError(f'Latest daemon version {version} has no matching NSS package; refusing an older baseline')
         print(f'Downloading baseline {version} for {target}', flush=True)
@@ -166,6 +192,6 @@ if __name__ == '__main__':
     parser.add_argument('target', choices=TARGETS)
     parser.add_argument('candidate')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--candidate-packages', type=Path, required=True)
     args = parser.parse_args()
-    fetch(args.target, args.candidate, args.output)
-
+    fetch(args.target, args.candidate, args.output, args.candidate_packages)

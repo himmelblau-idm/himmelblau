@@ -35,7 +35,7 @@ jobs:
       - name: Test smoke tooling
         run: python3 .github/scripts/test_package_smoke.py
       - name: Build candidate packages
-        run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --with-policy
+        run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --with-policy --authentication
       - name: Upload candidate packages for integration jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -48,7 +48,7 @@ jobs:
     name: Package smoke (${{ matrix.target }})
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -61,12 +61,20 @@ jobs:
         with:
           name: integration-packages-${{ matrix.target }}
           path: smoke-artifacts/
+      - name: Restore executable mode for CI authentication fixture
+        # Artifact downloads restore regular files with mode 0644.
+        run: chmod 0755 smoke-artifacts/blaud
       - name: Install Podman
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
       - name: Install packages and test services and NSS
         run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}'
+      - name: Test installed authentication stack
+        run: |
+          for scenario in normal fallback; do
+            sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication --authentication-scenario "$scenario"
+          done
       - name: Remove test container
         if: always()
         env:
@@ -155,4 +163,3 @@ jobs:
           name: package-vm-${{ matrix.target }}
           path: vm-diagnostics/
           retention-days: 7
-

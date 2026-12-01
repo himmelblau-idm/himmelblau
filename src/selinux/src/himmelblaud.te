@@ -1773,4 +1773,3 @@ optional {
 permissive himmelblaud_t;
 permissive himmelblaud_tasks_t;
 permissive himmelblaud_orchestrator_t;
-
