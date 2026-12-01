@@ -97,6 +97,35 @@ impl PolicyCache {
         Ok(())
     }
 
+    /// Delete one key. Non-root callers, which are not writable, leave the cache unchanged.
+    pub fn remove(&self, key: &str) -> Result<()> {
+        if !self.writable {
+            return Ok(());
+        }
+        let conn = match &self.conn {
+            Some(c) => c,
+            None => return Ok(()),
+        };
+        conn.execute("DELETE FROM policies WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// Delete `prefix` and every `prefix/...` key. Non-root callers leave the cache unchanged.
+    pub fn remove_prefix(&self, prefix: &str) -> Result<()> {
+        if !self.writable {
+            return Ok(());
+        }
+        let conn = match &self.conn {
+            Some(c) => c,
+            None => return Ok(()),
+        };
+        conn.execute(
+            "DELETE FROM policies WHERE key = ?1 OR key LIKE ?2",
+            params![prefix, format!("{prefix}/%")],
+        )?;
+        Ok(())
+    }
+
     pub fn get(&self, key: &str) -> Option<PolicyValue> {
         let conn = self.conn.as_ref()?;
         let mut stmt = conn

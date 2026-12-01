@@ -30,6 +30,9 @@ use zeroize::Zeroizing;
 use crate::config::InitgroupsMode;
 use crate::constants::SERVER_CONFIG_PATH;
 use crate::db::{Cache, CacheTxn, Db};
+use crate::hello_pin_complexity::{
+    clear_all_enrolled_pin_compositions, persist_committed_hello_pin_note, HelloPinCompositionNote,
+};
 use crate::idprovider::interface::{
     AuthCacheAction,
     AuthCredHandler,
@@ -2902,6 +2905,13 @@ where
             .and_then(|_| dbtxn.clear_hello_keys())
             .and_then(|_| dbtxn.commit())
             .map_err(|_| ())?;
+        if let Err(err) = clear_all_enrolled_pin_compositions() {
+            error!(
+                "Failed to clear Hello PIN composition after cache clear: {}",
+                err
+            );
+            return Err(ResolverError);
+        }
         *self.identity_refreshes.lock().await = IdentityRefreshes::default();
 
         // Also delete the generated himmelblau.conf. This unjoins the host!
@@ -3764,13 +3774,44 @@ where
 
         match res {
             Ok(res) => {
-                dbtxn.commit().map_err(|_| ())?;
+                let committed = dbtxn.commit().is_ok();
+                self.persist_hello_pin_composition(account_id, committed)
+                    .await;
+                if !committed {
+                    return Err(ResolverError);
+                }
                 Ok(res)
             }
             Err(e) => {
                 trace!("change_auth_token error -> {:?}", e);
+                // The keystore transaction is rolled back with `dbtxn`.
+                self.persist_hello_pin_composition(account_id, false).await;
                 Err(ResolverError)
             }
+        }
+    }
+
+    /// Apply a Hello PIN composition note only when `committed` is true.
+    /// The note is always taken so a rolled-back attempt cannot be applied later.
+    async fn persist_hello_pin_composition(&self, account_id: &str, committed: bool) {
+        let note = self
+            .client
+            .take_hello_pin_composition_note(account_id)
+            .await;
+        if !committed {
+            if !matches!(note, HelloPinCompositionNote::Unchanged) {
+                debug!(
+                    "Dropped Hello PIN composition update for {} because credential state was not committed",
+                    account_id
+                );
+            }
+            return;
+        }
+        if let Err(err) = persist_committed_hello_pin_note(account_id, note, true) {
+            debug!(
+                "Could not persist Hello PIN composition for {}: {}",
+                account_id, err
+            );
         }
     }
 
@@ -4434,7 +4475,12 @@ where
                     *identity_staged = true;
                 }
                 drop(hsm_lock);
-                dbtxn.commit().map_err(|_| ())?;
+                let committed = dbtxn.commit().is_ok();
+                self.persist_hello_pin_composition(account_id, committed)
+                    .await;
+                if !committed {
+                    return Err(ResolverError);
+                }
 
                 match maybe_cache_action {
                     Ok((res, AuthCacheAction::None)) => Ok(res),
@@ -4571,7 +4617,12 @@ where
                             .await;
 
                         drop(hsm_lock);
-                        dbtxn.commit().map_err(|_| ())?;
+                        let committed = dbtxn.commit().is_ok();
+                        self.persist_hello_pin_composition(account_id, committed)
+                            .await;
+                        if !committed {
+                            return Err(ResolverError);
+                        }
 
                         auth_result
                     }
@@ -4722,7 +4773,12 @@ where
             .await;
 
         drop(hsm_lock);
-        dbtxn.commit().map_err(|_| ())?;
+        let committed = dbtxn.commit().is_ok();
+        self.persist_hello_pin_composition(account_id, committed)
+            .await;
+        if !committed {
+            return Err(ResolverError);
+        }
 
         match unseal_result {
             Ok(true) => {

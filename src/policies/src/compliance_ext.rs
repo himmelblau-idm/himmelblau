@@ -21,7 +21,9 @@ use async_trait::async_trait;
 use himmelblau::intune::{IntuneStatus, PolicyDetails, PolicyStatus};
 use himmelblau_unix_common::config::HimmelblauConfig;
 use himmelblau_unix_common::constants::POLICY_CACHE;
-use himmelblau_unix_common::hello_pin_complexity::{enrolled_pin_composition, PinComposition};
+use himmelblau_unix_common::hello_pin_complexity::{
+    enrolled_pin_composition, password_policy_measurement, PinComposition,
+};
 use himmelblau_unix_common::policy_cache::{PolicyCache, PolicyValue};
 use os_release::OsRelease;
 use semver::Version;
@@ -103,12 +105,16 @@ fn normalize_version(version: &str) -> String {
     }
 }
 
-pub struct ComplianceCSE {}
+pub struct ComplianceCSE {
+    account_id: String,
+}
 
 #[async_trait]
 impl CSE for ComplianceCSE {
-    fn new(_config: &HimmelblauConfig, _username: &str) -> Self {
-        Self {}
+    fn new(_config: &HimmelblauConfig, username: &str) -> Self {
+        Self {
+            account_id: username.to_string(),
+        }
     }
 
     /// Process a group of policies. For deleted policies, no action is taken.
@@ -153,14 +159,11 @@ impl CSE for ComplianceCSE {
     }
 }
 
-/// Extract the distro group index from a CSP path.
-///
-/// Expected format: `<provider>/Distribution/AllowedDistros/<index>/<setting>`
-/// e.g., `"com.microsoft.manage.LinuxMdm/Distribution/AllowedDistros/1/$type"` → `"1"`
-/// Cache the Intune threshold and compare the last recorded Hello PIN composition.
+/// Cache the Intune threshold and compare this account's recorded Hello PIN composition.
 fn apply_password_policy_detail(
     detail: &mut PolicyDetails,
     policy_cache: &PolicyCache,
+    account_id: &str,
     metric: impl Fn(&PinComposition) -> u32,
     errors: &mut Vec<String>,
 ) {
@@ -185,40 +188,34 @@ fn apply_password_policy_detail(
         return;
     }
 
-    match enrolled_pin_composition() {
-        Ok(Some(comp)) => {
-            let actual = metric(&comp);
-            detail.actual_value = actual.to_string();
-            detail.new_compliance_state = if actual >= min {
-                "Compliant".to_string()
-            } else {
-                "NonCompliant".to_string()
-            };
-            debug!(
-                setting = %detail.setting_definition_item_id,
-                min,
-                actual,
-                state = %detail.new_compliance_state,
-                "Password policy (Hello PIN) compliance evaluated"
-            );
-        }
-        Ok(None) => {
-            detail.actual_value = "unknown".to_string();
-            detail.new_compliance_state = "NonCompliant".to_string();
-            debug!(
-                setting = %detail.setting_definition_item_id,
-                "Password policy compliance: no enrolled Hello PIN composition recorded yet"
-            );
-        }
+    let observed = match enrolled_pin_composition(account_id) {
+        Ok(composition) => composition,
         Err(e) => {
             errors.push(format!(
                 "Failed to load enrolled Hello PIN composition for {}: {}",
                 detail.setting_definition_item_id, e
             ));
+            return;
         }
-    }
+    };
+    let actual = observed.as_ref().map(metric);
+    let (actual_value, state) = password_policy_measurement(actual, min);
+    detail.actual_value = actual_value;
+    detail.new_compliance_state = state.to_string();
+    debug!(
+        setting = %detail.setting_definition_item_id,
+        account = account_id,
+        min,
+        actual = %detail.actual_value,
+        state = %detail.new_compliance_state,
+        "Password policy (Hello PIN) compliance evaluated"
+    );
 }
 
+/// Extract the distro group index from a CSP path.
+///
+/// Expected format: `<provider>/Distribution/AllowedDistros/<index>/<setting>`
+/// e.g., `"com.microsoft.manage.LinuxMdm/Distribution/AllowedDistros/1/$type"` → `"1"`
 fn extract_distro_index(csp_path: &str) -> Option<&str> {
     let parts: Vec<&str> = csp_path.split('/').collect();
     if parts.len() >= 5 && parts[1] == "Distribution" && parts[2] == "AllowedDistros" {
@@ -271,15 +268,28 @@ impl ComplianceCSE {
                     }
                 }
                 "linux_passwordpolicy_minimumlength" => {
-                    apply_password_policy_detail(details, &policy_cache, |c| c.length, &mut errors);
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.length,
+                        &mut errors,
+                    );
                 }
                 "linux_passwordpolicy_minimumdigits" => {
-                    apply_password_policy_detail(details, &policy_cache, |c| c.digits, &mut errors);
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.digits,
+                        &mut errors,
+                    );
                 }
                 "linux_passwordpolicy_minimumlowercase" => {
                     apply_password_policy_detail(
                         details,
                         &policy_cache,
+                        &self.account_id,
                         |c| c.lowercase,
                         &mut errors,
                     );
@@ -288,6 +298,7 @@ impl ComplianceCSE {
                     apply_password_policy_detail(
                         details,
                         &policy_cache,
+                        &self.account_id,
                         |c| c.symbols,
                         &mut errors,
                     );
@@ -296,6 +307,7 @@ impl ComplianceCSE {
                     apply_password_policy_detail(
                         details,
                         &policy_cache,
+                        &self.account_id,
                         |c| c.uppercase,
                         &mut errors,
                     );
@@ -541,7 +553,9 @@ impl ComplianceCSE {
 mod tests {
     use super::ComplianceCSE;
     use himmelblau::intune::PolicyDetails;
-    use himmelblau_unix_common::hello_pin_complexity::PinComposition;
+    use himmelblau_unix_common::hello_pin_complexity::{
+        password_policy_measurement, PinComposition,
+    };
 
     fn detail(id: &str, expected: &str, index: usize) -> PolicyDetails {
         PolicyDetails {
@@ -568,13 +582,11 @@ mod tests {
             uppercase: 0,
             symbols: 0,
         };
-        assert_eq!(comp.length, 6);
-        let min: u32 = 10;
-        let state = if comp.length >= min {
-            "Compliant"
-        } else {
-            "NonCompliant"
-        };
+        let (actual, state) = password_policy_measurement(Some(comp.length), 10);
+        assert_eq!(actual, "6");
+        assert_eq!(state, "NonCompliant");
+        let (actual, state) = password_policy_measurement(None, 10);
+        assert_eq!(actual, "unknown");
         assert_eq!(state, "NonCompliant");
     }
 
