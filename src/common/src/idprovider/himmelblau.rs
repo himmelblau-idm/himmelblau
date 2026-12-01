@@ -120,6 +120,10 @@ macro_rules! lookup_with_credentials {
             let cached_user = $cached_user;
             let refresh: Option<RefreshCacheEntry> = $refresh;
             let mut lookup = $lookup;
+            // A cached account that still has a refresh credential never tries
+            // the confidential client, including when that refresh fails.
+            // App-only claims must not replace an authenticated cache entry.
+            // A missing credential falls through to the app lookup below.
             if cached_user && refresh.is_some() {
                 return lookup(refresh).await;
             }
@@ -132,6 +136,16 @@ macro_rules! lookup_with_credentials {
             }
         }
     }};
+}
+
+// Any refresh-cache error, including a missing or purged entry, means no user
+// credential is available. Callers then fall back to an app lookup or the
+// existing synthetic-user path.
+async fn refresh_entry_for_lookup(
+    cache: &RefreshCache,
+    account_id: &str,
+) -> Option<RefreshCacheEntry> {
+    cache.refresh_token(account_id).await.ok()
 }
 
 fn unexpired_prt_entry(prt: SealedData, prt_expired: bool) -> Option<RefreshCacheEntry> {
@@ -1651,7 +1665,9 @@ impl IdProvider for HimmelblauProvider {
                 }
             };
         }
-        let refresh = self.refresh_cache.refresh_token(&account_id).await.ok();
+        // refresh_entry_for_lookup collapses every cache error to None so
+        // selection can fall back. It does not change that fallback.
+        let refresh = refresh_entry_for_lookup(&self.refresh_cache, &account_id).await;
         let result = lookup_with_credentials!(old_token.is_some(), refresh, async |credential: Option<RefreshCacheEntry>| {
             let Some(refresh_cache_entry) = credential else {
                 if let Ok(Some((client_id, creds))) =
@@ -5963,7 +5979,7 @@ mod tests {
             let mut calls = Vec::new();
             let result = lookup_with_credentials!(
                 true,
-                cache.refresh_token(&old_user.spn).await.ok(),
+                super::refresh_entry_for_lookup(&cache, &old_user.spn).await,
                 async |credential: Option<RefreshCacheEntry>| {
                     calls.push(credential.is_some());
                     Ok::<_, super::IdpError>(Some(match credential {
@@ -5996,7 +6012,7 @@ mod tests {
             let mut calls = Vec::new();
             let result = lookup_with_credentials!(
                 cached_user,
-                cache.refresh_token("user@example.com").await.ok(),
+                super::refresh_entry_for_lookup(&cache, "user@example.com").await,
                 async |credential: Option<RefreshCacheEntry>| {
                     calls.push(credential.is_some());
                     Ok::<_, super::IdpError>(Some(UserTokenState::LookupOnly(lookup_test_user(
@@ -6029,7 +6045,7 @@ mod tests {
         let mut calls = Vec::new();
         let result = lookup_with_credentials!(
             true,
-            cache.refresh_token("user@example.com").await.ok(),
+            super::refresh_entry_for_lookup(&cache, "user@example.com").await,
             async |credential: Option<RefreshCacheEntry>| {
                 calls.push(credential.is_some());
                 Ok::<_, super::IdpError>(Some(UserTokenState::LookupOnly(lookup_test_user(
@@ -6086,7 +6102,7 @@ mod tests {
                 assert!(credential.is_none());
                 calls += 1;
                 Ok::<_, super::IdpError>(None::<super::UserTokenState>)
-            })
+            },)
             .await
             .unwrap();
             assert_eq!(calls, 1);
@@ -6111,6 +6127,48 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(calls, 1);
+        assert!(matches!(result, Some(UserTokenState::UseCached)));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    async fn refresh_cache_errors_fall_back_before_credential_selection() {
+        use super::{refresh_entry_for_lookup, RefreshCache, UserTokenState};
+        let cache = RefreshCache::new();
+        // The production helper is what unix_user_get calls. NotFound, including
+        // a purged entry, must become None rather than a user credential.
+        assert!(refresh_entry_for_lookup(&cache, "user@example.com")
+            .await
+            .is_none());
+        let persisted = HashMap::from([("user@example.com", (lookup_test_prt(), 0_u64))]);
+        cache
+            .import_broker_prts(&serde_json::to_vec(&persisted).unwrap())
+            .await
+            .unwrap();
+        assert!(refresh_entry_for_lookup(&cache, "user@example.com")
+            .await
+            .is_none());
+
+        cache
+            .add(
+                "user@example.com",
+                &RefreshCacheEntry::RefreshToken("refresh-token".into()),
+            )
+            .await;
+        let refresh = refresh_entry_for_lookup(&cache, "user@example.com").await;
+        assert!(matches!(refresh, Some(RefreshCacheEntry::RefreshToken(_))));
+        let mut calls = Vec::new();
+        let result = lookup_with_credentials!(true, refresh, async |credential: Option<
+            RefreshCacheEntry,
+        >| {
+            calls.push(credential.is_some());
+            Ok::<_, super::IdpError>(Some(UserTokenState::UseCached))
+        },)
+        .await
+        .unwrap();
+        // A cached user with a usable refresh does not try the app, even when
+        // that refresh reports failure.
+        assert_eq!(calls, vec![true]);
         assert!(matches!(result, Some(UserTokenState::UseCached)));
     }
 
