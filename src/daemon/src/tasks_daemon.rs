@@ -495,7 +495,7 @@ fn resolve_profile_photo_account_id(cfg: &HimmelblauConfig, upn: &str) -> String
     let user_map = UserMap::new(&cfg.get_user_map_file());
     user_map
         .get_local_from_upn(&upn.to_lowercase())
-        .unwrap_or_else(|| cfg.map_upn_to_name(upn))
+        .unwrap_or_else(|| cfg.map_upn_to_name_persisting(upn))
 }
 
 #[cfg(test)]
@@ -737,7 +737,7 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
             }
             Some(Ok(TaskRequest::LocalGroups(mut account_id, is_sudoer))) => {
                 debug!("Received task -> LocalGroups(...)",);
-                account_id = cfg.map_upn_to_name(&account_id);
+                account_id = cfg.map_upn_to_name_persisting(&account_id);
 
                 let local_groups = cfg.get_local_groups();
                 for local_group in &local_groups {

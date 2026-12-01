@@ -922,7 +922,7 @@ async fn handle_client(
 
                             // Set up subordinate IDs for container support
                             let subid_range = cfg.get_subid_range();
-                            let mapped_name = cfg.map_upn_to_name(&account_id);
+                            let mapped_name = cfg.map_upn_to_name_persisting(&account_id);
                             let subid_start = gen_subid_start(&mapped_name, subid_range);
 
                             let (tx, rx) = oneshot::channel();
