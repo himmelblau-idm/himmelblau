@@ -33,9 +33,35 @@ class BaselineTests(unittest.TestCase):
     def test_packaging_revisions_use_native_order_and_keep_epoch(self):
         self.assertEqual(fetch.select_version(['4.0.9-2', '4.0.9-10'], '4.0.10'), '4.0.9-10')
         self.assertEqual(fetch.select_version(['4.0.9-1~x', '4.0.9-1'], '4.0.10'), '4.0.9-1')
-        self.assertEqual(fetch.select_version(['1:4.0.9-ubuntu26.04'], '4.0.10'), '1:4.0.9-ubuntu26.04')
+        with self.assertRaisesRegex(ValueError, 'native package order'):
+            fetch.select_version(['1:4.0.9-ubuntu26.04'], '4.0.10')
+        self.assertEqual(fetch.select_version(['1:4.0.9-ubuntu26.04'], '4.0.10',
+                                             candidate_native='1:4.0.10-ubuntu26.04'),
+                         '1:4.0.9-ubuntu26.04')
         for version in ('4.0.9~rc1', '4.0.9-rc.1', '4.0.9-beta1'):
             self.assertIsNone(fetch.release(version))
+
+    def test_native_order_uses_highest_epoch_across_upstream_releases(self):
+        with self.assertRaisesRegex(ValueError, 'native package order'):
+            fetch.select_version(['1:4.0.8-1', '4.0.9-1'], '4.0.10')
+        self.assertEqual(fetch.select_version(['1:4.0.8-1', '4.0.9-1'], '4.0.10',
+                                             candidate_native='1:4.0.10-1'), '1:4.0.8-1')
+        with self.assertRaisesRegex(ValueError, 'workspace release'):
+            fetch.select_version(['4.0.9-1'], '4.0.10', candidate_native='4.0.11-1')
+
+    def test_candidate_reads_real_package_metadata_not_filenames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for package in ('daemon', 'nss'):
+                (root / (package + '.deb')).touch()
+            def query(*args, **kwargs):
+                name = 'himmelblau' if Path(args[2]).stem == 'daemon' else 'nss-himmelblau'
+                return subprocess.CompletedProcess(args, 0, name if args[-1] == 'Package' else '1:4.0.10-1')
+            with patch.object(fetch, 'run', side_effect=query):
+                self.assertEqual(fetch.candidate_version(root, 'deb'), '1:4.0.10-1')
+            with patch.object(fetch, 'run', return_value=subprocess.CompletedProcess([], 0, 'other')):
+                with self.assertRaisesRegex(ValueError, 'same native version'):
+                    fetch.candidate_version(root, 'deb')
 
     def test_dnf5_query_separates_every_package(self):
         def dnf(*args, **kwargs):
@@ -135,6 +161,17 @@ class UpgradeTests(unittest.TestCase):
                     db.execute("DELETE FROM hsm_int_t WHERE key = 'hmac'")
                 with self.assertRaisesRegex(RuntimeError, 'machine and HMAC'):
                     upgrade.persistent()
+
+    def test_live_upgrade_must_replace_both_service_invocations(self):
+        before = {'himmelblaud.service': '1' * 32, 'himmelblaud-tasks.service': '2' * 32}
+        for after in (dict(before), dict(before, **{'himmelblaud.service': '3' * 32})):
+            with self.assertRaisesRegex(RuntimeError, 'did not restart'):
+                upgrade.require_restarted(before, after)
+        upgrade.require_restarted(before, {unit: '3' * 32 for unit in before})
+        for value in ('', '0' * 32, 'not-an-invocation'):
+            with patch.object(upgrade.guest, 'command', return_value=subprocess.CompletedProcess([], 0, value)):
+                with self.assertRaisesRegex(RuntimeError, 'live invocation'):
+                    upgrade.invocations()
 
     def test_disabled_service_started_by_upgrade_is_a_failure(self):
         with patch.object(upgrade.guest, 'command', side_effect=[subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)]):
@@ -236,6 +273,15 @@ class HomeFixtureTests(unittest.TestCase):
         self.assertNotIn('connectto', rules[0])
         self.assertNotIn('himmelblaud_tasks_t', rules[0])
 
+    def test_fixture_cleanup_preserves_original_install_error(self):
+        home = self.fixture()
+        original = subprocess.CalledProcessError(1, ['semodule', '-i'])
+        with patch.object(home.Path, 'read_text', return_value='unconfined_u:unconfined_r:unconfined_t:s0'), patch.object(home.subprocess, 'run', side_effect=[original, subprocess.TimeoutExpired('semodule', 30)]):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                with home.fixture_socket_permission():
+                    self.fail('Failed installation must not enter fixture')
+            self.assertIs(failure.exception, original)
+
     def test_confined_fixture_fails_before_installing_policy(self):
         home = self.fixture()
         with patch.object(home.Path, 'read_text', return_value='system_u:system_r:init_t:s0'), patch.object(home.subprocess, 'run') as command:
@@ -247,5 +293,3 @@ class HomeFixtureTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-

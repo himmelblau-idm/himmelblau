@@ -155,4 +155,3 @@ jobs:
           name: package-vm-${{ matrix.target }}
           path: vm-diagnostics/
           retention-days: 7
-

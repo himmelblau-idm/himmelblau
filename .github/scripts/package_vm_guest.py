@@ -169,4 +169,3 @@ if __name__ == '__main__':
         lifecycle(target)
     else:
         raise ValueError('Unknown VM probe')
-

@@ -40,7 +40,8 @@ def generate(root, version):
 def read_unit(path):
     unit = configparser.ConfigParser(strict=False, interpolation=None)
     unit.optionxform = str
-    unit.read(path)
+    if not unit.read(path):
+        raise FileNotFoundError(f"Generated systemd unit is missing: {path}")
     return unit
 
 
@@ -260,5 +261,3 @@ if __name__ == "__main__":
         dummy_daemon()
     else:
         unittest.main()
-
-

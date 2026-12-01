@@ -114,7 +114,7 @@ def smoke(target, artifacts, diagnostics, previous=None, scenario="active"):
             query = ["dpkg-deb", "--field", "/packages/" + candidate.name, "Version"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{VERSION}-%{RELEASE}", "/packages/" + candidate.name]
             expected = subprocess.check_output(["podman", "exec", name, *query], text=True, timeout=30).strip()
             verify = ["podman", "exec", name, "python3", "/smoke/package_upgrade_guest.py", "verify", scenario, expected]
-            run(*verify, timeout=600)
+            run(*verify, "--transaction", timeout=600)
             # Restart PID 1 with the same writable filesystem, approximating a
             # reboot for service enablement and host-bound credentials.
             run("podman", "restart", "--time", "30", name, timeout=120)
@@ -152,9 +152,9 @@ def fetch_previous(target):
     # No secret in arguments: Docker forwards only this variable from the
     # environment. The disposable downloader is separate from candidate builds.
     run("docker", "run", "--rm", "--platform", "linux/amd64", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
-        "-v", str(output) + ":/downloads", "-v", str(ROOT / ".github/scripts") + ":/smoke:ro",
+        "-v", str(output) + ":/downloads", "-v", str(ROOT / "smoke-artifacts") + ":/candidate:ro", "-v", str(ROOT / ".github/scripts") + ":/smoke:ro",
         TARGETS[target][1], "sh", "-ec",
-        "if command -v apt-get >/dev/null; then apt-get update && apt-get install -y python3; else dnf install -y python3; fi; exec python3 /smoke/fetch_previous_packages.py \"$1\" \"$2\" /downloads/packages",
+        "if command -v apt-get >/dev/null; then apt-get update && apt-get install -y python3; else dnf install -y python3; fi; exec python3 /smoke/fetch_previous_packages.py \"$1\" \"$2\" /downloads/packages --candidate-packages /candidate",
         "sh", target, version, timeout=900)
 
 
@@ -186,5 +186,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-

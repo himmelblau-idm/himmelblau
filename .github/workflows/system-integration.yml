@@ -48,4 +48,3 @@ jobs:
           name: selinux-policy-${{ matrix.distro }}
           path: selinux-*.json
           retention-days: 7
-

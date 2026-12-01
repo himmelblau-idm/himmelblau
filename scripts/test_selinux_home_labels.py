@@ -89,12 +89,22 @@ def fixture_socket_permission():
             '(allow unconfined_t himmelblaud_t (unix_stream_socket '
             '(create bind listen accept read write getattr getopt setopt shutdown)))\n'
         )
+        installed = False
         try:
             subprocess.run(['semodule', '-i', str(source)], check=True, timeout=COMMAND_TIMEOUT)
+            installed = True
             yield
         finally:
-            # Installation may have committed before a command timeout.
-            subprocess.run(['semodule', '-r', name], check=True, timeout=COMMAND_TIMEOUT)
+            # Even a timed-out installation may have committed. Cleanup must
+            # not replace the original failure, but a normal exit checks it.
+            import sys
+            failed = sys.exc_info()[0] is not None
+            try:
+                subprocess.run(['semodule', '-r', name], check=installed and not failed,
+                               timeout=COMMAND_TIMEOUT)
+            except (OSError, subprocess.SubprocessError):
+                if not failed:
+                    raise
 
 
 @contextmanager
@@ -334,4 +344,3 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

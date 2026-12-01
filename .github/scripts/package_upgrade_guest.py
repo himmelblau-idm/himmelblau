@@ -77,6 +77,21 @@ def assert_disabled():
             raise RuntimeError('Upgrade started a deliberately disabled service')
 
 
+def invocations():
+    result = {}
+    for unit in guest.SERVICES:
+        value = guest.command('systemctl', 'show', '--property=InvocationID', '--value', unit).stdout.strip()
+        if len(value) != 32 or any(c not in '0123456789abcdef' for c in value) or value == '0' * 32:
+            raise RuntimeError('Service has no live invocation: ' + unit)
+        result[unit] = value
+    return result
+
+
+def require_restarted(before, after):
+    if any(after.get(unit) == value for unit, value in before.items()):
+        raise RuntimeError('Upgrade did not restart every previously active daemon')
+
+
 def prepare(disabled):
     guest.main_services()
     # A comment is intentionally retained byte-for-byte by the transaction.
@@ -86,6 +101,7 @@ def prepare(disabled):
     STATE.mkdir(mode=0o700)
     (STATE / 'snapshot.json').write_text(json.dumps({
         'version': installed(), 'identity': identity(), 'persistent': persistent(),
+        'invocations': invocations(),
     }))
     if disabled:
         guest.command('systemctl', 'disable', '--now', *guest.SERVICES)
@@ -95,7 +111,7 @@ def prepare(disabled):
         assert_disabled()
 
 
-def verify(disabled, expected):
+def verify(disabled, expected, transaction=False):
     before = json.loads((STATE / 'snapshot.json').read_text())
     actual = installed()
     if actual != expected or actual == before['version']:
@@ -105,6 +121,8 @@ def verify(disabled, expected):
         # Inspect the existing database without starting the daemon.
     else:
         guest.healthy()
+        if transaction:
+            require_restarted(before['invocations'], invocations())
         if identity() != before['identity']:
             raise RuntimeError('Upgrade changed the existing UID/GID mapping')
     if not preserved(before['persistent'], persistent()):
@@ -117,8 +135,6 @@ if __name__ == '__main__':
     if action == 'prepare':
         prepare(scenario == 'disabled')
     elif action == 'verify':
-        verify(scenario == 'disabled', sys.argv[3])
+        verify(scenario == 'disabled', sys.argv[3], transaction='--transaction' in sys.argv[4:])
     else:
         raise ValueError('Unknown upgrade action')
-
-
