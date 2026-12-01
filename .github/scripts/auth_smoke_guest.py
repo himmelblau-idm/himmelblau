@@ -189,11 +189,13 @@ def sso_child(expect_failure=False):
         account = accounts[0]
         assert account["username"].lower() == USER and account["localAccountId"] == OID
         assert account["realm"] == TENANT and account["environment"] == HOSTS[0]
+        before = events()
         token = native(host, "acquireTokenSilently", account=account, scopes=["https://graph.microsoft.com/.default"])
         if expect_failure:
             failure = token.get("brokerTokenResponse", token)
             assert "error" in failure and not failure.get("accessToken")
             return
+        assert_new_events(before, events(), ["prt_access_token"])
         token = token["brokerTokenResponse"]
         assert token.get("accessToken"), "broker returned no access token"
         claims = json.loads(base64.urlsafe_b64decode(token["accessToken"].split(".")[1] + "=="))
@@ -297,9 +299,10 @@ def main():
     sso()
     assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
     assert events().count("hello_registered") == 1
-    # A full stop/start drops the FD store. The PIN must restore persisted SSO
-    # material rather than depending on the surviving in-memory broker cache.
+    # Clear tokens explicitly: newer systemd units preserve the FD store even
+    # across stop/start. The PIN must restore SSO from persisted material.
     command("systemctl", "stop", "himmelblaud", "himmelblaud-tasks", timeout=120)
+    command("systemctl", "clean", "--what=fdstore", "himmelblaud")
     command("systemctl", "start", "himmelblaud", "himmelblaud-tasks", timeout=120)
     wait_for(ready)
     pam([("PIN", PIN)])
