@@ -35,7 +35,9 @@ use himmelblau::graph::Graph;
 use himmelblau_policies::policies::apply_intune_policy;
 use himmelblau_policies::scripts_ext::restore_configuration_policies;
 use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
-use himmelblau_unix_common::constants::{DEFAULT_CONFIG_PATH, DEFAULT_KERBEROS_CONF_DIR};
+use himmelblau_unix_common::constants::{
+    persistent_keyring_ccache, DEFAULT_CONFIG_PATH, DEFAULT_KERBEROS_CONF_DIR,
+};
 use himmelblau_unix_common::unix_proto::{HomeDirectoryInfo, TaskRequest, TaskResponse};
 use himmelblau_unix_common::user_map::UserMap;
 use kanidm_utils_users::{get_effective_gid, get_effective_uid};
@@ -570,11 +572,12 @@ async fn load_profile_photo(
 }
 
 fn store_tgt(tgt: &KerberosCredentials, uid: uid_t, gid: uid_t) -> Result<(), String> {
-    // Usually default_ccache_name in /etc/krb5.conf contains a %{uid} substitution,
-    // which will be '0' (root) for the tasks daemon because it runs as root. Force
-    // the ccache name.
+    // The tasks daemon runs as root, so a krb5.conf %{uid} substitution would
+    // select root's cache. Store the ticket in the login user's persistent
+    // keyring. pam_himmelblau exports the same name as KRB5CCNAME for that
+    // login only; there is no system-wide default_ccache_name.
     // TODO: Add a new himmelblau.conf option to define the ccache name
-    let ccname = OsString::from(format!("KEYRING:persistent:{}", uid));
+    let ccname = OsString::from(persistent_keyring_ccache(uid));
 
     debug!(?ccname, "Storing kerberos ticket in credential cache");
 

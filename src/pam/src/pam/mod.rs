@@ -65,6 +65,7 @@ use himmelblau::{AuthOption, PublicClientApplication};
 use himmelblau_unix_common::auth_handle_mfa_resp;
 use himmelblau_unix_common::client_sync::{should_skip_daemon_call, DaemonClientBlocking};
 use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
+use himmelblau_unix_common::constants::persistent_keyring_ccache;
 use himmelblau_unix_common::constants::BROKER_APP_ID;
 use himmelblau_unix_common::constants::DEFAULT_CONFIG_PATH;
 use himmelblau_unix_common::hello_pin_complexity::is_simple_pin;
@@ -390,6 +391,48 @@ fn canonical_user_name_for_account(
             );
             None
         }
+    }
+}
+
+/// True when this session should export Himmelblau's keyring cache.
+///
+/// An empty value is treated as unset. Any other value, including `FILE:` or
+/// `KCM:`, was chosen by the caller and must be left alone.
+fn should_export_himmelblau_ccache(existing: Option<&str>) -> bool {
+    match existing {
+        Some(value) if !value.trim().is_empty() => false,
+        _ => true,
+    }
+}
+
+/// Export `KRB5CCNAME` for a Himmelblau login so clients in this session find
+/// the persistent keyring collection written by `himmelblaud_tasks`.
+///
+/// This is not a system-wide `default_ccache_name`. Other accounts keep the
+/// cache selected by `krb5.conf`. Lookup and `pam_putenv` failures are logged
+/// and do not fail the session. User services started by `pam_systemd` before
+/// this module runs do not inherit the variable.
+fn publish_himmelblau_ccache(pamh: &PamHandle, local_user: &str) {
+    if !should_export_himmelblau_ccache(pamh.getenv("KRB5CCNAME").as_deref()) {
+        debug!("KRB5CCNAME is already set; leaving the session cache unchanged");
+        return;
+    }
+
+    let uid = match nss_user_by_name(local_user) {
+        Ok(Some((_, uid))) => uid,
+        Ok(None) => {
+            debug!(%local_user, "No name service entry; not setting KRB5CCNAME");
+            return;
+        }
+        Err(err) => {
+            debug!(?err, %local_user, "Name service lookup failed; not setting KRB5CCNAME");
+            return;
+        }
+    };
+
+    let assignment = format!("KRB5CCNAME={}", persistent_keyring_ccache(uid));
+    if let Err(err) = pamh.putenv(&assignment) {
+        debug!(?err, "pam_putenv KRB5CCNAME failed");
     }
 }
 
@@ -1231,7 +1274,7 @@ impl PamHooks for PamKanidm {
 
         debug!(?args, ?opts, "sm_open_session");
 
-        let account_id = match pamh.get_user(None) {
+        let local_user = match pamh.get_user(None) {
             Ok(aid) => aid,
             Err(err) => {
                 error!(?err, "get_user");
@@ -1244,13 +1287,17 @@ impl PamHooks for PamKanidm {
             Err(e) => return e,
         };
         let user_map = UserMap::new(&cfg.get_user_map_file());
-        let account_id = match user_map.get_upn_from_local(&account_id) {
+        let account_id = match user_map.get_upn_from_local(&local_user) {
             Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None => match cfg.map_name_to_upn(&local_user) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
         };
+
+        // Only Himmelblau accounts reach this point. Non-matching users
+        // returned PAM_IGNORE above and keep the system ccache default.
+        publish_himmelblau_ccache(pamh, &local_user);
 
         let req = ClientRequest::PamAccountBeginSession(account_id);
 
@@ -1295,6 +1342,20 @@ impl PamHooks for PamKanidm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_should_export_himmelblau_ccache_only_when_unset() {
+        assert!(should_export_himmelblau_ccache(None));
+        assert!(should_export_himmelblau_ccache(Some("")));
+        assert!(should_export_himmelblau_ccache(Some("   ")));
+        assert!(!should_export_himmelblau_ccache(Some(
+            "FILE:/tmp/krb5cc_1000"
+        )));
+        assert!(!should_export_himmelblau_ccache(Some("KCM:")));
+        assert!(!should_export_himmelblau_ccache(Some(
+            "KEYRING:persistent:1000"
+        )));
+    }
 
     #[test]
     fn test_should_capture_keyring_secret_pin_prompts() {

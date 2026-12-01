@@ -43,18 +43,36 @@ hsm_pin_initializer_supported() {
     command -v systemd-creds >/dev/null 2>&1
 }
 
-# Both package formats store tickets in the persistent kernel keyring.
-# Preserve existing realm settings and symlinks; append only a missing include.
+# Ensure MIT Kerberos reads the tenant snippets the daemon writes under
+# /etc/krb5.conf.d. Do not ship a default_ccache_name drop-in: files in that
+# directory are alphabetical and the first value wins, so a 00- snippet would
+# override distro defaults such as Fedora/RHEL KCM for every Kerberos user.
+# pam_himmelblau exports KRB5CCNAME=KEYRING:persistent:<uid> for Himmelblau
+# logins only.
+#
+# The includedir line is appended to the shared /etc/krb5.conf, which this
+# package does not own as a conffile. Do not delete it on purge: an
+# administrator may have edited the file, and the tenant snippets still need
+# the include. Failures warn and return success so a read-only profile cannot
+# abort the rest of this script under set -e.
 configure_kerberos() {
     krb5_root="$1"
+    krb5_dir="${krb5_root}/etc/krb5.conf.d"
     KRB5_CONF="${krb5_root}/etc/krb5.conf"
-    install -d -m 0755 "${krb5_root}/etc/krb5.conf.d"
+    if ! install -d -m 0755 "$krb5_dir"; then
+        echo "Warning: could not create $krb5_dir; Kerberos include was not updated" >&2
+        return 0
+    fi
     # MIT krb5 treats trailing whitespace and inline comments as part of the
     # directory name. Only recognize directives with an exact path ending.
     if ! grep -Eq '^[[:space:]]*includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
-        (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF")
+        if ! (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF"); then
+            echo "Warning: could not update $KRB5_CONF; Kerberos include was not added" >&2
+            return 0
+        fi
         echo "Added 'includedir /etc/krb5.conf.d' to $KRB5_CONF"
     fi
+    return 0
 }
 
 skip_start=0
@@ -113,7 +131,8 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
     fi
 
     # krb5-config is a Depends, so its base profile is configured first.
-    configure_kerberos "${DPKG_ROOT:-}"
+    # DPKG_ROOT is set during a Debian chroot install and unset otherwise.
+    configure_kerberos "${DPKG_ROOT:-}" || echo "Warning: Kerberos configuration was not updated" >&2
 
     # The following line should be removed in trixie or trixie+1
     deb-systemd-helper unmask himmelblaud.service himmelblaud-tasks.service himmelblau-hsm-pin-init.service >/dev/null || true
@@ -149,8 +168,8 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
     fi
 else
     # RPM %post runs on both installation and upgrade, including image builds
-    # without a running systemd. Do not use Debian's DPKG_ROOT here.
-    configure_kerberos ""
+    # without a running systemd. DPKG_ROOT is unset on RPM, so this uses /.
+    configure_kerberos "${DPKG_ROOT:-}" || echo "Warning: Kerberos configuration was not updated" >&2
 fi
 
 if ! command -v deb-systemd-helper >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then

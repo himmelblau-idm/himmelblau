@@ -82,6 +82,10 @@ extern "C" {
         user: &mut *const c_char,
         prompt: *const c_char,
     ) -> PamResultCode;
+
+    fn pam_getenv(pamh: *const PamHandle, name: *const c_char) -> *const c_char;
+
+    fn pam_putenv(pamh: *mut PamHandle, name_value: *const c_char) -> PamResultCode;
 }
 
 /// # Safety
@@ -269,6 +273,42 @@ impl PamHandle {
 
     pub fn get_service(&self) -> PamResult<Option<String>> {
         self.get_item_string::<PamService>()
+    }
+
+    /// Copy a PAM environment variable. `None` means it is unset.
+    ///
+    /// See `pam_getenv` in `man pam_getenv(3)`.
+    pub fn getenv(&self, name: &str) -> Option<String> {
+        let c_name = CString::new(name).ok()?;
+        let value = unsafe { pam_getenv(self, c_name.as_ptr()) };
+        if value.is_null() {
+            return None;
+        }
+        unsafe { CStr::from_ptr(value) }
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    }
+
+    /// Add or replace a PAM environment variable (`NAME=value`).
+    ///
+    /// See `pam_putenv` in `man pam_putenv(3)`.
+    pub fn putenv(&self, name_value: &str) -> PamResult<()> {
+        let c_value = CString::new(name_value).map_err(|_| PamResultCode::PAM_SYSTEM_ERR)?;
+        let res = unsafe {
+            pam_putenv(
+                // pam_putenv requires a mutable handle pointer. The handle is
+                // opaque and owned by libpam, so pass a raw pointer rather
+                // than an invalid &mut reference.
+                self as *const PamHandle as *mut PamHandle,
+                c_value.as_ptr(),
+            )
+        };
+        if PamResultCode::PAM_SUCCESS == res {
+            Ok(())
+        } else {
+            Err(res)
+        }
     }
 }
 

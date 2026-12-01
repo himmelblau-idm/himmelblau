@@ -77,6 +77,16 @@ pub const NSS_IGNORE_PREFIX: &[&str] = &["gdm-greeter", "pam_unix_non_existent"]
 pub const DEFAULT_HELLO_PIN_MIN_LEN: usize = 6;
 pub const DEFAULT_HELLO_PIN_RETRY_COUNT: u32 = 3;
 pub const DEFAULT_KERBEROS_CONF_DIR: &str = "/etc/krb5.conf.d/";
+
+/// Persistent kernel-keyring collection used by `himmelblaud_tasks`.
+///
+/// `KRB5CCNAME` is not expanded the way `krb5.conf` expands `%{uid}`, so
+/// callers pass the login uid. This is the cache for one Himmelblau login,
+/// not a system-wide `default_ccache_name`.
+pub fn persistent_keyring_ccache(uid: u32) -> String {
+    format!("KEYRING:persistent:{uid}")
+}
+
 pub const EDGE_BROWSER_CLIENT_ID: &str = "d7b530a4-7680-4c23-a8bf-c52c121d2e87";
 pub const DEFAULT_TPM_TCTI_NAME: &str = "device:/dev/tpmrm0";
 pub const CONFIDENTIAL_CLIENT_CERT_KEY_TAG: &str = "confidential_client_certificate_key";
@@ -86,3 +96,14 @@ pub const DEFAULT_JOIN_TYPE: JoinType = JoinType::Join;
 pub const DEFAULT_OFFLINE_BREAKGLASS_TTL: u64 = 7200;
 pub const DEFAULT_FIDO_TIMEOUT: u64 = 25;
 pub const DEFAULT_HELLO_TOTP_ENABLED: bool = false;
+
+#[cfg(test)]
+mod tests {
+    use super::persistent_keyring_ccache;
+
+    #[test]
+    fn persistent_keyring_ccache_uses_the_numeric_uid() {
+        assert_eq!(persistent_keyring_ccache(1000), "KEYRING:persistent:1000");
+        assert!(!persistent_keyring_ccache(0).contains("%{"));
+    }
+}
