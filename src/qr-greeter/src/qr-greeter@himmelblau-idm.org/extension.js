@@ -1,6 +1,7 @@
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import Gio from 'gi://Gio';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as AuthPromptModule from 'resource:///org/gnome/shell/gdm/authPrompt.js';
@@ -168,6 +169,22 @@ function cleanupAllTempFiles() {
     activeTotpTempFiles.clear();
 }
 
+// GNOME 51 can keep a St.Label's previous allocated height after set_text.
+// Pin the height to the text that is actually showing. Shell 45-50 size the
+// label from its natural request, so this fixed height is not applied there.
+function reserveWrappedMessageHeight(label, text) {
+    if (shellMajorVersion < 51 || !label)
+        return;
+    label.set_height(-1);
+    if (!text)
+        return;
+    const width = label.get_width();
+    if (!(width > 0))
+        return;
+    const [, naturalHeight] = label.get_preferred_height(width);
+    label.set_height(naturalHeight);
+}
+
 export default class QrGreeterExtension extends Extension {
     enable() {
         console.log("Himmelblau QR Greeter: enabled...");
@@ -213,6 +230,9 @@ export default class QrGreeterExtension extends Extension {
                     const displayMessage = displayLines.join("\n").trim();
                     if (displayMessage.length > 0) {
                         origSetMessage.call(this, displayMessage, styleClass);
+                        // Tagged lines above may already have pinned the height
+                        // to a short prompt such as "Insert key".
+                        reserveWrappedMessageHeight(this._message, displayMessage);
                     }
                     return;
                 }
@@ -246,7 +266,9 @@ export default class QrGreeterExtension extends Extension {
                     activeEnrollmentQrs.add(area);
                     bindEnrollmentQrLifetime(this, area);
                 } catch (_) {
-                    origSetMessage.call(this, "The enrollment QR code could not be displayed. Use the setup key if available.", styleClass);
+                    const fallback = "The enrollment QR code could not be displayed. Use the setup key if available.";
+                    origSetMessage.call(this, fallback, styleClass);
+                    reserveWrappedMessageHeight(this._message, fallback);
                 }
                 return;
             }
@@ -271,36 +293,52 @@ export default class QrGreeterExtension extends Extension {
                 this._lastFidoMessage = displayMessage;
             }
             origSetMessage.call(this, displayMessage, styleClass);
+            reserveWrappedMessageHeight(this._message, displayMessage);
 
-            // GNOME 51 may retain the previous message's allocated height on
-            // retries. Reserve enough height for all wrapped lines.
-            if (shellMajorVersion >= 51 && this._message) {
-                const label = this._message;
-                label.set_height(-1);
-                if (displayMessage) {
-                    const width = label.get_width();
-                    if (width > 0) {
-                        const [, naturalHeight] = label.get_preferred_height(width);
-                        label.set_height(naturalHeight);
-                    }
-                }
+            // Shell 45-50 center wrapped lines inside the QR box. Shell 51
+            // keeps GNOME's label in _inputWell, which already wraps and centers.
+            if (shellMajorVersion < 51 && this._message) {
+                this._message.clutter_text.line_wrap = true;
+                this._message.clutter_text.set_line_alignment(Pango.Alignment.CENTER);
+                this._message.set_width(-1);
+                this._message.set_x_expand(false);
+                this._message.set_x_align(Clutter.ActorAlign.CENTER);
             }
 
             if (!this._qrVBox) {
-                // GNOME 51 owns the message label in _inputWell. Do not
+                // Shell 51 owns the message label in _inputWell. Do not
                 // reparent it: attach our content to the same container.
-                const parent = this._message?.get_parent() || this._inputWell;
-                if (!parent) return;
+                // Older shells keep the previous layout, with the message
+                // moved into the QR box.
+                const shell51Layout = shellMajorVersion >= 51;
+                const parent = shell51Layout
+                    ? (this._message?.get_parent() || this._inputWell)
+                    : this._message.get_parent();
+                if (!parent)
+                    return;
 
-                const vbox = new St.BoxLayout({
-                    orientation: Clutter.Orientation.VERTICAL,
+                const layoutProps = {
                     x_expand: false,
                     y_expand: false,
                     x_align: Clutter.ActorAlign.CENTER,
-                    style_class: 'qr-vbox'
-                });
+                    style_class: shell51Layout ? 'qr-vbox qr-vbox-detached' : 'qr-vbox',
+                };
+                // St.BoxLayout:orientation exists from Shell 48. Shell 45-47
+                // only have :vertical, and the unknown property throws here,
+                // before QR or FIDO setup. Shell 51 removed :vertical.
+                if (shellMajorVersion >= 48)
+                    layoutProps.orientation = Clutter.Orientation.VERTICAL;
+                else
+                    layoutProps.vertical = true;
+
+                const vbox = new St.BoxLayout(layoutProps);
                 this._qrVBox = vbox;
-                vbox.hide();
+                if (shell51Layout)
+                    vbox.hide();
+                else {
+                    parent.remove_child(this._message);
+                    vbox.add_child(this._message);
+                }
 
                 const qrContainer = new St.Widget({
                     style_class: 'qr-code-container',
@@ -327,7 +365,9 @@ export default class QrGreeterExtension extends Extension {
                 this._qrLabel = qrLabel;
                 vbox.add_child(qrLabel);
 
-                if (this._message?.get_parent() === parent)
+                if (!shell51Layout)
+                    parent.add_child(vbox);
+                else if (this._message?.get_parent() === parent)
                     parent.insert_child_above(vbox, this._message);
                 else
                     parent.add_child(vbox);
@@ -359,7 +399,8 @@ export default class QrGreeterExtension extends Extension {
                     if (this._qrContainer) this._qrContainer.hide();
                     if (this._qrCodeLabel) this._qrCodeLabel.hide();
                     if (this._qrLabel) this._qrLabel.hide();
-                    if (!this._fidoIcon?.visible) this._qrVBox.hide();
+                    if (shellMajorVersion >= 51 && !this._fidoIcon?.visible)
+                        this._qrVBox.hide();
                 }
                 this._qrBtActive = true;
                 return;
@@ -395,7 +436,13 @@ export default class QrGreeterExtension extends Extension {
                     container.add_child(touchLayer);
                     this._fidoIcon = container;
                     this._fidoTouchLayer = touchLayer;
-                    this._qrVBox.insert_child_at_index(this._fidoIcon, 0);
+                    // The message is outside the box on Shell 51, so the icon
+                    // is the first QR-box child and draws under that label.
+                    // Older shells still place the icon above the message.
+                    if (shellMajorVersion >= 51)
+                        this._qrVBox.insert_child_at_index(this._fidoIcon, 0);
+                    else
+                        this._qrVBox.insert_child_below(this._fidoIcon, this._message);
 
                     this.connect('destroy', () => {
                         if (this._fidoPulseTimer) {
@@ -465,7 +512,9 @@ export default class QrGreeterExtension extends Extension {
                     this._qrLabel.show();
                     // Replace the verbose message with a simple instruction
                     if (this._message) {
-                        this._message.set_text("Open your authenticator app and scan this QR code to enroll. Then enter the generated code.");
+                        const enrollText = "Open your authenticator app and scan this QR code to enroll. Then enter the generated code.";
+                        this._message.set_text(enrollText);
+                        reserveWrappedMessageHeight(this._message, enrollText);
                     }
                 } catch (e) {
                     console.error("Himmelblau QR Greeter: Failed to generate TOTP QR code:", e);
@@ -525,7 +574,10 @@ export default class QrGreeterExtension extends Extension {
                     if (this._qrLabel) this._qrLabel.hide();
                 }
             }
-            if (!this._qrContainer.visible && !this._fidoIcon?.visible)
+            // Hiding the box on Shell 45-50 would also hide the message,
+            // which still lives inside it.
+            if (shellMajorVersion >= 51 &&
+                !this._qrContainer.visible && !this._fidoIcon?.visible)
                 this._qrVBox.hide();
         };
 

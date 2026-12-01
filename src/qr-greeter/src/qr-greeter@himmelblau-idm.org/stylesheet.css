@@ -1,5 +1,9 @@
 .qr-vbox {
     spacing: 10px;
+}
+
+/* Shell 51 places this box under GNOME's message instead of around it. */
+.qr-vbox-detached {
     padding-top: 8px;
 }
 
