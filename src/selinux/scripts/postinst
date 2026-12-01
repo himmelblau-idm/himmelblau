@@ -70,7 +70,19 @@ if selinux_configured; then
             systemctl stop himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket >/dev/null 2>&1 || :
             systemctl reset-failed himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket >/dev/null 2>&1 || :
           fi
-          systemctl restart himmelblaud.service himmelblaud-tasks.service >/dev/null 2>&1 || :
+          # A fresh daemon install can exhaust systemd's start limits before
+          # this package loads the policy and labels StateDirectory=. Clear the
+          # failed dependency chain now that those prerequisites are satisfied.
+          systemctl reset-failed himmelblau-hsm-pin-init.service himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket himmelblaud.service himmelblaud-tasks.service >/dev/null 2>&1 || :
+          set --
+          for unit in himmelblaud.service himmelblaud-tasks.service; do
+            if systemctl is-enabled --quiet "$unit" || systemctl is-active --quiet "$unit"; then
+              set -- "$@" "$unit"
+            fi
+          done
+          if [ "$#" -gt 0 ]; then
+            systemctl restart "$@" >/dev/null 2>&1 || :
+          fi
         fi
 
         echo "SELinux policy module installed successfully"
@@ -86,3 +98,4 @@ if selinux_configured; then
 fi
 
 exit 0
+
