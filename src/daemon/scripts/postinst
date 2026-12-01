@@ -118,6 +118,21 @@ clear_runtime_daemon_override() {
     fi
 }
 
+# Record units whose start was deferred until himmelblau-selinux loads the
+# policy. The policy package reads this and does not infer the set from
+# enablement. /run is discarded on reboot.
+record_selinux_deferred_start() {
+    hb_deferred=/run/himmelblau-selinux-deferred-start
+    if [ "$#" -eq 0 ]; then
+        rm -f "$hb_deferred"
+        return 0
+    fi
+    if ! printf '%s\n' "$@" > "$hb_deferred"; then
+        echo "Warning: could not record units to start after SELinux policy load" >&2
+        rm -f "$hb_deferred"
+    fi
+}
+
 # $1 is start or restart. Remaining arguments are units that were active.
 # Omitted himmelblaud units stay inactive. Does not enable or disable anything.
 # himmelblaud-tasks.service Requires=himmelblaud.service, so restarting only the
@@ -232,6 +247,21 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-invoke daemon-reload --system >/dev/null || true
         if [ "$skip_start" -eq 1 ]; then
             echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
+            # $2 is the previously configured version. A fresh install would
+            # have started both units. An upgrade would have restarted only
+            # units that are already active.
+            hb_previous_version="${2:-}"
+            set --
+            if [ -n "$hb_previous_version" ]; then
+                for unit in himmelblaud.service himmelblaud-tasks.service; do
+                    if unit_is_active "$unit"; then
+                        set -- "$@" "$unit"
+                    fi
+                done
+            else
+                set -- himmelblaud.service himmelblaud-tasks.service
+            fi
+            record_selinux_deferred_start "$@"
         elif [ -n "${2:-}" ]; then
             # $2 is the previously configured version. Restart only units that
             # are already active so an upgrade does not start a stopped one.
@@ -305,6 +335,9 @@ elif command -v systemctl >/dev/null 2>&1; then
         echo "Image build detected - skipping service start"
     elif [ "$skip_start" -eq 1 ]; then
         echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
+        # "$@" is the set this transaction would have started: both units on a
+        # fresh non-container install, or the pre-upgrade active units.
+        record_selinux_deferred_start "$@"
     elif [ "$#" -gt 0 ]; then
         # An upgrade must not stop sockets or restart units when policy-rc.d
         # vetoes the action. The veto is checked again inside the helper.
