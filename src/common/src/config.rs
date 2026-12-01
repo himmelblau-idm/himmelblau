@@ -20,14 +20,15 @@ use crate::i18n::tr;
 use crate::unix_passwd::parse_etc_passwd;
 use configparser::ini::Ini;
 use oauth2::url;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Error;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 use tracing::{debug, error};
 
 use crate::constants::{
@@ -102,6 +103,17 @@ pub fn split_username(username: &str) -> Option<(&str, &str)> {
         return Some((tup[0], tup[1]));
     }
     None
+}
+
+fn read_local_unix_names(passwd_path: &str) -> Option<HashSet<String>> {
+    let contents = fs::read(passwd_path).ok()?;
+    Some(
+        parse_etc_passwd(contents.as_slice())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|user| user.name.to_string())
+            .collect(),
+    )
 }
 
 /// Parse a TTL string into seconds.
@@ -911,14 +923,45 @@ impl HimmelblauConfig {
     }
 
     fn is_local_unix_name(account_id: &str, passwd_path: &str) -> bool {
-        let mut contents = vec![];
-        if let Ok(mut file) = File::open(passwd_path) {
-            let _ = file.read_to_end(&mut contents);
+        Self::local_unix_names(passwd_path).is_some_and(|names| names.contains(account_id))
+    }
+
+    /// Local account names from `passwd_path`.
+    ///
+    /// `/etc/passwd` is cached for the process and refreshed when its mtime or
+    /// length changes, so a later local account still wins without parsing the
+    /// file on every UPN. Other paths are read every call so tests that rewrite
+    /// a temporary passwd file observe the new contents immediately.
+    /// `None` means the file could not be read; callers must not treat that as
+    /// an empty local namespace.
+    fn local_unix_names(passwd_path: &str) -> Option<HashSet<String>> {
+        if passwd_path != "/etc/passwd" {
+            return read_local_unix_names(passwd_path);
         }
-        parse_etc_passwd(contents.as_slice())
-            .unwrap_or_default()
-            .into_iter()
-            .any(|u| u.name.to_string() == account_id)
+
+        struct Stamp {
+            modified: Option<SystemTime>,
+            len: u64,
+            names: Option<HashSet<String>>,
+        }
+        static CACHE: OnceLock<Mutex<Option<Stamp>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        let meta = fs::metadata(passwd_path).ok();
+        let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
+        let len = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
+        let mut guard = cache.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if meta.is_some() && cached.modified == modified && cached.len == len {
+                return cached.names.clone();
+            }
+        }
+        let names = read_local_unix_names(passwd_path);
+        *guard = Some(Stamp {
+            modified,
+            len,
+            names: names.clone(),
+        });
+        names
     }
 
     /// Convert a login name to a UPN, or `None` if it cannot be a directory user
@@ -1106,10 +1149,15 @@ impl HimmelblauConfig {
         }
 
         let authenticated_upn = authenticated_upn.to_lowercase();
-        let Some((short_name, _)) = split_username(&authenticated_upn) else {
+        let Some((short_name, domain)) = split_username(&authenticated_upn) else {
             return Ok(false);
         };
-        if fs::read(passwd_path).is_err()
+        // Alternate UPN suffixes are learnable only when they are the configured
+        // domain or one of its domain_aliases. Do not learn arbitrary domains.
+        if self.get_primary_domain_from_alias_simple(domain).is_none() {
+            return Ok(false);
+        }
+        if Self::local_unix_names(passwd_path).is_none()
             || short_name.is_empty()
             || Self::is_reserved_unix_name(short_name)
             || Self::is_local_unix_name(short_name, passwd_path)
@@ -1118,6 +1166,22 @@ impl HimmelblauConfig {
         }
 
         name_cache.insert_learned_mapping(&authenticated_upn, short_name)
+    }
+
+    pub fn forget_learned_short_name(&self, upn: &str) -> Result<bool, String> {
+        let name_cache = MappedNameCache::new(MAPPED_NAME_CACHE, &Mode::ReadWrite)
+            .map_err(|error| format!("Failed opening mapped-name cache: {error}"))?;
+        name_cache
+            .delete_learned_mapping(upn)
+            .map_err(|error| format!("Failed removing learned name: {error}"))
+    }
+
+    pub fn forget_all_learned_short_names(&self) -> Result<usize, String> {
+        let name_cache = MappedNameCache::new(MAPPED_NAME_CACHE, &Mode::ReadWrite)
+            .map_err(|error| format!("Failed opening mapped-name cache: {error}"))?;
+        name_cache
+            .delete_all_learned_mappings()
+            .map_err(|error| format!("Failed removing learned names: {error}"))
     }
 
     /// Map a UPN to its Unix-facing name. Script mappings retain their existing
@@ -1161,10 +1225,12 @@ impl HimmelblauConfig {
                 let normalized_upn = upn.to_lowercase();
                 if let Some(name_cache) = name_cache {
                     if let Some(mapped_name) = name_cache.get_learned_mapped_name(&normalized_upn) {
-                        if fs::read(passwd_path).is_ok()
-                            && !Self::is_reserved_unix_name(&mapped_name)
-                            && !Self::is_local_unix_name(&mapped_name, passwd_path)
-                        {
+                        // One passwd load per name, not a second parse inside
+                        // is_local_unix_name. Unreadable passwd fails closed.
+                        if Self::local_unix_names(passwd_path).is_some_and(|names| {
+                            !Self::is_reserved_unix_name(&mapped_name)
+                                && !names.contains(&mapped_name)
+                        }) {
                             return mapped_name;
                         }
                         return upn.to_string();
@@ -2649,6 +2715,8 @@ mod tests {
         cn_name_mapping = true
         learned_name_mapping = true
         domains = primary.example
+        [primary.example]
+        domain_aliases = company.com
         "#,
         )))
         .unwrap();
@@ -2689,6 +2757,8 @@ mod tests {
         cn_name_mapping = true
         learned_name_mapping = true
         domains = primary.example
+        [primary.example]
+        domain_aliases = company.com
         "#,
         )))
         .unwrap();
@@ -2785,6 +2855,8 @@ mod tests {
         cn_name_mapping = true
         learned_name_mapping = true
         domains = primary.example
+        [primary.example]
+        domain_aliases = company.com, other.example
         "#,
         )))
         .unwrap();
@@ -2817,6 +2889,52 @@ mod tests {
 
         drop(cache);
         let _ = fs::remove_file(cache_path);
+    }
+
+    #[test]
+    fn test_learning_rejects_domains_outside_the_configured_list() {
+        let config = HimmelblauConfig::new(Some(&create_temp_config(
+            r#"
+        [global]
+        cn_name_mapping = true
+        learned_name_mapping = true
+        domains = example.com
+        [example.com]
+        domain_aliases = alias.example
+        "#,
+        )))
+        .unwrap();
+        let passwd = create_temp_passwd(PASSWD_MINIMAL);
+        let (cache_path, cache) = create_temp_name_cache();
+
+        assert!(!config
+            .learn_authenticated_short_name_with_cache_impl(
+                "alice@evil.test",
+                "alice@evil.test",
+                &passwd,
+                &cache,
+            )
+            .unwrap());
+        assert_eq!(cache.get_upn_from_learned_name("alice"), None);
+
+        assert!(config
+            .learn_authenticated_short_name_with_cache_impl(
+                "alice@alias.example",
+                "alice@alias.example",
+                &passwd,
+                &cache,
+            )
+            .unwrap());
+        assert_eq!(
+            cache.get_upn_from_learned_name("alice"),
+            Some("alice@alias.example".to_string())
+        );
+        assert!(cache.delete_learned_mapping("alice@alias.example").unwrap());
+        assert_eq!(cache.get_upn_from_learned_name("alice"), None);
+
+        drop(cache);
+        let _ = fs::remove_file(cache_path);
+        let _ = fs::remove_file(passwd);
     }
 
     #[test]

@@ -19,11 +19,88 @@ use rusqlite::{params, Connection, OpenFlags, Result};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::OnceLock;
+use tokio::sync::mpsc::{self, Sender};
 
 #[derive(PartialEq)]
 pub enum Mode {
     ReadOnly,
     ReadWrite,
+}
+
+/// Alias maintenance that must not wait on the serialized tasks queue.
+///
+/// The daemon registers a sender at startup. PAM and cache invalidation enqueue
+/// here and return immediately. A dedicated worker drains the queue.
+#[derive(Debug, Clone)]
+pub enum LearnedMappingOp {
+    Learn {
+        supplied: String,
+        authenticated_upn: String,
+    },
+    Forget(String),
+    ForgetAll,
+}
+
+static LEARNED_MAPPING_TX: OnceLock<Sender<LearnedMappingOp>> = OnceLock::new();
+
+pub fn learned_mapping_channel(
+    bound: usize,
+) -> (Sender<LearnedMappingOp>, mpsc::Receiver<LearnedMappingOp>) {
+    mpsc::channel(bound)
+}
+
+pub fn register_learned_mapping_sender(tx: Sender<LearnedMappingOp>) {
+    if LEARNED_MAPPING_TX.set(tx).is_err() {
+        warn!("Learned name queue was already registered");
+    }
+}
+
+/// Queue alias maintenance without blocking the caller.
+///
+/// A full queue does not drop the operation: the send waits on a background task.
+/// When no daemon worker is registered, a forget is attempted directly so a root
+/// caller can still remove the row.
+pub fn enqueue_learned_mapping(op: LearnedMappingOp) {
+    let Some(tx) = LEARNED_MAPPING_TX.get().cloned() else {
+        match op {
+            LearnedMappingOp::Forget(upn) => {
+                if let Ok(cache) =
+                    MappedNameCache::new(crate::constants::MAPPED_NAME_CACHE, &Mode::ReadWrite)
+                {
+                    let _ = cache.delete_learned_mapping(&upn);
+                }
+            }
+            LearnedMappingOp::ForgetAll => {
+                if let Ok(cache) =
+                    MappedNameCache::new(crate::constants::MAPPED_NAME_CACHE, &Mode::ReadWrite)
+                {
+                    let _ = cache.delete_all_learned_mappings();
+                }
+            }
+            LearnedMappingOp::Learn { .. } => {
+                warn!("Learned name queue is not registered; alias was not persisted");
+            }
+        }
+        return;
+    };
+    match tx.try_send(op) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(op)) => {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::spawn(async move {
+                    if tx.send(op).await.is_err() {
+                        warn!("Learned name queue closed before the alias operation completed");
+                    }
+                });
+            } else {
+                warn!("Learned name queue is full and no async runtime is available");
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            warn!("Learned name queue is closed");
+        }
+    }
 }
 
 pub struct MappedNameCache {
@@ -178,6 +255,30 @@ impl MappedNameCache {
         Ok(changed == 1)
     }
 
+    /// Remove a learned alias. Rows are stored lowercase; match either case.
+    pub fn delete_learned_mapping(&self, upn: &str) -> Result<bool> {
+        if !upn.contains('@') {
+            return Ok(false);
+        }
+        if !self.writable {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let conn = self.conn.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let changed = conn.execute(
+            "DELETE FROM learned_mapping WHERE lower(upn) = lower(?1)",
+            params![upn],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_all_learned_mappings(&self) -> Result<usize> {
+        if !self.writable {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let conn = self.conn.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        conn.execute("DELETE FROM learned_mapping", [])
+    }
+
     pub fn get_learned_mapped_name(&self, upn: &str) -> Option<String> {
         if !upn.contains('@') {
             return None;
@@ -261,6 +362,37 @@ mod tests {
             cache.get_upn_from_learned_name("alice"),
             Some("alice@company.com".to_string())
         );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn removed_user_does_not_keep_the_short_name() {
+        let path = temp_db();
+        let cache = MappedNameCache::new_for_test(&path).unwrap();
+        assert!(cache
+            .insert_learned_mapping("alice@example.com", "alice")
+            .unwrap());
+        assert_eq!(
+            cache.get_upn_from_learned_name("alice"),
+            Some("alice@example.com".to_string())
+        );
+
+        assert!(cache.delete_learned_mapping("Alice@Example.com").unwrap());
+        assert_eq!(cache.get_upn_from_learned_name("alice"), None);
+        assert_eq!(cache.get_learned_mapped_name("alice@example.com"), None);
+        assert!(!cache.delete_learned_mapping("alice@example.com").unwrap());
+
+        // The short name is free for a later account.
+        assert!(cache
+            .insert_learned_mapping("alice@other.example", "alice")
+            .unwrap());
+        assert_eq!(
+            cache.get_upn_from_learned_name("alice"),
+            Some("alice@other.example".to_string())
+        );
+        assert_eq!(cache.delete_all_learned_mappings().unwrap(), 1);
+        assert_eq!(cache.get_upn_from_learned_name("alice"), None);
+        drop(cache);
         let _ = fs::remove_file(path);
     }
 }

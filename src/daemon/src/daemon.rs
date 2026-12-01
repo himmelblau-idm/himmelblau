@@ -19,7 +19,7 @@
 #![deny(clippy::needless_pass_by_value)]
 #![deny(clippy::trivially_copy_pass_by_ref)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fs::metadata;
 use std::io;
@@ -29,6 +29,7 @@ use std::os::unix::io::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use bytes::{BufMut, BytesMut};
@@ -43,6 +44,10 @@ use himmelblau_unix_common::constants::{
 use himmelblau_unix_common::db::{Cache, CacheTxn, Db};
 use himmelblau_unix_common::idprovider::interface::{Id, IdProvider};
 use himmelblau_unix_common::idprovider::IdProviderProxy;
+use himmelblau_unix_common::mapping::{
+    enqueue_learned_mapping, learned_mapping_channel, register_learned_mapping_sender,
+    LearnedMappingOp,
+};
 use himmelblau_unix_common::resolver::{AuthSession, OnExpiry, Resolver};
 use himmelblau_unix_common::unix_config::UidAttr;
 use himmelblau_unix_common::unix_passwd::{parse_etc_group, parse_etc_passwd};
@@ -288,6 +293,225 @@ async fn handle_task_client(
                 error!("Error -> {:?}", other);
                 return Err(Box::new(IoError::other("oh no!")));
             }
+        }
+    }
+}
+
+/// Root task-daemon connections. The primary worker keeps the existing
+/// serialized queue. Learned-name maintenance uses a second connection so an
+/// in-flight ApplyPolicy cannot block or drop it.
+#[derive(Default)]
+struct TaskConnections {
+    pending: VecDeque<UnixStream>,
+    primary: Option<oneshot::Sender<UnixStream>>,
+    learn: Option<oneshot::Sender<UnixStream>>,
+}
+
+impl TaskConnections {
+    fn push_socket(&mut self, socket: UnixStream) {
+        self.pending.push_back(socket);
+        self.dispatch();
+    }
+
+    fn request(&mut self, learn: bool) -> oneshot::Receiver<UnixStream> {
+        let (tx, rx) = oneshot::channel();
+        if learn {
+            self.learn = Some(tx);
+        } else {
+            self.primary = Some(tx);
+        }
+        self.dispatch();
+        rx
+    }
+
+    fn dispatch(&mut self) {
+        self.deliver_one(false);
+        self.deliver_one(true);
+        while self.pending.len() > 2 {
+            let _ = self.pending.pop_front();
+        }
+    }
+
+    fn deliver_one(&mut self, learn: bool) {
+        let waiting = if learn {
+            self.learn.is_some()
+        } else {
+            self.primary.is_some()
+        };
+        if !waiting {
+            return;
+        }
+        let Some(socket) = self.pending.pop_front() else {
+            return;
+        };
+        let tx = if learn {
+            self.learn.take()
+        } else {
+            self.primary.take()
+        };
+        let Some(tx) = tx else {
+            self.pending.push_front(socket);
+            return;
+        };
+        if let Err(socket) = tx.send(socket) {
+            self.pending.push_front(socket);
+        }
+    }
+}
+
+fn task_peer_is_root(socket: &UnixStream) -> bool {
+    match socket.peer_cred() {
+        Ok(cred) if cred.uid() == 0 => true,
+        Ok(_) => {
+            warn!("Task handler not running as root, ignoring ...");
+            false
+        }
+        Err(_) => {
+            warn!("Unable to determine socked peer cred, ignoring ...");
+            false
+        }
+    }
+}
+
+async fn next_task_socket(
+    pool: &StdMutex<TaskConnections>,
+    learn: bool,
+    shutdown: &mut broadcast::Receiver<bool>,
+) -> Option<UnixStream> {
+    let incoming = {
+        let mut pool = pool.lock().unwrap_or_else(|err| err.into_inner());
+        pool.request(learn)
+    };
+    tokio::select! {
+        _ = shutdown.recv() => None,
+        socket = incoming => socket.ok(),
+    }
+}
+
+async fn run_serialized_task_worker(
+    pool: Arc<StdMutex<TaskConnections>>,
+    task_channel_tx: Arc<Sender<AsyncTaskRequest>>,
+    mut task_channel_rx: Receiver<AsyncTaskRequest>,
+    mut shutdown: broadcast::Receiver<bool>,
+) {
+    loop {
+        let Some(socket) = next_task_socket(&pool, false, &mut shutdown).await else {
+            break;
+        };
+        tokio::select! {
+            _ = shutdown.recv() => break,
+            result = handle_task_client(socket, &task_channel_tx, &mut task_channel_rx) => {
+                if let Err(err) = result {
+                    error!("Task client error occurred; error = {:?}", err);
+                }
+            }
+        }
+    }
+}
+
+fn learned_op_to_task(op: &LearnedMappingOp) -> TaskRequest {
+    match op {
+        LearnedMappingOp::Learn {
+            supplied,
+            authenticated_upn,
+        } => TaskRequest::LearnNameMapping(supplied.clone(), authenticated_upn.clone()),
+        LearnedMappingOp::Forget(upn) => TaskRequest::ForgetLearnedName(upn.clone()),
+        LearnedMappingOp::ForgetAll => TaskRequest::ForgetAllLearnedNames,
+    }
+}
+
+fn log_learned_name_response(op: &LearnedMappingOp, response: &TaskResponse) {
+    match (op, response) {
+        (LearnedMappingOp::Learn { .. }, TaskResponse::Success(0)) => {
+            debug!("Persisted authenticated name mapping");
+        }
+        (LearnedMappingOp::Learn { .. }, TaskResponse::Success(2)) => {
+            debug!("Name mapping skipped or already learned");
+        }
+        (LearnedMappingOp::Forget(_), TaskResponse::Success(0)) => {
+            debug!("Removed learned name mapping");
+        }
+        (LearnedMappingOp::Forget(_), TaskResponse::Success(2)) => {
+            debug!("Learned name mapping was already absent");
+        }
+        (LearnedMappingOp::ForgetAll, TaskResponse::Success(_)) => {
+            debug!("Cleared learned name mappings");
+        }
+        (_, TaskResponse::Error(message)) => {
+            warn!("Learned name task failed: {}", message);
+        }
+        (_, TaskResponse::NonCompliant(_)) => {
+            warn!("Unexpected noncompliant response for a name mapping task");
+        }
+        (_, TaskResponse::Success(status)) => {
+            warn!("Learned name task returned status {}", status);
+        }
+    }
+}
+
+enum LearnedServe {
+    Shutdown,
+    Reconnect(Option<LearnedMappingOp>),
+}
+
+async fn serve_learned_names(
+    socket: UnixStream,
+    ops: &mut Receiver<LearnedMappingOp>,
+    pending: &mut Option<LearnedMappingOp>,
+    shutdown: &mut broadcast::Receiver<bool>,
+) -> LearnedServe {
+    let mut reqs = Framed::new(socket, TaskCodec);
+    loop {
+        let op = if let Some(op) = pending.take() {
+            op
+        } else {
+            tokio::select! {
+                _ = shutdown.recv() => return LearnedServe::Shutdown,
+                op = ops.recv() => match op {
+                    Some(op) => op,
+                    None => return LearnedServe::Shutdown,
+                },
+            }
+        };
+        let task = learned_op_to_task(&op);
+        if reqs.send(task).await.is_err() {
+            return LearnedServe::Reconnect(Some(op));
+        }
+        let response = tokio::select! {
+            _ = shutdown.recv() => return LearnedServe::Shutdown,
+            response = time::timeout(Duration::from_secs(5), reqs.next()) => response,
+        };
+        match response {
+            Ok(Some(Ok(response))) => log_learned_name_response(&op, &response),
+            Ok(Some(Err(err))) => {
+                warn!("Learned name connection failed: {:?}", err);
+                return LearnedServe::Reconnect(Some(op));
+            }
+            Ok(None) => {
+                warn!("Learned name connection closed before the alias was confirmed");
+                return LearnedServe::Reconnect(Some(op));
+            }
+            Err(_) => {
+                warn!("Learned name task timed out; retrying on a new connection");
+                return LearnedServe::Reconnect(Some(op));
+            }
+        }
+    }
+}
+
+async fn run_learned_name_worker(
+    pool: Arc<StdMutex<TaskConnections>>,
+    mut ops: Receiver<LearnedMappingOp>,
+    mut shutdown: broadcast::Receiver<bool>,
+) {
+    let mut pending = None;
+    loop {
+        let Some(socket) = next_task_socket(&pool, true, &mut shutdown).await else {
+            break;
+        };
+        match serve_learned_names(socket, &mut ops, &mut pending, &mut shutdown).await {
+            LearnedServe::Shutdown => break,
+            LearnedServe::Reconnect(op) => pending = op,
         }
     }
 }
@@ -859,26 +1083,24 @@ async fn handle_client(
                                                         );
                                                     }
 
-                                                    if let Some(task) = authenticated_name_mapping_request(
+                                                    if let Some(TaskRequest::LearnNameMapping(
+                                                        supplied,
+                                                        authenticated_upn,
+                                                    )) = authenticated_name_mapping_request(
                                                         pam_supplied_name.take().as_deref(),
                                                         &account_id,
                                                         &resp,
                                                         cfg.learned_name_mapping_enabled(),
-                                                    ) {
-                                                        let (tx, rx) = oneshot::channel();
-                                                        if task_channel_tx
-                                                            .send_timeout((task, tx), Duration::from_secs(1))
-                                                            .await
-                                                            .is_err()
-                                                        {
-                                                            warn!("Unable to queue authenticated name mapping");
-                                                        } else {
-                                                            match time::timeout(Duration::from_secs(5), rx).await {
-                                                                Ok(Ok(TaskOutcome::Status(0))) => debug!("Persisted authenticated name mapping"),
-                                                                Ok(Ok(TaskOutcome::Status(2))) => debug!("Name mapping skipped or already learned"),
-                                                                _ => warn!("Authenticated name mapping was not confirmed persisted"),
-                                                            }
-                                                        }
+                                                    )
+                                                    {
+                                                        // Do not wait on the tasks daemon. ApplyPolicy
+                                                        // can occupy that queue for minutes, and a full
+                                                        // queue used to drop the alias. The learn worker
+                                                        // persists this on its own connection.
+                                                        enqueue_learned_mapping(LearnedMappingOp::Learn {
+                                                            supplied,
+                                                            authenticated_upn,
+                                                        });
                                                     }
 
                                                     // Apply Intune policies
@@ -2239,9 +2461,12 @@ async fn main() -> ExitCode {
                 debug!("No broker PRTs in FileDescriptorStore (fresh boot or first start)");
             }
 
-            // Setup the tasks socket first.
-            let (task_channel_tx, mut task_channel_rx) = channel(16);
+            // Setup the tasks socket first. Alias learning uses its own bounded
+            // queue so PAM never waits on the serialized task backlog.
+            let (task_channel_tx, task_channel_rx) = channel(16);
             let task_channel_tx = Arc::new(task_channel_tx);
+            let (learn_tx, learn_rx) = learned_mapping_channel(32);
+            register_learned_mapping_sender(learn_tx);
 
             let task_channel_tx_cln = task_channel_tx.clone();
 
@@ -2316,7 +2541,8 @@ async fn main() -> ExitCode {
             // Start to build the worker tasks
             let (broadcast_tx, mut broadcast_rx) = broadcast::channel(4);
             let mut c_broadcast_rx = broadcast_tx.subscribe();
-            let mut d_broadcast_rx = broadcast_tx.subscribe();
+            let primary_task_shutdown = broadcast_tx.subscribe();
+            let learn_task_shutdown = broadcast_tx.subscribe();
             let local_groups_broadcast_rx = broadcast_tx.subscribe();
             let identity_refresh_broadcast_rx = broadcast_tx.subscribe();
 
@@ -2340,52 +2566,48 @@ async fn main() -> ExitCode {
                     .await;
             });
 
-            let task_b = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = c_broadcast_rx.recv() => {
-                            break;
-                        }
-                        accept_res = task_listener.accept() => {
-                            match accept_res {
-                                Ok((socket, _addr)) => {
-                                    // Did it come from root?
-                                    if let Ok(ucred) = socket.peer_cred() {
-                                        if ucred.uid() != 0 {
-                                            // move along.
-                                            warn!("Task handler not running as root, ignoring ...");
+            let task_connections = Arc::new(StdMutex::new(TaskConnections::default()));
+            let task_b = tokio::spawn({
+                let task_connections = task_connections.clone();
+                async move {
+                    loop {
+                        tokio::select! {
+                            _ = c_broadcast_rx.recv() => {
+                                break;
+                            }
+                            accept_res = task_listener.accept() => {
+                                match accept_res {
+                                    Ok((socket, _addr)) => {
+                                        if !task_peer_is_root(&socket) {
                                             continue;
                                         }
-                                    } else {
-                                        // move along.
-                                        warn!("Unable to determine socked peer cred, ignoring ...");
-                                        continue;
-                                    };
-                                    debug!("A task handler has connected.");
-                                    // It did? Great, now we can wait and spin on that one
-                                    // client.
-
-                                    tokio::select! {
-                                        _ = d_broadcast_rx.recv() => {
-                                            break;
-                                        }
-                                        // We have to check for signals here else this tasks waits forever.
-                                        Err(e) = handle_task_client(socket, &task_channel_tx, &mut task_channel_rx) => {
-                                            error!("Task client error occurred; error = {:?}", e);
-                                        }
+                                        debug!("A task handler has connected.");
+                                        task_connections
+                                            .lock()
+                                            .unwrap_or_else(|err| err.into_inner())
+                                            .push_socket(socket);
                                     }
-                                    // If they DC we go back to accept.
-                                }
-                                Err(err) => {
-                                    error!("Task Accept error -> {:?}", err);
+                                    Err(err) => {
+                                        error!("Task Accept error -> {:?}", err);
+                                    }
                                 }
                             }
                         }
                     }
-                    // done
+                    info!("Stopped task connector");
                 }
-                info!("Stopped task connector");
             });
+            let primary_task_worker = tokio::spawn(run_serialized_task_worker(
+                task_connections.clone(),
+                task_channel_tx.clone(),
+                task_channel_rx,
+                primary_task_shutdown,
+            ));
+            let learned_name_worker = tokio::spawn(run_learned_name_worker(
+                task_connections,
+                learn_rx,
+                learn_task_shutdown,
+            ));
 
             // TODO: Setup a task that handles pre-fetching here.
 
@@ -2658,6 +2880,10 @@ async fn main() -> ExitCode {
 
             let _ = task_a.await;
             let _ = task_b.await;
+            primary_task_worker.abort();
+            learned_name_worker.abort();
+            let _ = primary_task_worker.await;
+            let _ = learned_name_worker.await;
             let _ = local_groups_reconciler.await;
             let _ = identity_refresher.await;
             let _ = task_c.await;

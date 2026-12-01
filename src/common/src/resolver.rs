@@ -44,6 +44,7 @@ use crate::idprovider::interface::{
     UserToken,
     UserTokenState,
 };
+use crate::mapping::{enqueue_learned_mapping, LearnedMappingOp};
 use crate::unix_config::{HomeAttr, UidAttr};
 use crate::unix_proto::{HomeDirectoryInfo, NssGroup, NssUser, PamAuthRequest, PamAuthResponse};
 
@@ -57,6 +58,27 @@ use himmelblau::auth::UserToken as UnixUserToken;
 
 const NXCACHE_SIZE: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 const UNREACHABLE_RETRY: Duration = Duration::from_secs(15);
+
+/// Drop learned short names that no longer belong to this account.
+///
+/// `kept` are the UPNs that are still valid. Deletion passes an empty list.
+fn forget_learned_upns_except(previous: Option<(String, String)>, kept: &[&str]) {
+    let Some((name, spn)) = previous else {
+        return;
+    };
+    let mut queued: Vec<String> = Vec::new();
+    for upn in [spn, name] {
+        let key = upn.to_lowercase();
+        if !key.contains('@') || queued.iter().any(|seen| seen == &key) {
+            continue;
+        }
+        if kept.iter().any(|keep| keep.eq_ignore_ascii_case(&upn)) {
+            continue;
+        }
+        queued.push(key);
+        enqueue_learned_mapping(LearnedMappingOp::Forget(upn));
+    }
+}
 
 // These keys deliberately mirror account_t's UUID/name/SPN/GID conflicts.
 // They are not tenant-scoped because the database's uniqueness constraints are not.
@@ -2845,6 +2867,7 @@ where
             .and_then(|_| dbtxn.clear_hello_keys())
             .and_then(|_| dbtxn.commit())
             .map_err(|_| ())?;
+        enqueue_learned_mapping(LearnedMappingOp::ForgetAll);
         *self.identity_refreshes.lock().await = IdentityRefreshes::default();
 
         // Also delete the generated himmelblau.conf. This unjoins the host!
@@ -3318,14 +3341,17 @@ where
         }
 
         let mut dbtxn = self.db.write().await;
+        let cached_account = dbtxn
+            .get_account(&Id::Name(token.uuid.hyphenated().to_string()))
+            .map_err(|_| ResolverError)?;
+        let previous_upns = cached_account
+            .as_ref()
+            .map(|(cached, _)| (cached.name.clone(), cached.spn.clone()));
         let clear_password = clear_password
-            || dbtxn
-                .get_account(&Id::Name(token.uuid.hyphenated().to_string()))
-                .map_err(|_| ResolverError)?
-                .is_some_and(|(cached, _)| {
-                    cached.uuid == token.uuid && cached.tenant_id != token.tenant_id
-                });
-        token
+            || cached_account.is_some_and(|(cached, _)| {
+                cached.uuid == token.uuid && cached.tenant_id != token.tenant_id
+            });
+        let updated = token
             .groups
             .iter()
             // We need to add the groups first
@@ -3344,7 +3370,12 @@ where
                 }
             })
             .and_then(|_| dbtxn.commit())
-            .map_err(|_| ResolverError)
+            .map_err(|_| ResolverError);
+        if updated.is_ok() {
+            // A rename must not leave the previous UPN owning the short name.
+            forget_learned_upns_except(previous_upns, &[token.name.as_str(), token.spn.as_str()]);
+        }
+        updated
     }
 
     async fn set_cache_grouptoken(&self, token: &GroupToken) -> ResolverResult<()> {
@@ -3365,10 +3396,18 @@ where
 
     async fn delete_cache_usertoken(&self, a_uuid: Uuid) -> ResolverResult<()> {
         let mut dbtxn = self.db.write().await;
-        dbtxn
+        let previous_upns = dbtxn
+            .get_account(&Id::Name(a_uuid.hyphenated().to_string()))
+            .map_err(|_| ResolverError)?
+            .map(|(cached, _)| (cached.name, cached.spn));
+        let deleted = dbtxn
             .delete_account(a_uuid)
             .and_then(|_| dbtxn.commit())
-            .map_err(|_| ResolverError)
+            .map_err(|_| ResolverError);
+        if deleted.is_ok() {
+            forget_learned_upns_except(previous_upns, &[]);
+        }
+        deleted
     }
 
     async fn delete_cache_grouptoken(&self, g_uuid: Uuid) -> ResolverResult<()> {

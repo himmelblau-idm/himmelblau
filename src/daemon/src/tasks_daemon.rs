@@ -685,6 +685,45 @@ fn write_kerberos_config_snippet_to(
     Ok(())
 }
 
+async fn serve_task_connection(
+    task_sock_path: String,
+    cfg: HimmelblauConfig,
+    mut shutdown: broadcast::Receiver<bool>,
+) {
+    loop {
+        info!("Attempting to connect to himmelblaud ...");
+
+        tokio::select! {
+            _ = shutdown.recv() => {
+                break;
+            }
+            connect_res = UnixStream::connect(&task_sock_path) => {
+                match connect_res {
+                    Ok(stream) => {
+                        info!("Found himmelblaud, waiting for tasks ...");
+                        // Yep! Now let the main handler do it's job.
+                        // If it returns (dc, etc, then we loop and try again).
+                        tokio::select! {
+                            _ = shutdown.recv() => {
+                                break;
+                            }
+                            _ = handle_tasks(stream, &cfg) => {
+                                continue;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        debug!("\\---> {:?}", e);
+                        error!("Unable to find himmelblaud, sleeping ...");
+                        // Back off.
+                        time::sleep(Duration::from_millis(5000)).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
     let mut reqs = Framed::new(stream, TaskCodec::new());
 
@@ -703,6 +742,33 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
                             TaskResponse::Error(error)
                         }
                     };
+                if let Err(error) = reqs.send(response).await {
+                    error!("Error -> {:?}", error);
+                    return;
+                }
+            }
+            Some(Ok(TaskRequest::ForgetLearnedName(upn))) => {
+                let response = match cfg.forget_learned_short_name(&upn) {
+                    Ok(true) => TaskResponse::Success(0),
+                    Ok(false) => TaskResponse::Success(2),
+                    Err(error) => {
+                        warn!("Failed removing learned name mapping: {}", error);
+                        TaskResponse::Error(error)
+                    }
+                };
+                if let Err(error) = reqs.send(response).await {
+                    error!("Error -> {:?}", error);
+                    return;
+                }
+            }
+            Some(Ok(TaskRequest::ForgetAllLearnedNames)) => {
+                let response = match cfg.forget_all_learned_short_names() {
+                    Ok(_) => TaskResponse::Success(0),
+                    Err(error) => {
+                        warn!("Failed clearing learned name mappings: {}", error);
+                        TaskResponse::Error(error)
+                    }
+                };
                 if let Err(error) = reqs.send(response).await {
                     error!("Error -> {:?}", error);
                     return;
@@ -976,43 +1042,19 @@ async fn main() -> ExitCode {
             let task_sock_path = cfg.get_task_socket_path();
             debug!("Attempting to use {} ...", task_sock_path);
 
-            let (broadcast_tx, mut broadcast_rx) = broadcast::channel(4);
-            let mut d_broadcast_rx = broadcast_tx.subscribe();
-
-            let server = tokio::spawn(async move {
-                loop {
-                    info!("Attempting to connect to himmelblaud ...");
-
-                    tokio::select! {
-                        _ = broadcast_rx.recv() => {
-                            break;
-                        }
-                        connect_res = UnixStream::connect(&task_sock_path) => {
-                            match connect_res {
-                                Ok(stream) => {
-                                    info!("Found himmelblaud, waiting for tasks ...");
-                                    // Yep! Now let the main handler do it's job.
-                                    // If it returns (dc, etc, then we loop and try again).
-                                    tokio::select! {
-                                        _ = d_broadcast_rx.recv() => {
-                                            break;
-                                        }
-                                        _ = handle_tasks(stream, &cfg) => {
-                                            continue;
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    debug!("\\---> {:?}", e);
-                                    error!("Unable to find himmelblaud, sleeping ...");
-                                    // Back off.
-                                    time::sleep(Duration::from_millis(5000)).await;
-                                }
-                            }
-                        }
-                    }
-                }
-            });
+            let (broadcast_tx, _broadcast_rx) = broadcast::channel(4);
+            // A second root connection drains learned-name maintenance while the
+            // primary connection may be busy inside ApplyPolicy.
+            let server = tokio::spawn(serve_task_connection(
+                task_sock_path.clone(),
+                cfg.clone(),
+                broadcast_tx.subscribe(),
+            ));
+            let learn_server = tokio::spawn(serve_task_connection(
+                task_sock_path,
+                cfg,
+                broadcast_tx.subscribe(),
+            ));
 
             info!("Server started ...");
 
@@ -1099,6 +1141,8 @@ async fn main() -> ExitCode {
             }
 
             let _ = server.await;
+            learn_server.abort();
+            let _ = learn_server.await;
             ExitCode::SUCCESS
         })
         .await

@@ -323,6 +323,10 @@ pub enum TaskRequest {
     HomeDirectory(HomeDirectoryInfo),
     LocalGroups(String, bool),
     LearnNameMapping(String, String),
+    /// Drop one learned short-name row. The UPN may be any case.
+    ForgetLearnedName(String),
+    /// Drop every learned short-name row. Used when the user cache is cleared.
+    ForgetAllLearnedNames,
     LogonScript(String, String),
     KerberosConfig(Option<String>, Option<String>, Option<String>),
     KerberosTGTs(
@@ -344,6 +348,8 @@ impl TaskRequest {
         match self {
             TaskRequest::HomeDirectory(_) => "HomeDirectory(...)".to_string(),
             TaskRequest::LearnNameMapping(_, _) => "LearnNameMapping(...)".to_string(),
+            TaskRequest::ForgetLearnedName(_) => "ForgetLearnedName(...)".to_string(),
+            TaskRequest::ForgetAllLearnedNames => "ForgetAllLearnedNames".to_string(),
             TaskRequest::LocalGroups(_, _) => "LocalGroups(...)".to_string(),
             TaskRequest::LogonScript(_, _) => "LogonScript(...)".to_string(),
             TaskRequest::KerberosConfig(..) => "KerberosConfig(...)".to_string(),
