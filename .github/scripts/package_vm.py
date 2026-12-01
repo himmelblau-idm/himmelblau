@@ -77,9 +77,11 @@ def main(target):
         userdata = {'users': ['default', {'name': 'ci', 'sudo': 'ALL=(ALL) NOPASSWD:ALL',
                     'shell': '/bin/bash', 'lock_passwd': True,
                     'ssh_authorized_keys': [(work / 'key.pub').read_text().strip()]}],
-                    'ssh_pwauth': False, 'disable_root': True}
+                    # Hostname changes can produce a recoverable cloud-init error in
+                    # the Fedora image; these tests do not require a custom hostname.
+                    'preserve_hostname': True, 'ssh_pwauth': False, 'disable_root': True}
         (work / 'user-data').write_text('#cloud-config\n' + json.dumps(userdata))
-        (work / 'meta-data').write_text('instance-id: himmelblau-ci\nlocal-hostname: himmelblau-ci\n')
+        (work / 'meta-data').write_text('instance-id: himmelblau-ci\n')
         run('cloud-localds', work / 'seed.img', work / 'user-data', work / 'meta-data')
         with socket.socket() as bound:
             bound.bind(('127.0.0.1', 0))
@@ -123,7 +125,8 @@ def main(target):
             finally:
                 if vm is not None:
                     for label, command in [('journal', 'sudo journalctl -b --no-pager'), ('audit', 'sudo cat /var/log/audit/audit.log'),
-                                           ('units', 'sudo systemctl status himmelblaud himmelblaud-tasks --no-pager')]:
+                                           ('units', 'sudo systemctl status himmelblaud himmelblaud-tasks --no-pager'),
+                                           ('cloud-init', 'sudo cloud-init status --long --format json')]:
                         try:
                             with (logs / (label + '.log')).open('w') as output:
                                 subprocess.run([*ssh, command], stdout=output, stderr=subprocess.STDOUT, timeout=30, check=False)
@@ -143,3 +146,4 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('target', choices=['ubuntu26.04', 'fedora44'])
     main(parser.parse_args().target)
+
