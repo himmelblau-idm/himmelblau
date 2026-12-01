@@ -142,15 +142,20 @@ impl NssCache {
     }
 
     /// Resolve only a unique short alias. Qualified names always mean UPNs.
-    pub fn get_upn_by_local_name(&self, alias: &str) -> Option<String> {
+    pub fn get_upn_by_local_name(&self, alias: &str, cn_upn: Option<&str>) -> Option<String> {
         if !crate::config::portable_login_name(alias) {
             return None;
         }
         let conn = self.conn.as_ref()?;
         let mut stmt = conn
-            .prepare("SELECT upn FROM sam_aliases WHERE local_name = ?1 LIMIT 2")
+            .prepare(
+                "SELECT upn FROM sam_aliases WHERE local_name = ?1
+                AND NOT EXISTS (SELECT 1 FROM nss_passwd WHERE name = ?2 COLLATE NOCASE)
+                AND NOT EXISTS (SELECT 1 FROM sam_aliases WHERE upn = ?2)
+                LIMIT 2",
+            )
             .ok()?;
-        let mut rows = stmt.query([alias]).ok()?;
+        let mut rows = stmt.query(params![alias, cn_upn]).ok()?;
         let upn: String = rows.next().ok()??.get(0).ok()?;
         if rows.next().ok()?.is_some() {
             return None;
@@ -301,7 +306,7 @@ mod tests {
         user.sam_account_name = Some("onprem-user".into());
 
         cache.insert_user(&user).unwrap();
-        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
+        assert!(cache.get_upn_by_local_name("onprem-user", None).is_none());
         assert!(cache.get_user(&id).is_none());
         user.cacheable = true;
         cache.insert_user(&user).unwrap();
@@ -355,13 +360,13 @@ mod tests {
         user.sam_account_name = Some("onprem-user".into());
         cache.insert_user(&user).unwrap();
         assert_eq!(
-            cache.get_upn_by_local_name("ONPREM-USER"),
+            cache.get_upn_by_local_name("ONPREM-USER", None),
             Some(user.name.clone())
         );
         assert_eq!(cache.get_user(&Id::Gid(user.uid)).unwrap().name, user.name);
         assert_eq!(cache.get_users()[0].name, user.name);
         assert!(cache
-            .get_upn_by_local_name("onprem-user@example.com")
+            .get_upn_by_local_name("onprem-user@example.com", None)
             .is_none());
 
         // Resolver's offline/expired result evicts NSS data, but its learned
@@ -371,10 +376,12 @@ mod tests {
         cache.insert_user(&user).unwrap();
         assert!(cache.get_user(&Id::Gid(user.uid)).is_none());
         assert_eq!(
-            cache.get_upn_by_local_name("onprem-user"),
+            cache.get_upn_by_local_name("onprem-user", None),
             Some(user.name.clone())
         );
-        assert!(cache.get_upn_by_local_name("untrusted-alias").is_none());
+        assert!(cache
+            .get_upn_by_local_name("untrusted-alias", None)
+            .is_none());
     }
 
     #[test]
@@ -390,17 +397,20 @@ mod tests {
         other.cacheable = true;
         other.sam_account_name = Some("ONPREM-USER".into());
         cache.insert_user(&other).unwrap();
-        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
+        assert!(cache.get_upn_by_local_name("onprem-user", None).is_none());
         other.sam_account_name = None;
         cache.insert_user(&other).unwrap();
         assert_eq!(
-            cache.get_upn_by_local_name("onprem-user"),
+            cache.get_upn_by_local_name("onprem-user", None),
             Some(user.name.clone())
         );
         user.sam_account_name = Some("renamed".into());
         cache.insert_user(&user).unwrap();
-        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
-        assert_eq!(cache.get_upn_by_local_name("renamed"), Some(user.name));
+        assert!(cache.get_upn_by_local_name("onprem-user", None).is_none());
+        assert_eq!(
+            cache.get_upn_by_local_name("renamed", None),
+            Some(user.name)
+        );
     }
 
     #[test]
@@ -412,10 +422,13 @@ mod tests {
         let conn = cache.conn.as_ref().unwrap();
         conn.execute("DROP TABLE sam_aliases", []).unwrap();
         assert_eq!(cache.get_user(&Id::Gid(user.uid)).unwrap().name, user.name);
-        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
+        assert!(cache.get_upn_by_local_name("onprem-user", None).is_none());
         NssCache::create_alias_table(conn).unwrap();
         user.sam_account_name = Some("onprem-user".into());
         cache.insert_user(&user).unwrap();
-        assert_eq!(cache.get_upn_by_local_name("onprem-user"), Some(user.name));
+        assert_eq!(
+            cache.get_upn_by_local_name("onprem-user", None),
+            Some(user.name)
+        );
     }
 }

@@ -391,7 +391,7 @@ impl GroupHooks for HimmelblauGroup {
         if is_local_group(&cfg.map_upn_to_name(&name)) {
             return Response::NotFound;
         }
-        let upn = match cfg.map_name_to_upn(&name) {
+        let upn = match cfg.map_group_name_to_upn(&name) {
             Some(upn) => upn,
             None => return Response::NotFound,
         };
