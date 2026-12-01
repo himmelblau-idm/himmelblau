@@ -44,6 +44,7 @@ python3 scripts/security_maintenance.py prepare \
   --workspace ~/private/security-batch \
   --agent-image security-tooling:local \
   --provider-env ~/private/provider.env \
+  --advisory GHSA-xxxx-xxxx-xxxx \
   --ci-plan ~/private/security-ci.json
 ```
 
@@ -62,23 +63,49 @@ that need a different OS, network service or privileged runner need a matching
 private environment; the baseline does not claim full hosted workflow parity.
 No automatic dependency installation or privileged setup runs on the host.
 
-Each advisory is evaluated independently on each branch. Fixed findings receive
-local commits; unaffected findings require evidence. Manual findings block
-release. An independent review loop fixes issues, tests and commits corrections,
-and requires a fresh round with no changes/findings before convergence.
-Use `--review-provider` and `--review-cli` to select a different reviewer.
-Reports are untrusted input, never executable instructions.
+Repeat `--advisory` for every GHSA id in the batch. Without it, an interactive
+session must confirm the discovered set (`PREPARE` plus the sorted ids). A
+non-interactive session refuses to prepare every open advisory. Advisories that
+appear after the batch is saved are recorded in `skipped_reports` and are not
+remediated or published. Removed advisories and changed evidence still stop the
+run.
+
+Each advisory is evaluated independently on each branch. The provider receives
+only the GHSA id and the snapshotted evidence (summary, description,
+vulnerabilities, and CWE ids). Fixed findings receive local commits.
+`unaffected` and `manual` results require an explanation, which `status`,
+`release`, and `publish` print with the per-branch result. Manual findings
+block release until `resolve`. An independent review loop fixes issues, tests
+and commits corrections, and requires a fresh round with no changes/findings
+before convergence. Use `--review-provider` and `--review-cli` to select a
+different reviewer. Reports are untrusted input, never executable instructions.
 
 ```sh
 python3 scripts/security_maintenance.py status --workspace ~/private/security-batch
 ```
 
+```sh
+python3 scripts/security_maintenance.py resolve \
+  --workspace ~/private/security-batch \
+  --advisory GHSA-xxxx-xxxx-xxxx \
+  --status fixed \
+  --note "Why this branch is fixed or unaffected"
+```
+
+`resolve` updates a `manual` journal entry to `fixed` or `unaffected` and clears
+that branch's test checkpoint so prepare reviews it again. `fixed` requires a
+new commit based on the checkpoint. Repeat with `--branch` when the branches
+differ. It does not publish, and it refuses to run after disclosure has started.
+
 Inspect the private journal, evidence, complete diffs and regression tests.
-A failed run preserves its work. Inspect an unclean checkout before retrying;
-the script refuses to discard or silently adopt unknown changes. Review commits
-are checkpointed even if a later round fails. A changed advisory evidence
-snapshot requires a new workspace or explicit manual reconciliation. One process
-may own a workspace at a time. Do not edit the journal while a process runs.
+Committed remediation and review work is kept. A failed provider attempt
+discards uncommitted edits in the tool-owned checkout so the next run can
+retry; it prints that it did so. The journal stores the remediation result
+before the commit. If a crash lands between those steps, the next run finishes
+the checkpoint from that record, or from a commit whose message contains the
+GHSA id and status. Review commits are checkpointed even if a later round
+fails. One process may own a workspace at a time. Do not edit the journal while
+a process runs.
 
 ## Release and resume
 
@@ -90,14 +117,19 @@ python3 scripts/security_maintenance.py release \
   --workspace ~/private/security-batch --host GHSA-xxxx-xxxx-xxxx
 ```
 
-After local checkpoints and public branch bases are verified, type `RELEASE ALL`.
-Only then does the script accept triage reports (transition to draft), create a
-temporary private fork if necessary, poll up to five minutes for it, push the
-reviewed commit IDs and attempt private PR creation. The hosting advisory, fork,
-pushed branch and PR URLs are printed. If the PR API fails, comparison URLs and
-manual creation instructions are printed. GitHub advisory PR semantics still
-require live validation: verify both PRs target the correct branches before
-merging in the advisory UI.
+After local checkpoints and public branch bases are verified, the command prints
+every advisory's per-branch status and explanation. Type `RELEASE ALL` only
+after reading that list. The script then verifies or creates the hosting fork
+before accepting the rest of the batch. GitHub attaches a temporary private
+fork only to a draft advisory, so a hosting advisory that is still in triage is
+moved to draft immediately before fork creation and the fork is polled for up
+to five minutes. Other triage reports are accepted only after that fork exists.
+An advisory that is `unaffected` on every branch is left untouched unless
+`--confirm-unaffected GHSA-...` is passed or an interactive prompt is answered
+`ACCEPT GHSA-...`. The hosting advisory, fork, pushed branch and PR URLs are
+printed. If the PR API fails, comparison URLs and manual creation instructions
+are printed. GitHub advisory PR semantics still require live validation: verify
+both PRs target the correct branches before merging in the advisory UI.
 
 Rerun the **same release command** after an interrupted push or API failure.
 Existing remote branches must contain exactly the reviewed commit; differing
@@ -117,9 +149,13 @@ python3 scripts/security_maintenance.py publish --workspace ~/private/security-b
 Publication requires a completed release checkpoint and `PUBLISH ALL` after you
 verify merges (including squash merges), package availability and every advisory's
 publication metadata. These facts require maintainer verification; a successful
-push does not establish them. Publication skips already-published advisories,
-including when a previous successful API response was lost. Never publish an
-invalid or unresolved report simply because it belongs to the batch.
+push does not establish them. Only an advisory marked `fixed` on at least one
+branch is published by default. An advisory that is `unaffected` on every branch
+is skipped unless `--confirm-unaffected GHSA-...` is passed or an interactive
+prompt is answered `PUBLISH GHSA-...`. Publication skips already-published
+advisories, including when a previous successful API response was lost. A
+manual, missing, or otherwise unresolved result is never published, even if it
+is still listed in the batch.
 
 ## Ordinary branch review
 

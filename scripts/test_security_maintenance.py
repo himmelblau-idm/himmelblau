@@ -2,9 +2,11 @@
 """Offline workflow tests. Set SECURITY_CONTAINER_TEST_IMAGE for live isolation checks."""
 import copy
 import fcntl
+import io
 import sys
 import json
 import os
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +18,7 @@ import ai_review as ar
 import security_maintenance as sm
 
 KEY = 'GHSA-2345-6789-abcd'
+OTHER = 'GHSA-1111-2222-3333'
 FORK = {'private': True, 'full_name': 'private/fix', 'html_url': 'https://github.com/private/fix'}
 
 
@@ -38,17 +41,34 @@ class Workflow(unittest.TestCase):
                        'state': 'triage', 'temporary_private_fork': FORK, 'html_url': 'https://github.com/advisory'}
         self.current = {KEY: self.report}
         self.a = types.SimpleNamespace(ai_provider='codex', ai_cli=None,
-            review_provider=None, review_cli=None, rounds=3, ci=['true'], host=KEY)
+            review_provider=None, review_cli=None, rounds=3, ci=['true'], host=KEY,
+            advisory=[KEY], confirm_unaffected=(), status=None, note=None, branch=None)
         for branch in sm.BRANCHES:
             init(self.root / branch)
         self.state = {}
         self.addCleanup(patch.stopall)
-        patch.object(sm, 'reports', side_effect=lambda: copy.deepcopy(self.current)).start()
+        patch.object(sm, 'reports', side_effect=self.listed).start()
         patch.object(sm, 'remote_head', side_effect=lambda b: self.base[b]).start()
         self.base = {b: ar.git(self.root / b, 'rev-parse', 'HEAD') for b in sm.BRANCHES}
         patch.object(sm, 'advisory', side_effect=lambda k: copy.deepcopy(self.current[k])).start()
         self.calls = []
         patch.object(sm, 'api', side_effect=self.api).start()
+
+    def listed(self, allow=None):
+        data = copy.deepcopy(self.current)
+        if allow is None:
+            return data
+        missing = [key for key in allow if key not in data]
+        if missing:
+            raise RuntimeError('Advisory not found: ' + ', '.join(missing))
+        return {key: data[key] for key in allow}
+
+    def add_report(self, key, **extra):
+        report = {'ghsa_id': key, 'summary': 'other', 'description': 'other', 'state': 'triage',
+                  'html_url': 'https://github.com/advisory/' + key}
+        report.update(extra)
+        self.current[key] = report
+        return report
 
     def api(self, endpoint, *args, payload=None):
         self.calls.append((endpoint, payload))
@@ -57,11 +77,13 @@ class Workflow(unittest.TestCase):
         if endpoint.endswith('/pulls'):
             return {'html_url': 'https://github.com/private/fix/pull/1'}
         if endpoint.endswith('/forks'):
-            self.report['temporary_private_fork'] = FORK
+            self.current[self.a.host]['temporary_private_fork'] = copy.deepcopy(FORK)
             return None
+        key = endpoint.rstrip('/').split('/')[-1]
+        report = self.current.get(key, self.report)
         if payload and 'state' in payload:
-            self.report['state'] = payload['state']
-        return self.report
+            report['state'] = payload['state']
+        return report
 
     def prepare(self, status='fixed'):
         def fix(path, *args):
@@ -110,6 +132,12 @@ class Workflow(unittest.TestCase):
         self.release()
         self.assertTrue(self.state['release_complete'])
         self.assertEqual(self.state['release'], {})
+        self.assertEqual(self.report['state'], 'triage')
+        with patch('builtins.input', return_value='PUBLISH ALL'):
+            sm.publish(self.root, self.state, self.journal)
+        self.assertEqual(self.report['state'], 'triage')
+        self.assertNotIn(KEY, self.state.get('published', []))
+        self.assertFalse(any(payload == {'state': 'published'} for _, payload in self.calls))
 
     def test_content_change_blocks(self):
         self.prepare()
@@ -339,6 +367,399 @@ else:
         with patch.object(ar, 'CONTAINER_IMAGE', os.environ['SECURITY_CONTAINER_TEST_IMAGE']):
             for provider in ('codex', 'opencode'):
                 self.assertEqual(ar.agent(path, 'synthetic prompt', provider, str(cli)), {'remaining': []})
+
+    def test_mixed_batch_publishes_only_fixes(self):
+        other = self.add_report(OTHER, summary='not affected')
+        self.report['reporter'] = {'login': 'private-user'}
+        self.a.advisory = [KEY, OTHER]
+        def fix(path, prompt, *args):
+            self.assertNotIn('temporary_private_fork', prompt)
+            self.assertNotIn('private-user', prompt)
+            self.assertNotIn(FORK['html_url'], prompt)
+            data = json.loads(prompt.split('Report data:\n', 1)[1])
+            if data['ghsa_id'] == KEY:
+                (path / 'file').write_text('fixed\n')
+                return {'status': 'fixed', 'explanation': 'patched'}
+            self.assertEqual(data['ghsa_id'], OTHER)
+            return {'status': 'unaffected', 'explanation': 'not present'}
+        with patch.object(sm, 'agent', side_effect=fix), patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        self.local_transport()
+        self.release()
+        self.assertEqual(self.report['state'], 'draft')
+        self.assertEqual(other['state'], 'triage')
+        with patch('builtins.input', return_value='PUBLISH ALL'):
+            sm.publish(self.root, self.state, self.journal)
+        self.assertEqual(self.report['state'], 'published')
+        self.assertEqual(other['state'], 'triage')
+        published = [endpoint for endpoint, payload in self.calls if payload == {'state': 'published'}]
+        self.assertEqual(published, [f'repos/{sm.REPO}/security-advisories/{KEY}'])
+
+    def test_fix_on_one_branch_publishes(self):
+        def fix(path, *args):
+            if path.name == 'main':
+                (path / 'file').write_text('fixed\n')
+                return {'status': 'fixed', 'explanation': 'present on main'}
+            return {'status': 'unaffected', 'explanation': 'not in stable'}
+        with patch.object(sm, 'agent', side_effect=fix), patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        self.local_transport()
+        self.release()
+        with patch('builtins.input', return_value='PUBLISH ALL'):
+            sm.publish(self.root, self.state, self.journal)
+        self.assertEqual(self.report['state'], 'published')
+
+    def test_fork_is_ready_before_other_advisories_are_accepted(self):
+        self.add_report(OTHER)
+        self.a.advisory = [KEY, OTHER]
+        self.report['temporary_private_fork'] = None
+        def fix(path, prompt, *args):
+            data = json.loads(prompt.split('Report data:\n', 1)[1])
+            (path / 'file').write_text(data['ghsa_id'] + '\n')
+            return {'status': 'fixed', 'explanation': 'patched ' + data['ghsa_id']}
+        with patch.object(sm, 'agent', side_effect=fix), patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        self.local_transport()
+        self.release()
+        events = []
+        for endpoint, payload in self.calls:
+            if endpoint.endswith('/forks'):
+                events.append('fork')
+            elif payload and payload.get('state') == 'draft':
+                events.append('draft:' + endpoint.rsplit('/', 1)[-1])
+        self.assertEqual(events, ['draft:' + KEY, 'fork', 'draft:' + OTHER])
+
+    def test_publish_never_ships_unresolved(self):
+        self.prepare('manual')
+        self.state['release_complete'] = True
+        with patch('builtins.input', return_value='PUBLISH ALL'), self.assertRaises(RuntimeError):
+            sm.publish(self.root, self.state, self.journal)
+        self.assertNotEqual(self.report['state'], 'published')
+        self.assertFalse(any(payload == {'state': 'published'} for _, payload in self.calls))
+
+    def test_unaffected_opt_in_can_publish(self):
+        self.prepare('unaffected')
+        self.local_transport()
+        self.a.confirm_unaffected = [KEY]
+        self.release()
+        self.assertEqual(self.report['state'], 'draft')
+        with patch('builtins.input', return_value='PUBLISH ALL'):
+            sm.publish(self.root, self.state, self.journal)
+        self.assertEqual(self.report['state'], 'draft')
+        with patch('builtins.input', return_value='PUBLISH ALL'):
+            sm.publish(self.root, self.state, self.journal, confirm_unaffected=[KEY])
+        self.assertEqual(self.report['state'], 'published')
+
+    def test_publish_opt_in_still_requires_draft(self):
+        self.prepare('unaffected')
+        self.state['release_complete'] = True
+        with patch('builtins.input', return_value='PUBLISH ALL'), self.assertRaises(RuntimeError):
+            sm.publish(self.root, self.state, self.journal, confirm_unaffected=[KEY])
+        self.assertEqual(self.report['state'], 'triage')
+        self.assertFalse(self.calls)
+
+    def test_publish_cancel_has_no_mutations(self):
+        self.prepare()
+        self.local_transport()
+        self.release()
+        with patch('builtins.input', return_value='no'), self.assertRaises(RuntimeError):
+            sm.publish(self.root, self.state, self.journal)
+        self.assertEqual(self.report['state'], 'draft')
+        self.assertFalse(any(payload == {'state': 'published'} for _, payload in self.calls))
+
+    def test_interactive_unaffected_confirmation(self):
+        self.prepare('unaffected')
+        self.local_transport()
+        answers = iter(['RELEASE ALL', 'ACCEPT ' + KEY, 'PUBLISH ALL', 'PUBLISH ' + KEY])
+        with patch.object(sys.stdin, 'isatty', return_value=True), \
+             patch('builtins.input', side_effect=lambda prompt: next(answers)):
+            sm.release(self.a, self.root, self.state, self.journal)
+            sm.publish(self.root, self.state, self.journal)
+        self.assertEqual(self.report['state'], 'published')
+
+    def test_release_prompt_lists_explanations(self):
+        self.prepare('unaffected')
+        buf = io.StringIO()
+        with redirect_stdout(buf), patch('builtins.input', return_value='no'), self.assertRaises(RuntimeError):
+            sm.release(self.a, self.root, self.state, self.journal)
+        text = buf.getvalue()
+        self.assertIn(KEY, text)
+        self.assertIn('unaffected', text)
+        self.assertIn('synthetic', text)
+        self.assertFalse(self.calls)
+
+    def test_prepare_requires_explicit_advisory_selection(self):
+        self.a.advisory = None
+        with patch.object(sm, 'reports', side_effect=AssertionError('listed advisories')):
+            with self.assertRaises(RuntimeError) as caught:
+                sm.prepare(self.a, self.root, {}, self.journal)
+        self.assertIn('advisory', str(caught.exception).lower())
+        self.assertFalse(self.journal.exists())
+        prompts = []
+        def answer(prompt):
+            prompts.append(prompt)
+            return 'no'
+        with patch.object(sys.stdin, 'isatty', return_value=True), \
+             patch('builtins.input', side_effect=answer), self.assertRaises(RuntimeError):
+            sm.prepare(self.a, self.root, {}, self.journal)
+        self.assertTrue(any('PREPARE' in prompt and KEY in prompt for prompt in prompts))
+        self.assertFalse(self.journal.exists())
+        def fix(path, *args):
+            (path / 'file').write_text('fixed\n')
+            return {'status': 'fixed', 'explanation': 'ok'}
+        state = {}
+        with patch.object(sys.stdin, 'isatty', return_value=True), \
+             patch('builtins.input', return_value='PREPARE ' + KEY), \
+             patch.object(sm, 'agent', side_effect=fix), \
+             patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, state, self.journal)
+        self.assertIn(KEY, state['reports'])
+
+    def test_new_reports_are_skipped_not_discarded(self):
+        self.prepare()
+        heads = {branch: self.state['branches'][branch]['head'] for branch in sm.BRANCHES}
+        extra = 'GHSA-9999-8888-7777'
+        self.add_report(extra, summary='later')
+        self.a.advisory = None
+        self.prepare()
+        self.assertEqual({branch: self.state['branches'][branch]['head'] for branch in sm.BRANCHES}, heads)
+        self.assertIn(extra, self.state['skipped_reports'])
+        self.assertNotIn(extra, self.state['reports'])
+        self.report['description'] = 'changed'
+        with self.assertRaises(RuntimeError):
+            self.prepare()
+
+    def test_allowlist_ignores_later_advisories(self):
+        self.prepare()
+        self.add_report('GHSA-9999-8888-7777')
+        head = self.state['branches']['main']['head']
+        self.prepare()
+        self.assertEqual(self.state['branches']['main']['head'], head)
+        self.assertEqual(list(self.state['reports']), [KEY])
+
+    def test_removed_advisory_still_blocks(self):
+        self.prepare()
+        head = self.state['branches']['main']['head']
+        del self.current[KEY]
+        self.a.advisory = None
+        with self.assertRaisesRegex(RuntimeError, 'backlog'):
+            self.prepare()
+        self.assertEqual(self.state['branches']['main']['head'], head)
+
+    def test_provider_prompt_is_limited_to_evidence(self):
+        self.report.update(reporter={'login': 'private-user'}, credits=[{'login': 'credited'}],
+                           severity='high', vulnerabilities=[{'package': {'name': 'demo'}}],
+                           cwe_ids=['CWE-79'])
+        prompts = []
+        def fix(path, prompt, *args):
+            prompts.append(prompt)
+            (path / 'file').write_text('fixed\n')
+            return {'status': 'fixed', 'explanation': 'patched'}
+        with patch.object(sm, 'agent', side_effect=fix), patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        data = json.loads(prompts[0].split('Report data:\n', 1)[1])
+        self.assertEqual(set(data), {'cwe_ids', 'description', 'ghsa_id', 'summary', 'vulnerabilities'})
+        self.assertEqual(data['ghsa_id'], KEY)
+        self.assertEqual(data['cwe_ids'], ['CWE-79'])
+        self.assertNotIn('private-user', prompts[0])
+        self.assertNotIn('credited', prompts[0])
+        self.assertNotIn('temporary_private_fork', prompts[0])
+        self.assertNotIn(FORK['html_url'], prompts[0])
+
+    def test_explanation_required_for_unaffected_and_manual(self):
+        cases = (('unaffected', {'status': 'unaffected'}),
+                 ('manual', {'status': 'manual', 'explanation': ' \n '}))
+        for name, payload in cases:
+            with self.subTest(status=name):
+                state = {}
+                journal = self.root / (name + '.json')
+                def bad(path, prompt, *args, payload=payload):
+                    return dict(payload)
+                with patch.object(sm, 'agent', side_effect=bad), self.assertRaises(RuntimeError):
+                    sm.prepare(self.a, self.root, state, journal)
+                self.assertNotIn(KEY, state['branches']['main']['results'])
+                self.assertEqual((self.root / 'main' / 'file').read_text(), 'base\n')
+                self.assertFalse(ar.git(self.root / 'main', 'status', '--porcelain'))
+
+    def test_fixed_explanation_is_optional(self):
+        def fix(path, *args):
+            (path / 'file').write_text('fixed\n')
+            return {'status': 'fixed'}
+        with patch.object(sm, 'agent', side_effect=fix), patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        sm.preflight(self.root, self.state)
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['status'], 'fixed')
+
+    def test_provider_failure_retries_without_losing_later_commits(self):
+        calls = {'n': 0}
+        def flaky(path, *args):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                (path / 'file').write_text('partial\n')
+                (path / 'scratch').write_text('x\n')
+                raise RuntimeError('provider failed')
+            (path / 'file').write_text('fixed\n')
+            return {'status': 'fixed', 'explanation': 'done'}
+        with patch.object(sm, 'agent', side_effect=flaky), patch.object(ar, 'agent', return_value={'remaining': []}):
+            with self.assertRaisesRegex(RuntimeError, 'provider failed'):
+                sm.prepare(self.a, self.root, self.state, self.journal)
+            self.assertFalse((self.root / 'main' / 'scratch').exists())
+            self.assertEqual((self.root / 'main' / 'file').read_text(), 'base\n')
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        self.assertEqual((self.root / 'main' / 'file').read_text(), 'fixed\n')
+        self.assertGreaterEqual(calls['n'], 2)
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['status'], 'fixed')
+
+    def test_intent_is_persisted_before_commit(self):
+        seen = []
+        def fix(path, *args):
+            seen.append(path.name)
+            (path / 'file').write_text('fixed\n')
+            return {'status': 'fixed', 'explanation': 'done'}
+        def explode(path, message):
+            raise RuntimeError('commit crashed')
+        with patch.object(sm, 'agent', side_effect=fix), \
+             patch.object(ar, 'agent', return_value={'remaining': []}), \
+             patch.object(sm, 'commit', side_effect=explode):
+            with self.assertRaisesRegex(RuntimeError, 'commit crashed'):
+                sm.prepare(self.a, self.root, self.state, self.journal)
+        self.assertEqual(self.state['branches']['main']['pending']['result']['explanation'], 'done')
+        self.assertIn(KEY, self.state['branches']['main']['pending']['key'])
+        self.assertTrue(ar.git(self.root / 'main', 'status', '--porcelain'))
+        with patch.object(sm, 'agent', side_effect=fix), patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        self.assertEqual(seen, ['main', 'stable-4.x'])
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['explanation'], 'done')
+        self.assertNotIn('pending', self.state['branches']['main'])
+        self.assertIn('Status: fixed', ar.git(self.root / 'main', 'log', '-1', '--format=%B'))
+        self.assertFalse(ar.git(self.root / 'main', 'status', '--porcelain'))
+
+    def test_commit_checkpoint_can_be_rederived(self):
+        self.prepare()
+        for branch in sm.BRANCHES:
+            job = self.state['branches'][branch]
+            self.assertIn(KEY, ar.git(self.root / branch, 'log', '-1', '--format=%B'))
+            self.assertIn('Status: fixed', ar.git(self.root / branch, 'log', '-1', '--format=%B'))
+            job['head'] = job['base']
+            job['results'] = {}
+            job.pop('pending', None)
+        sm.save(self.journal, self.state)
+        with patch.object(sm, 'agent', side_effect=AssertionError('reran remediation')), \
+             patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        for branch in sm.BRANCHES:
+            result = self.state['branches'][branch]['results'][KEY]
+            self.assertEqual(result['status'], 'fixed')
+            self.assertEqual(result['explanation'], sm.RECOVERED_EXPLANATION)
+            self.assertNotIn('pending', self.state['branches'][branch])
+        sm.preflight(self.root, self.state)
+
+    def test_pending_result_is_kept_when_commit_lands_first(self):
+        self.prepare()
+        for branch in sm.BRANCHES:
+            job = self.state['branches'][branch]
+            parent = ar.git(self.root / branch, 'rev-parse', 'HEAD^')
+            result = job['results'][KEY]
+            job['pending'] = {'key': KEY, 'parent': parent, 'result': result}
+            job['head'] = parent
+            job['results'] = {}
+        sm.save(self.journal, self.state)
+        with patch.object(sm, 'agent', side_effect=AssertionError('reran remediation')), \
+             patch.object(ar, 'agent', return_value={'remaining': []}):
+            sm.prepare(self.a, self.root, self.state, self.journal)
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['explanation'], 'synthetic')
+        self.assertNotIn('pending', self.state['branches']['main'])
+        self.assertEqual(ar.git(self.root / 'main', 'rev-parse', 'HEAD'), self.state['branches']['main']['head'])
+
+    def test_uncommitted_retry_keeps_existing_commits(self):
+        self.prepare()
+        path = self.root / 'main'
+        head = ar.git(path, 'rev-parse', 'HEAD')
+        (path / 'file').write_text('dirty\n')
+        (path / 'extra').write_text('temp\n')
+        self.prepare()
+        self.assertEqual(ar.git(path, 'rev-parse', 'HEAD'), head)
+        self.assertEqual((path / 'file').read_text(), 'fixed\n')
+        self.assertFalse((path / 'extra').exists())
+
+    def test_checkout_initializes_submodules_on_existing_clone(self):
+        sub = self.root / 'lib'
+        parent = self.root / 'feature'
+        init(sub)
+        (sub / 'lib').write_text('lib\n')
+        ar.commit(sub, 'lib')
+        init(parent)
+        ar.git(parent, 'config', 'protocol.file.allow', 'always')
+        subprocess.run(['git', '-C', str(parent), '-c', 'protocol.file.allow=always',
+                        'submodule', 'add', str(sub), 'vendor'], check=True)
+        ar.commit(parent, 'add vendor')
+        subprocess.run(['git', '-C', str(parent), 'submodule', 'deinit', '-f', '--all'], check=True)
+        self.assertFalse((parent / 'vendor' / 'lib').exists())
+        sm.checkout(self.root, 'feature')
+        self.assertEqual((parent / 'vendor' / 'lib').read_text(), 'lib\n')
+        self.assertEqual((parent / 'file').read_text(), 'base\n')
+
+    def test_resolve_manual_result(self):
+        self.prepare('manual')
+        self.a.advisory = [KEY]
+        self.a.status = 'fixed'
+        self.a.note = '   '
+        with self.assertRaises(RuntimeError):
+            sm.resolve(self.a, self.root, self.state, self.journal)
+        self.a.note = 'patched by hand'
+        with self.assertRaises(RuntimeError):
+            sm.resolve(self.a, self.root, self.state, self.journal)
+        for branch in sm.BRANCHES:
+            path = self.root / branch
+            (path / 'file').write_text('manual ' + branch + '\n')
+            ar.commit(path, 'manual ' + branch)
+        sm.resolve(self.a, self.root, self.state, self.journal)
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['status'], 'fixed')
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['explanation'], 'patched by hand')
+        self.assertNotIn('tested', self.state['branches']['main'])
+        self.prepare()
+        sm.preflight(self.root, self.state)
+
+    def test_resolve_one_branch(self):
+        self.prepare('manual')
+        path = self.root / 'main'
+        (path / 'file').write_text('manual\n')
+        ar.commit(path, 'manual')
+        self.a.advisory = [KEY]
+        self.a.branch = 'main'
+        self.a.status = 'unaffected'
+        self.a.note = 'no'
+        with self.assertRaises(RuntimeError):
+            sm.resolve(self.a, self.root, self.state, self.journal)
+        self.a.status = 'fixed'
+        sm.resolve(self.a, self.root, self.state, self.journal)
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['status'], 'fixed')
+        self.assertEqual(self.state['branches']['stable-4.x']['results'][KEY]['status'], 'manual')
+        with self.assertRaises(RuntimeError):
+            sm.preflight(self.root, self.state)
+
+    def test_cli_resolve(self):
+        self.prepare('manual')
+        result = subprocess.run([sys.executable, str(Path(sm.__file__)), 'resolve',
+                                 '--workspace', str(self.root), '--advisory', KEY,
+                                 '--status', 'unaffected', '--note', 'checked upstream'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.journal.read_text())
+        self.assertEqual(saved['branches']['stable-4.x']['results'][KEY]['status'], 'unaffected')
+        self.assertEqual(saved['branches']['stable-4.x']['results'][KEY]['explanation'], 'checked upstream')
+        self.assertNotIn('tested', saved['branches']['main'])
+
+    def test_resolve_refuses_after_disclosure_starts(self):
+        self.prepare()
+        self.local_transport()
+        self.release()
+        self.a.advisory = [KEY]
+        self.a.status = 'unaffected'
+        self.a.note = 'too late'
+        with self.assertRaises(RuntimeError):
+            sm.resolve(self.a, self.root, self.state, self.journal)
+        self.assertEqual(self.state['branches']['main']['results'][KEY]['status'], 'fixed')
 
 
 if __name__ == '__main__':
