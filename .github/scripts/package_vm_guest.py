@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -43,7 +44,11 @@ def enforce_test_policy():
     source.write_text(text)
     subprocess.run(['make', '-f', '/usr/share/selinux/devel/Makefile', 'himmelblaud.pp'], cwd=directory, check=True, timeout=300)
     run('semodule', '-i', directory / 'himmelblaud.pp')
-    run('restorecon', '-RF', '/usr/sbin/himmelblaud', '/usr/sbin/himmelblaud_tasks', '/etc/himmelblau', '/var/lib/himmelblaud', '/var/cache/himmelblaud')
+    paths = [Path(shutil.which(name)).resolve() for name in ('himmelblaud', 'himmelblaud_tasks')]
+    paths += [Path(p) for p in ('/etc/himmelblau', '/usr/lib/himmelblau', '/run/himmelblaud',
+                               '/var/lib/himmelblaud', '/var/cache/himmelblaud',
+                               '/var/cache/nss-himmelblau', '/var/cache/himmelblau-policies') if Path(p).exists()]
+    run('restorecon', '-RF', *paths)
 
 
 def policy_checks(target):
@@ -54,7 +59,10 @@ def policy_checks(target):
         profiles = Path('/sys/kernel/security/apparmor/profiles').read_text()
         if 'himmelblau-orchestrator-container (enforce)' not in profiles.splitlines():
             raise RuntimeError('Packaged AppArmor profile is not loaded in enforce mode')
-        run('aa-exec', '-p', 'himmelblau-orchestrator-container', '--', '/usr/bin/true')
+        context = smoke.command('aa-exec', '-p', 'himmelblau-orchestrator-container',
+                                '--', '/usr/bin/cat', '/proc/self/attr/current').stdout.strip()
+        if context != 'himmelblau-orchestrator-container (enforce)':
+            raise RuntimeError('Probe process did not enter the packaged AppArmor profile: ' + context)
 
 
 def no_policy_denials(since):
@@ -86,11 +94,6 @@ def prepare(target):
         run('apt-get', 'update')
         run('env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-y', '--no-install-recommends', 'python3', 'tpm2-tools', 'apparmor', 'apparmor-utils', *packages, timeout=900)
     run('systemctl', 'stop', *smoke.SERVICES)
-    if fmt == 'rpm':
-        enforce_test_policy()
-    else:
-        # Installation warnings must not hide a parser failure.
-        run('apparmor_parser', '-r', '/etc/apparmor.d/himmelblau-orchestrator-container')
     if not Path('/dev/tpmrm0').exists():
         raise RuntimeError('QEMU did not expose a TPM resource-manager device')
     run('tpm2_getcap', '-T', 'device:/dev/tpmrm0', 'properties-fixed')
@@ -99,12 +102,17 @@ def prepare(target):
     run('systemctl', 'start', *smoke.SERVICES)
     smoke.healthy()
     smoke.nss()
-    policy_checks(target)
+    before = persistent()
     run('systemctl', 'restart', *smoke.SERVICES)
     smoke.healthy()
-    STATE.write_text(json.dumps({'persistent': persistent(), 'since': since}))
+    if not preserved(before, persistent()):
+        raise RuntimeError('TPM-backed daemon state did not survive service restart')
+    STATE.write_text(json.dumps({'persistent': before, 'since': since}))
     STATE.chmod(0o600)
-    no_policy_denials(since)
+    print('TPM-backed state survived service restart', flush=True)
+
+
+def lifecycle(target):
     # Real user-manager execution enables the existing opt-in lifecycle suite.
     run('loginctl', 'enable-linger', 'ci')
     uid = smoke.command('id', '-u', 'ci').stdout.strip()
@@ -120,9 +128,22 @@ def verify(target):
     run('tpm2_getcap', '-T', 'device:/dev/tpmrm0', 'properties-fixed')
     if not preserved(json.loads(STATE.read_text())['persistent'], persistent()):
         raise RuntimeError('TPM-backed daemon state did not survive reboot')
+    print('TPM-backed services passed after reboot', flush=True)
+
+
+def strict_policy(target):
+    since = int(time.time())
+    if target == 'fedora44':
+        run('systemctl', 'stop', *smoke.SERVICES)
+        enforce_test_policy()
+    else:
+        run('apparmor_parser', '-r', '/etc/apparmor.d/himmelblau-orchestrator-container')
+    run('systemctl', 'restart', *smoke.SERVICES)
+    smoke.healthy()
+    smoke.nss()
     policy_checks(target)
-    no_policy_denials(json.loads(STATE.read_text())['since'])
-    print('TPM-backed services and policy checks passed after reboot', flush=True)
+    no_policy_denials(since)
+    print('Strict policy checks passed', flush=True)
 
 
 if __name__ == '__main__':
@@ -131,5 +152,10 @@ if __name__ == '__main__':
         prepare(target)
     elif action == 'verify':
         verify(target)
+    elif action == 'policy':
+        strict_policy(target)
+    elif action == 'lifecycle':
+        lifecycle(target)
     else:
         raise ValueError('Unknown VM probe')
+

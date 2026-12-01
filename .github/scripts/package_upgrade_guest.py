@@ -4,6 +4,7 @@
 No enrollment or authenticated-user fixture is created. The persistent HSM key,
 PIN and unauthenticated identity mapping are checked, not cached user logins.
 """
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -37,7 +38,7 @@ def identity():
 
 
 def persistent():
-    with sqlite3.connect(f'file:{DB}?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect(f'file:{DB}?mode=ro', uri=True)) as db:
         if db.execute('PRAGMA integrity_check').fetchone() != ('ok',):
             raise RuntimeError('Cache database integrity check failed')
         # Startup keys live in hsm_int_t. Tagged enrollment keys in hsm_data_t
@@ -119,4 +120,5 @@ if __name__ == '__main__':
         verify(scenario == 'disabled', sys.argv[3])
     else:
         raise ValueError('Unknown upgrade action')
+
 
