@@ -377,6 +377,10 @@ macro_rules! tpm_machine_key {
 }
 
 /// Loads a domain's confidential-client credentials before performing TPM operations.
+///
+/// The keystore trait only exposes `write_keystore`. The transaction in this
+/// function is a read of the credential tags and is dropped uncommitted on
+/// purpose, so the DB writer is not held across the TPM unseal.
 pub async fn confidential_client_creds<D: crate::db::KeyStore + Sync>(
     hsm: &mut kanidm_hsm_crypto::provider::BoxedDynTpm,
     keystore: &D,

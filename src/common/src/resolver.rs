@@ -60,6 +60,9 @@ const NXCACHE_SIZE: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 const UNREACHABLE_RETRY: Duration = Duration::from_secs(15);
 const BUSY_REFRESH_RETRY: Duration = Duration::from_secs(1);
 const BACKGROUND_REFRESH_ADMISSION_DELAY: Duration = Duration::from_millis(100);
+// The high bit is the background-refresh holder. The low bits count PAM
+// waiters and cannot reach the flag: a background holder clears only that
+// bit with `fetch_and(PAM_WAITERS_MASK)`.
 const BACKGROUND_REFRESH_IN_PROGRESS: usize = 1 << (usize::BITS - 1);
 const PAM_WAITERS_MASK: usize = BACKGROUND_REFRESH_IN_PROGRESS - 1;
 
@@ -4244,6 +4247,11 @@ where
         }
         loop {
             let hsm = self.hsm.lock().await;
+            // Hold this read lock across the provider call and the cache commit
+            // so invalidate() cannot clear the cache between the response and
+            // the write. tokio's RwLock is write-preferring, so once an
+            // invalidation is queued every other refresh takes the path below
+            // and waits behind this provider call.
             if let Ok(_cache_guard) = self.identity_cache_lock.try_read() {
                 return self
                     .refresh_usertoken_locked(account_id, token, &mut refresh, hsm)
