@@ -70,7 +70,30 @@ if selinux_configured; then
             systemctl stop himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket >/dev/null 2>&1 || :
             systemctl reset-failed himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket >/dev/null 2>&1 || :
           fi
-          systemctl restart himmelblaud.service himmelblaud-tasks.service >/dev/null 2>&1 || :
+          # A fresh daemon install can exhaust systemd's start limits before
+          # this package loads the policy and labels StateDirectory=. Clear the
+          # failed dependency chain now that those prerequisites are satisfied.
+          # Enablement is not permission to start a unit an administrator
+          # stopped. Restart a unit only when it is active, failed (the fresh
+          # start-limit case above), or listed by the daemon package because
+          # that package deferred its first start until this policy loaded.
+          hb_deferred=/run/himmelblau-selinux-deferred-start
+          set --
+          for unit in himmelblaud.service himmelblaud-tasks.service; do
+            if [ -f "$hb_deferred" ] && grep -qx "$unit" "$hb_deferred"; then
+              set -- "$@" "$unit"
+            elif systemctl is-active --quiet "$unit" 2>/dev/null; then
+              set -- "$@" "$unit"
+            elif systemctl is-failed --quiet "$unit" 2>/dev/null; then
+              set -- "$@" "$unit"
+            fi
+          done
+          # Snapshot failed units before reset-failed clears their state.
+          systemctl reset-failed himmelblau-hsm-pin-init.service himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket himmelblaud.service himmelblaud-tasks.service >/dev/null 2>&1 || :
+          rm -f "$hb_deferred"
+          if [ "$#" -gt 0 ]; then
+            systemctl restart "$@" >/dev/null 2>&1 || :
+          fi
         fi
 
         echo "SELinux policy module installed successfully"

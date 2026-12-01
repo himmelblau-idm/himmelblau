@@ -42,16 +42,19 @@ class SmokeTests(unittest.TestCase):
         with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, valid)):
             guest.nss()
 
-    def test_stable_pr_only_and_exact_two_targets(self):
+    def test_triggers_keep_credentials_out_of_untrusted_events(self):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
-        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request'])
-        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['stable-2.x, stable-3.x, stable-4.x'])
+        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch', 'schedule'])
+        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x'])
         self.assertIn('target: [ubuntu26.04, fedora44]', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('persist-credentials: false', workflow)
-        self.assertNotIn('secrets.', workflow)
+        self.assertNotIn('pull_request_target', workflow)
+        self.assertNotIn('secrets.', workflow.split('  upgrade:', 1)[0])
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', workflow)
+        self.assertIn('secrets.CLOUDSMITH_ENTITLEMENT_TOKEN', workflow)
         self.assertEqual(set(smoke.TARGETS), {'ubuntu26.04', 'fedora44'})
 
     def test_current_generator_supports_both_images(self):
@@ -144,5 +147,3 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-

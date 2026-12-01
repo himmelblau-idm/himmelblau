@@ -17,6 +17,7 @@ Removes the temporary unit, home, alias and prefixes on completion.
 """
 
 import argparse
+import ctypes
 from contextlib import contextmanager
 import json
 import os
@@ -70,6 +71,65 @@ def require_home_prefix(prefix):
                          "and restorecon it first; see home_prefix documentation")
 
 
+@contextmanager
+def fixture_socket_permission():
+    """Let only the unconfined fixture create sockets labeled like the daemon.
+
+    setsockcreatecon does not authorize the subsequent socket operations.
+    Install a temporary module for the Python server only, with no additional
+    permissions for any shipped daemon domain. The task still exercises the
+    packaged task-to-daemon connectto and home-creation permissions.
+    """
+    if ':unconfined_t:' not in Path('/proc/self/attr/current').read_text():
+        raise RuntimeError('Run the synthetic server from unconfined_t in the disposable VM')
+    with tempfile.TemporaryDirectory(prefix='himmelblau_home_fixture_') as directory:
+        name = Path(directory).name
+        source = Path(directory) / (name + '.cil')
+        source.write_text(
+            '(allow unconfined_t himmelblaud_t (unix_stream_socket '
+            '(create bind listen accept read write getattr getopt setopt shutdown)))\n'
+        )
+        installed = False
+        try:
+            subprocess.run(['semodule', '-i', str(source)], check=True, timeout=COMMAND_TIMEOUT)
+            installed = True
+            yield
+        finally:
+            # Even a timed-out installation may have committed. Cleanup must
+            # not replace the original failure, but a normal exit checks it.
+            import sys
+            failed = sys.exc_info()[0] is not None
+            try:
+                subprocess.run(['semodule', '-r', name], check=installed and not failed,
+                               timeout=COMMAND_TIMEOUT)
+            except (OSError, subprocess.SubprocessError):
+                if not failed:
+                    raise
+
+
+@contextmanager
+def daemon_peer_socket():
+    """Label the synthetic server like the real daemon the task connects to.
+
+    Only this socket gets the label; the Python fixture remains unconfined.
+    Otherwise strict policy correctly refuses a task-to-unconfined connection.
+    """
+    selinux = ctypes.CDLL('libselinux.so.1', use_errno=True)
+    selinux.setsockcreatecon.argtypes = [ctypes.c_char_p]
+    selinux.setsockcreatecon.restype = ctypes.c_int
+    context = b'system_u:system_r:himmelblaud_t:s0'
+    with fixture_socket_permission():
+        if selinux.setsockcreatecon(context) != 0:
+            raise OSError(ctypes.get_errno(), 'Cannot label the synthetic daemon socket')
+        try:
+            server = socket.socket(socket.AF_UNIX)
+        finally:
+            if selinux.setsockcreatecon(None) != 0:
+                raise OSError(ctypes.get_errno(), 'Cannot reset socket creation context')
+        with server:
+            yield server
+
+
 def test_home_prefix(prefix):
     """Create a home through the real task domain and verify its copied fixture."""
     require_home_prefix(prefix)
@@ -103,7 +163,7 @@ def test_home_prefix(prefix):
                         str(configuration), str(empty)], check=True, timeout=COMMAND_TIMEOUT)
         subprocess.run(["chcon", "-R", "-t", "etc_t", str(skeleton)], check=True,
                        timeout=COMMAND_TIMEOUT)
-        with socket.socket(socket.AF_UNIX) as server, (root / "log").open("w") as log:
+        with daemon_peer_socket() as server, (root / "log").open("w") as log:
             server.bind(str(endpoint))
             server.listen(1)
             server.settimeout(20)
@@ -194,6 +254,15 @@ def test_home_prefix(prefix):
                 print("restorecon dry-run:",
                       "corrections required" if changes else "no corrections", flush=True)
             finally:
+                # Preserve the useful failure details before TemporaryDirectory
+                # removes the private fixture and systemd collects the unit.
+                log.flush()
+                print((root / "log").read_text(), flush=True)
+                try:
+                    subprocess.run(["journalctl", "--no-pager", "-u", unit], check=False,
+                                   timeout=COMMAND_TIMEOUT)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    print("Could not collect fixture journal:", error, flush=True)
                 try:
                     subprocess.run(["systemctl", "stop", unit], check=False,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
