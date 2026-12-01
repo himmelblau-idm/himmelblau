@@ -1,9 +1,15 @@
 # Authentication smoke tests
 
-`authentication-smoke.yml` builds the PR's normal packages and installs the daemon,
+`package-smoke.yml` builds the PR's normal packages once per distribution for
+PRs targeting `main`, `stable-2.x`, `stable-3.x`, or `stable-4.x`. It installs the daemon,
 NSS and PAM modules, session broker and `linux-entra-sso` in a disposable systemd
 container on Ubuntu 26.04 and Fedora 44. No Microsoft account, tenant, TAP, CI
 secret, developer Cargo feature or authentication bypass is needed.
+
+The same five candidate packages first run through the basic service/NSS probe,
+then normal and fallback authentication in separate fresh guests. The basic
+probe retains external networking for its live, unauthenticated NSS lookup;
+authentication guests disconnect external networking before fixture setup.
 
 Run the orchestration checks with Python 3:
 
@@ -109,8 +115,8 @@ assertions; do not make unknown requests succeed to keep the test green.
 
 ## Provisioning scenarios
 
-CI builds the packages once per distribution, then runs `normal` and `fallback`
-in separate fresh guests. Normal provisioning has no injected token failure;
+CI builds the packages once per distribution, then runs `basic`, `normal` and
+`fallback` in separate fresh guests. Normal provisioning has no injected token failure;
 fallback deliberately rejects post-provision PRT reuse to require a registered
 Hello assertion. To run either explicitly, append
 `--authentication-scenario normal` or `--authentication-scenario fallback` to

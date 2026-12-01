@@ -103,13 +103,15 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
     context.mkdir()
     (context / "Containerfile").write_text(runtime_containerfile(target, authentication))
     packages = sorted(artifacts.glob("*." + fmt))
-    wanted = AUTH_PACKAGES if authentication else PACKAGES
     if authentication and not (artifacts / "blaud").is_file():
         raise ValueError("Missing CI-only blaud executable")
-    if len(packages) != len(wanted):
+    # The basic probe can reuse the five-package authentication build. Install
+    # that same set in a fresh guest, without enrollment or fixture setup.
+    allowed_counts = {len(AUTH_PACKAGES)} if authentication else {len(PACKAGES), len(AUTH_PACKAGES)}
+    if len(packages) not in allowed_counts:
         if authentication:
             raise ValueError("Expected exactly the five authentication candidate packages")
-        raise ValueError("Expected exactly the two candidate packages")
+        raise ValueError("Expected exactly the two candidate packages or the five authentication candidate packages")
     try:
         run("podman", "build", "-t", image, context)
         run("podman", "run", "--detach", "--name", name, "--privileged", "--systemd=always", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", "/run/lock", "-v", str(artifacts) + ":/packages:ro", "-v", str(ROOT / '.github/scripts') + ":/smoke:ro", image)
@@ -155,8 +157,7 @@ def main():
         build(args.target, artifacts, args.authentication)
     else:
         diagnostics = (ROOT / "smoke-diagnostics").resolve()
-        if args.authentication:
-            diagnostics /= args.authentication_scenario
+        diagnostics /= args.authentication_scenario if args.authentication else "basic"
         smoke(args.target, artifacts, diagnostics, args.authentication, args.authentication_scenario)
 
 

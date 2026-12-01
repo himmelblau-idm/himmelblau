@@ -111,17 +111,58 @@ class SmokeTests(unittest.TestCase):
         with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, valid)):
             guest.nss()
 
-    def test_stable_pr_only_and_exact_two_targets(self):
+    def test_main_and_stable_share_one_build_for_all_smoke_scenarios(self):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
-        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request'])
-        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['stable-2.x, stable-3.x, stable-4.x'])
+        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch'])
+        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x'])
         self.assertIn('target: [ubuntu26.04, fedora44]', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('persist-credentials: false', workflow)
         self.assertNotIn('secrets.', workflow)
         self.assertEqual(set(smoke.TARGETS), {'ubuntu26.04', 'fedora44'})
+        self.assertEqual(workflow.count('package_smoke.py build '), 1)
+        self.assertIn("build '${{ matrix.target }}' --authentication", workflow)
+        self.assertIn("smoke '${{ matrix.target }}'\n", workflow)
+        self.assertIn('for scenario in normal fallback; do', workflow)
+        self.assertIn('--authentication --authentication-scenario "$scenario"', workflow)
+        self.assertFalse((smoke.ROOT / '.github/workflows/authentication-smoke.yml').exists())
+
+    def test_basic_and_authentication_reuse_the_same_candidate_packages(self):
+        for target, (_, _, fmt) in smoke.TARGETS.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                artifacts = root / 'packages'
+                artifacts.mkdir()
+                (artifacts / 'blaud').write_bytes(b'CI executable')
+                expected = sorted('/packages/' + name + '.' + fmt for name in smoke.AUTH_PACKAGES)
+                for path in expected:
+                    (artifacts / Path(path).name).write_bytes(b'candidate')
+                for scenario in ('basic', 'normal', 'fallback'):
+                    with patch.object(smoke, 'run') as run, patch.object(smoke.subprocess, 'run'):
+                        smoke.smoke(target, artifacts, root / scenario,
+                                    authentication=scenario != 'basic',
+                                    authentication_scenario='fallback' if scenario == 'basic' else scenario)
+                    calls = [c.args for c in run.call_args_list]
+                    install = next(c for c in calls if 'apt-get' in c or 'dnf' in c)
+                    self.assertEqual([p for p in install if str(p).startswith('/packages/')], expected)
+                    self.assertEqual(sum(c[:2] == ('podman', 'run') for c in calls), 1)
+                    self.assertEqual(calls[-1][:3], ('podman', 'rm', '--force'))
+                    self.assertEqual(any('/smoke/auth_smoke_setup.py' in c for c in calls), scenario != 'basic')
+                    self.assertEqual(any('/smoke/package_smoke_guest.py' in c and 'services' in c for c in calls), scenario == 'basic')
+
+    def test_basic_rejects_incomplete_shared_package_sets(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke, 'run') as run:
+            root = Path(tmp)
+            for count in (1, 3, 4, 6):
+                artifacts = root / str(count)
+                artifacts.mkdir()
+                for index in range(count):
+                    (artifacts / f'candidate-{index}.deb').write_bytes(b'candidate')
+                with self.assertRaisesRegex(ValueError, 'candidate packages'):
+                    smoke.smoke('ubuntu26.04', artifacts, root / f'logs-{count}')
+            run.assert_not_called()
 
     def test_current_generator_supports_both_images(self):
         generator = smoke.load_generator(smoke.ROOT / 'scripts/gen_dockerfiles.py')
