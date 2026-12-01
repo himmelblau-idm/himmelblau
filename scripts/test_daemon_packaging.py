@@ -140,7 +140,8 @@ class DaemonPackagingTests(unittest.TestCase):
 
     def run_script(self, name, *arguments, **environment):
         source = SCRIPTS / name if name != "selinux-postinst" else SCRIPTS.parents[1] / "selinux/scripts/postinst"
-        text = source.read_text()
+        text = source.read_text().replace('. /usr/lib/himmelblau/service-state.sh',
+                                          (SCRIPTS.parent / 'service-state.sh').read_text())
         text = text.replace("/usr/share/selinux/packages/himmelblaud", str(self.root / "selinux"))
         text = text.replace("/usr/share/selinux/devel/Makefile", str(self.root / "Makefile"))
         text = text.replace("/etc/selinux/config", str(self.root / "selinux-config"))
@@ -663,14 +664,17 @@ class DaemonPackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
 
-    def test_restart_helpers_do_not_drift_between_rpm_hooks(self):
-        import re
-        hooks = [(SCRIPTS / hook).read_text() for hook in ('postinst', 'posttrans')]
-        for name in ('policy_forbids_action', 'install_runtime_daemon_override_without_upholds',
-                     'clear_runtime_daemon_override', 'restart_preserving_inactive_units'):
-            pattern = rf'(?m)^{name}\(\) \{{\n.*?^\}}'
-            self.assertEqual(re.search(pattern, hooks[0], re.S).group(),
-                             re.search(pattern, hooks[1], re.S).group(), name)
+    def test_both_hooks_source_the_packaged_service_helpers(self):
+        import tomllib
+        metadata = tomllib.loads((SCRIPTS.parent / 'Cargo.toml').read_text())['package']['metadata']
+        asset = ['service-state.sh', 'usr/lib/himmelblau/service-state.sh', '644']
+        self.assertIn(asset, metadata['deb']['assets'])
+        self.assertIn({'source': 'service-state.sh', 'dest': '/usr/lib/himmelblau/service-state.sh',
+                       'mode': '644'}, metadata['generate-rpm']['assets'])
+        for hook in ('postinst', 'posttrans'):
+            text = (SCRIPTS / hook).read_text()
+            self.assertIn('. /usr/lib/himmelblau/service-state.sh', text)
+            self.assertNotIn('restart_preserving_inactive_units() {', text)
 
     def test_config_recovery_keeps_existing_try_restart(self):
         saved = Path(str(self.config) + ".rpmsave")
