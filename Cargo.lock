@@ -3727,8 +3727,8 @@ dependencies = [
  "himmelblau_unix_common",
  "libc",
  "libnss",
- "tracing",
  "serde_json",
+ "tracing",
  "uuid",
 ]
 
