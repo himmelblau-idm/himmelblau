@@ -3493,7 +3493,16 @@ where
                 self.set_nxcache(account_id).await;
                 Ok(None)
             }
-            Ok(UserTokenState::Rejected) => Ok(None),
+            // Entra, OIDC, and Okta return Rejected only when expected_identity
+            // is Some. Unguarded NSS refresh passes None, so this None is not
+            // "user absent" for an ordinary lookup.
+            Ok(UserTokenState::Rejected) => {
+                debug_assert!(
+                    expected_identity.is_some(),
+                    "Rejected without an expected identity would hide an NSS user"
+                );
+                Ok(None)
+            }
             Ok(UserTokenState::UseCached) => Ok(token),
             Err(err @ IdpError::NotFound { .. }) => {
                 // NSS may ask for local or unknown identities outside the provider.
