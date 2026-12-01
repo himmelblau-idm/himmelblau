@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Exercise installed PAM, NSS, daemon, broker and native SSO host against fake Entra."""
+
+import ctypes as C
+import ctypes.util
+import base64
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlencode
+import pwd
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+# The configuration comes from the pinned Mittelblau backend via `blaud pki`.
+_FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
+DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
+    _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
+from package_smoke_guest import command, wait_for, ready
+from auth_smoke_assertions import assert_pam_result, assert_new_events
+
+PIN = "58294716"
+
+
+def control(path, value=None):
+    # The test-only endpoints are reachable solely inside the disposable guest.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request("https://" + HOSTS[0] + path,
+                                     data=None if value is None else json.dumps(value).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with opener.open(request, timeout=10) as response:
+        return json.load(response)
+
+
+def events():
+    return [e["event"] for e in control("/__events")]
+
+
+def pam(responses, success=True, account=USER):
+    """Use libpam and the installed module; abort unexpected conversations."""
+    class Message(C.Structure):
+        _fields_ = [("style", C.c_int), ("text", C.c_char_p)]
+
+    class Response(C.Structure):
+        _fields_ = [("text", C.c_void_p), ("code", C.c_int)]
+
+    Callback = C.CFUNCTYPE(C.c_int, C.c_int, C.POINTER(C.POINTER(Message)),
+                          C.POINTER(C.POINTER(Response)), C.c_void_p)
+
+    class Conversation(C.Structure):
+        _fields_ = [("callback", Callback), ("data", C.c_void_p)]
+
+    libc = C.CDLL(ctypes.util.find_library("c"))
+    libc.calloc.argtypes, libc.calloc.restype = [C.c_size_t, C.c_size_t], C.c_void_p
+    libc.strdup.argtypes, libc.strdup.restype = [C.c_char_p], C.c_void_p
+    libc.free.argtypes = [C.c_void_p]
+    pending = iter(responses)
+    prompts = []
+    notices = []
+    errors = []
+    cancelled_after_denial = []
+
+    @Callback
+    def converse(count, messages, reply, _):
+        allocated = libc.calloc(count, C.sizeof(Response))
+        output = C.cast(allocated, C.POINTER(Response))
+        try:
+            for i in range(count):
+                msg = messages[i].contents
+                if msg.style in (1, 2):
+                    prompt = msg.text.decode()
+                    prompts.append(prompt)
+                    answer = next(pending, None)
+                    if answer is None and not success:
+                        # The packaged PAM module retries after a denial. End
+                        # that conversation only after observing the denial.
+                        assert any(any(word in text.lower() for word in ("failed", "incorrect", "invalid", "denied"))
+                                   for text in notices), "retry without an authentication denial"
+                        cancelled_after_denial.append(True)
+                        for j in range(count):
+                            libc.free(output[j].text)
+                        libc.free(allocated)
+                        return 19
+                    assert answer is not None, "unexpected extra PAM prompt"
+                    expected, value = answer
+                    matches = expected.lower() in prompt.lower()
+                    if expected == "Temporary Access Pass" and prompt.strip() == "Code:":
+                        matches = any(expected in text for text in notices)
+                    assert matches, "unexpected PAM prompt: " + prompt
+                    output[i].text = libc.strdup(value.encode())
+                else:
+                    assert msg.style in (3, 4)
+                    notices.append(msg.text.decode())
+            reply[0] = output
+            return 0
+        except Exception as error:
+            errors.append(type(error).__name__)
+            for i in range(count):
+                libc.free(output[i].text)
+            libc.free(allocated)
+            return 19
+
+    lib = C.CDLL(ctypes.util.find_library("pam"))
+    lib.pam_start.argtypes = [C.c_char_p, C.c_char_p, C.POINTER(Conversation), C.POINTER(C.c_void_p)]
+    for name in ("pam_authenticate", "pam_acct_mgmt", "pam_end"):
+        getattr(lib, name).argtypes = [C.c_void_p, C.c_int]
+    handle = C.c_void_p()
+    conv = Conversation(converse, None)
+    assert lib.pam_start(b"himmelblau-ci", account.encode(), C.byref(conv), C.byref(handle)) == 0
+    try:
+        result = lib.pam_authenticate(handle, 0)
+        denied = any(any(word in text.lower() for word in ("failed", "incorrect", "invalid", "denied"))
+                     for text in notices)
+        assert_pam_result(result, success, denied, bool(cancelled_after_denial))
+        assert not errors, "unexpected PAM conversation: " + repr(prompts)
+        assert next(pending, None) is None, "PAM did not consume expected prompts"
+        if success:
+            assert lib.pam_acct_mgmt(handle, 0) == 0
+    finally:
+        lib.pam_end(handle, 0)
+
+
+def native_read(process):
+    def exact(length):
+        result = b""
+        deadline = time.monotonic() + 60
+        while len(result) < length:
+            assert time.monotonic() < deadline, "native messaging timeout"
+            readable, _, _ = select.select([process.stdout], [], [], 1)
+            if readable:
+                chunk = os.read(process.stdout.fileno(), length - len(result))
+                assert chunk, "native messaging host closed its output"
+                result += chunk
+        return result
+    length, = struct.unpack("<I", exact(4))
+    assert 0 < length < 1024 * 1024
+    return json.loads(exact(length))
+
+
+def native(process, method, **args):
+    payload = json.dumps(dict(command=method, **args)).encode()
+    process.stdin.write(struct.pack("<I", len(payload)) + payload)
+    process.stdin.flush()
+    response = native_read(process)
+    assert response["command"] == method
+    return response["message"]
+
+
+def broker_token(request):
+    """Call the daemon directly so native-host account filtering cannot mask it."""
+    assert os.geteuid() == pwd.getpwnam(USER).pw_uid != 0
+    payload = {"acquireTokenSilently": ["0.0", "ci-account-boundary", json.dumps(request)]}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(30)
+        stream.connect("/run/himmelblaud/broker_sock")
+        stream.sendall(json.dumps(payload).encode())
+        response = b""
+        while len(response) < 1024 * 1024:
+            chunk = stream.recv(4096)
+            assert chunk, "broker closed without a complete response"
+            response += chunk
+            try:
+                return json.loads(response)["brokerTokenResponse"]
+            except json.JSONDecodeError:
+                pass
+        raise AssertionError("broker response exceeds size limit")
+
+
+def sso_child(expect_failure=False):
+    assert os.geteuid() == pwd.getpwnam(USER).pw_uid != 0
+    broker = subprocess.Popen(["/usr/sbin/himmelblau_broker"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    host = None
+    try:
+        # Wait for the real broker to own its D-Bus name.
+        wait_for(lambda: command("dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus",
+                                 "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner",
+                                 "string:com.microsoft.identity.broker1").stdout.find("boolean true") >= 0, seconds=30)
+        host = subprocess.Popen(["linux-entra-sso"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, bufsize=0)
+        assert native_read(host)["command"] == "brokerStateChanged"
+        accounts = native(host, "getAccounts")["accounts"]
+        assert len(accounts) == 1
+        account = accounts[0]
+        assert account["username"].lower() == USER and account["localAccountId"] == OID
+        assert account["realm"] == TENANT and account["environment"] == HOSTS[0]
+        before = events()
+        token = native(host, "acquireTokenSilently", account=account, scopes=["https://graph.microsoft.com/.default"])
+        if expect_failure:
+            failure = token.get("brokerTokenResponse", token)
+            assert "error" in failure and not failure.get("accessToken")
+            return
+        assert_new_events(before, events(), ["prt_access_token"])
+        token = token["brokerTokenResponse"]
+        assert token.get("accessToken"), "broker returned no access token"
+        claims = json.loads(base64.urlsafe_b64decode(token["accessToken"].split(".")[1] + "=="))
+        assert claims["tid"] == TENANT and claims["upn"] == USER
+        assert claims["aud"] == "https://graph.microsoft.com"
+        for nonce in (None, "ci-cookie-nonce+escaped/value"):
+            url = "https://" + HOSTS[0] + "/"
+            if nonce:
+                url += "?" + urlencode({"sso_nonce": nonce})
+            cookie = native(host, "acquirePrtSsoCookie", account=account, ssoUrl=url)
+            assert cookie["cookieName"] == "x-ms-RefreshTokenCredential"
+            assert control("/__cookie", dict(cookie=cookie["cookieContent"], nonce=nonce))["verified"]
+        wrong = dict(account, username="other@" + DOMAIN)
+        denied = native(host, "acquireTokenSilently", account=wrong)
+        assert "error" in denied and not denied.get("accessToken")
+        request = dict(account=account, authParameters=dict(
+            account=account, requestedScopes=["https://graph.microsoft.com/.default"],
+            clientId="d7b530a4-7680-4c23-a8bf-c52c121d2e87",
+            redirectUri="https://login.microsoftonline.com/common/oauth2/nativeclient"))
+        assert broker_token(request).get("accessToken"), "same-account broker control failed"
+        # Check both username locations independently under the same peer UID.
+        for cross_account in (dict(request, account=wrong),
+                              dict(request, authParameters=dict(request["authParameters"], account=wrong))):
+            denied = broker_token(cross_account)
+            assert not denied.get("accessToken")
+            assert denied["error"]["context"] == "Invalid request for user!", "unexpected broker denial"
+    finally:
+        for process in (host, broker):
+            if process:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def sso(expect_failure=False):
+    args = ["runuser", "-u", USER, "--", "dbus-run-session", "--", "python3", __file__, "sso-child"]
+    if expect_failure:
+        args.append("failure")
+    result = command(*args, timeout=180, check=False)
+    if result.returncode:
+        raise RuntimeError("SSO child failed:\n" + result.stderr)
+
+
+def main():
+    if sys.argv[1] == "sso-child":
+        sso_child(len(sys.argv) > 2)
+        return
+    scenario = sys.argv[2] if len(sys.argv) > 2 else "fallback"
+    assert scenario in ("normal", "fallback"), "unknown authentication scenario"
+    os.environ["LC_ALL"] = "C"
+    signal.alarm(600)
+    config = Path("/etc/himmelblau/himmelblau.conf")
+    config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
+                      "enable_passwordless = true\nenable_hello = true\napply_policy = false\ncn_name_mapping = false\n"
+                      f"pam_allow_groups = {GROUP}\n")
+    Path("/etc/pam.d/himmelblau-ci").write_text("auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n")
+    command("systemctl", "restart", "himmelblaud", "himmelblaud-tasks", timeout=120)
+    wait_for(ready)
+    # A rejected TAP must never reach join or PIN provisioning.
+    pam([("Temporary Access Pass", "wrong-tap")], success=False)
+    assert "tap_rejected" in events() and "device_joined" not in events()
+    # Force the post-enrollment cached-PRT fallback so a registered Hello key
+    # actually signs an assertion, rather than only unlocking an existing PRT.
+    if scenario == "fallback":
+        control("/__control", {"failure": "post-provision"})
+    pam([("Temporary Access Pass", TAP), ("New PIN", "12"),
+         ("New PIN", PIN), ("Confirm PIN", "mismatch"),
+         ("New PIN", PIN), ("Confirm PIN", PIN)])
+    control("/__control", {"failure": None})
+    initial = events()
+    required = ["tap_accepted", "device_joined", "prt_issued", "hello_registered", "groups_read"]
+    if scenario == "fallback":
+        required += ["hello_authenticated", "post_provision_prt_rejected"]
+    else:
+        assert "post_provision_prt_rejected" not in initial
+    assert_new_events([], initial, required)
+    # The allowed group is deliberately on the second Graph membership page.
+    assert initial.count("groups_read") >= 2, "Graph membership pagination was not followed"
+    account = pwd.getpwnam(USER)
+    assert account.pw_uid > 0 and account.pw_gid > 0
+    group = command("getent", "group", GROUP).stdout.strip().split(":")
+    assert len(group) == 4 and group[0] == "ci-users" and USER in group[3].split(",")
+    before = events()
+    sso()
+    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
+    before = events()
+    pam([("PIN", "96825470")], success=False)
+    assert events() == before, "wrong PIN reached Entra"
+    pam([("PIN", PIN)])
+    assert events().count("hello_registered") == 1
+    assert events().count("device_joined") == 1
+    assert events().count("tap_accepted") == 1
+    # Exercise the daemon's restart path, including its systemd FD store.
+    command("systemctl", "restart", "himmelblaud", timeout=120)
+    wait_for(ready)
+    pam([("PIN", PIN)])
+    before = events()
+    sso()
+    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
+    assert events().count("hello_registered") == 1
+    # Clear tokens explicitly: newer systemd units preserve the FD store even
+    # across stop/start. The PIN must restore SSO from persisted material.
+    command("systemctl", "stop", "himmelblaud", "himmelblaud-tasks", timeout=120)
+    command("systemctl", "clean", "--what=fdstore", "himmelblaud")
+    command("systemctl", "start", "himmelblaud", "himmelblaud-tasks", timeout=120)
+    wait_for(ready)
+    pam([("PIN", PIN)])
+    assert pwd.getpwnam(USER).pw_uid == account.pw_uid
+    before = events()
+    sso()
+    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
+    assert events().count("hello_registered") == 1
+    control("/__control", {"failure": "token"})
+    before = events()
+    sso(expect_failure=True)
+    assert_new_events(before, events(), ["token_rejected"])
+    control("/__control", {"failure": None})
+    observed = control("/__events")
+    Path("/run/auth-events.json").write_text(json.dumps(observed, indent=2))
+    assert not any(e["event"] == "unexpected_request" for e in observed), "unexpected fake Entra request"
+    # Lose the service, restart the daemon so its online probe runs, then unlock.
+    command("systemctl", "stop", "blaud")
+    command("systemctl", "stop", "himmelblaud", "himmelblaud-tasks", timeout=120)
+    command("systemctl", "start", "himmelblaud", "himmelblaud-tasks", timeout=120)
+    wait_for(lambda: command("systemctl", "is-active", "--quiet", "himmelblaud", check=False).returncode == 0
+             and Path("/var/run/himmelblaud/socket").is_socket())
+    pam([("PIN", "96825470")], success=False)
+    pam([("PIN", PIN)])
+    command("systemctl", "is-active", "--quiet", "himmelblaud", "himmelblaud-tasks")
+    print("TAP, device join, registered Hello, PAM/NSS, native SSO, restart and offline checks passed")
+
+
+if __name__ == "__main__":
+    main()
+

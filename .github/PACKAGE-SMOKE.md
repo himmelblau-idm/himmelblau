@@ -1,15 +1,22 @@
-# Stable package smoke tests
+# Package smoke tests
 
-`package-smoke.yml` runs only on PRs targeting `stable-2.x`, `stable-3.x`, or
-`stable-4.x`. It does not run on `main` PRs, pushes, or manual dispatches.
+`package-smoke.yml` runs on PRs targeting `main`, `stable-2.x`, `stable-3.x`, or
+`stable-4.x`, and supports manual dispatch. It does not run on pushes.
 The two x86_64 targets are **Ubuntu 26.04** and **Fedora 44**; there is no SLE
 registration or repository secret requirement.
 
 Each job builds packages from the PR merge checkout using that checkout's
 packaging generator. Older stable branches without these distro entries reuse
 their Ubuntu 24.04/Fedora 43 recipe with the requested image substituted in
-memory. No source packaging files are changed. The built daemon and NSS packages
-are installed with the native package manager in a clean runtime container.
+memory. No source packaging files are changed. Each job builds the daemon, NSS,
+PAM, broker and SSO candidate packages, plus the CI-only Mittelblau fixture, once.
+The same packages are installed with the native package manager in three fresh
+runtime containers: basic service/NSS checks, normal authentication provisioning,
+and forced Hello fallback. No package rebuild occurs between probes.
+
+The sections below describe the basic probe. See
+[`tests/authentication/README.md`](../tests/authentication/README.md) for the
+authentication scenarios and fixture boundary.
 
 Rootful Podman boots real systemd as PID 1 using a privileged, disposable runner
 container with private cgroups and runtime tmpfs mounts. No service overrides
@@ -37,18 +44,17 @@ fixture. UID and primary GID are validated independently and need not match.
 Diagnostics are
 uploaded on failure; container cleanup runs even if a step fails.
 
-This is a deliberately small regression check, not full distro certification.
+The basic probe is a deliberately small regression check, not full distro certification.
 It does **not** test upgrades, authentication, hardware TPMs,
 host SELinux enforcement, immutable systems, other distros, or ARM. A passing
 container test does not establish that all host integration works.
 
 ## Rollout and validation
 
-The original harness was merged in #1922 but was absent from stable-3.x and
-stable-4.x as of November 30, 2026. Refresh it in `main` and backport the same five files to the
-stable branches to activate their PR checks. The harness is self-contained; it
-does not need release-publishing helpers. Do not require these checks on `main`.
-No branch-protection settings are changed by this PR.
+The combined workflow replaces the separate authentication workflow. Backport
+the workflow, smoke scripts, `tests/blaud` fixture workspace and documentation
+together to enable the same checks on stable branches. No branch-protection
+settings are changed by this PR.
 
 Cheap local validation:
 
@@ -59,6 +65,18 @@ python3 -m py_compile .github/scripts/package_smoke.py .github/scripts/package_s
 
 Full smoke runs require a disposable Linux x86_64 host with Docker and rootful
 Podman. They execute candidate package scripts and should not run on a personal
-workstation. CI performs the expensive runs only for stable-targeted PRs.
+workstation. To build once and run all three probes manually:
+
+```sh
+python3 .github/scripts/package_smoke.py build ubuntu26.04 --authentication
+sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04
+sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04 --authentication --authentication-scenario normal
+sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04 --authentication --authentication-scenario fallback
+```
+
+Use `fedora44` for the RPM target. Diagnostics are kept separately under
+`smoke-diagnostics/basic/`, `smoke-diagnostics/normal/` and
+`smoke-diagnostics/fallback/`. A standalone build without `--authentication`
+still produces the two packages needed by the basic probe alone.
 
 

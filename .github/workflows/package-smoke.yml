@@ -2,7 +2,8 @@ name: Package smoke
 
 on:
   pull_request:
-    branches: [stable-2.x, stable-3.x, stable-4.x]
+    branches: [main, stable-2.x, stable-3.x, stable-4.x]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,13 +28,18 @@ jobs:
       - name: Test smoke tooling
         run: python3 .github/scripts/test_package_smoke.py
       - name: Build candidate packages
-        run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}'
+        run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --authentication
       - name: Install Podman
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
       - name: Install packages and test services and NSS
         run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}'
+      - name: Test installed authentication stack
+        run: |
+          for scenario in normal fallback; do
+            sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication --authentication-scenario "$scenario"
+          done
       - name: Remove test container
         if: always()
         env:

@@ -10,9 +10,78 @@ from unittest.mock import patch
 
 import package_smoke as smoke
 import package_smoke_guest as guest
+from auth_smoke_assertions import assert_pam_result, assert_new_events
 
 
 class SmokeTests(unittest.TestCase):
+    def test_pam_failure_requires_authentication_denial(self):
+        for result in (6, 7):
+            assert_pam_result(result, False, False, False)
+        for result in (19, 26):
+            assert_pam_result(result, False, True, True)
+            for denied, cancelled in ((False, False), (True, False), (False, True)):
+                with self.assertRaises(AssertionError):
+                    assert_pam_result(result, False, denied, cancelled)
+        for result in (0, 4, 9, 10, 19, 26):
+            with self.assertRaises(AssertionError):
+                assert_pam_result(result, False, False, False)
+        assert_pam_result(0, True, False, False)
+        with self.assertRaises(AssertionError):
+            assert_pam_result(7, True, True, False)
+
+    def test_observation_requires_events_from_this_operation(self):
+        with self.assertRaises(AssertionError):
+            assert_new_events(["prt_access_token"], ["prt_access_token"], ["prt_access_token"])
+        assert_new_events(["prt_access_token"], ["prt_access_token", "prt_access_token"], ["prt_access_token"])
+
+    def test_authentication_scenario_is_forwarded_and_rejected_if_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / "packages"
+            artifacts.mkdir()
+            (artifacts / "blaud").write_bytes(b"CI executable")
+            for name in smoke.AUTH_PACKAGES:
+                (artifacts / (name + ".deb")).write_bytes(b"candidate")
+            for scenario in ("normal", "fallback"):
+                with patch.object(smoke, "run") as run, patch.object(smoke.subprocess, "run"):
+                    smoke.smoke("ubuntu26.04", artifacts, root / scenario, True, scenario)
+                calls = [c.args for c in run.call_args_list]
+                auth = next(c for c in calls if "/smoke/auth_smoke_guest.py" in c)
+                self.assertEqual(auth[-1], scenario)
+            with self.assertRaises(ValueError):
+                smoke.smoke("ubuntu26.04", artifacts, root / "invalid", True, "typo")
+
+    def test_authentication_uses_candidate_pam_broker_and_sso_packages(self):
+        self.assertEqual(smoke.AUTH_PACKAGES, {
+            'himmelblau', 'nss-himmelblau', 'pam-himmelblau',
+            'himmelblau-broker', 'himmelblau-sso',
+        })
+        for target in smoke.TARGETS:
+            recipe = smoke.runtime_containerfile(target, authentication=True)
+            self.assertNotIn('python3-cryptography', recipe)
+            self.assertIn('dbus-x11', recipe)
+
+    def test_authentication_disconnects_network_before_configuring_or_logging_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / 'packages'
+            artifacts.mkdir()
+            (artifacts / 'blaud').write_bytes(b'CI executable')
+            for name in smoke.AUTH_PACKAGES:
+                (artifacts / (name + '.deb')).write_bytes(b'candidate')
+            with patch.object(smoke, 'run') as run, patch.object(smoke.subprocess, 'run'):
+                smoke.smoke('ubuntu26.04', artifacts, root / 'logs', authentication=True)
+            calls = [c.args for c in run.call_args_list]
+            install = next(i for i, c in enumerate(calls) if 'apt-get' in c)
+            disconnect = next(i for i, c in enumerate(calls) if c[:3] == ('podman', 'network', 'disconnect'))
+            setup = next(i for i, c in enumerate(calls) if '/smoke/auth_smoke_setup.py' in c)
+            auth = next(i for i, c in enumerate(calls) if '/smoke/auth_smoke_guest.py' in c)
+            self.assertLess(install, disconnect)
+            self.assertLess(disconnect, setup)
+            self.assertLess(setup, auth)
+            self.assertFalse(any('/smoke/package_smoke_guest.py' in c and 'services' in c for c in calls))
+            self.assertTrue((root / 'logs/passed').exists())
+
     def test_nss_resolves_live_user_without_group_cache(self):
         output = 'tux@himmelblau-idm.org:x:861796083:861796083::/home/tux@himmelblau-idm.org:/bin/bash\n'
         with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, output)) as run:
@@ -42,17 +111,58 @@ class SmokeTests(unittest.TestCase):
         with patch.object(guest, 'command', return_value=subprocess.CompletedProcess([], 0, valid)):
             guest.nss()
 
-    def test_stable_pr_only_and_exact_two_targets(self):
+    def test_main_and_stable_share_one_build_for_all_smoke_scenarios(self):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
-        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request'])
-        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['stable-2.x, stable-3.x, stable-4.x'])
+        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch'])
+        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x'])
         self.assertIn('target: [ubuntu26.04, fedora44]', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('persist-credentials: false', workflow)
         self.assertNotIn('secrets.', workflow)
         self.assertEqual(set(smoke.TARGETS), {'ubuntu26.04', 'fedora44'})
+        self.assertEqual(workflow.count('package_smoke.py build '), 1)
+        self.assertIn("build '${{ matrix.target }}' --authentication", workflow)
+        self.assertIn("smoke '${{ matrix.target }}'\n", workflow)
+        self.assertIn('for scenario in normal fallback; do', workflow)
+        self.assertIn('--authentication --authentication-scenario "$scenario"', workflow)
+        self.assertFalse((smoke.ROOT / '.github/workflows/authentication-smoke.yml').exists())
+
+    def test_basic_and_authentication_reuse_the_same_candidate_packages(self):
+        for target, (_, _, fmt) in smoke.TARGETS.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                artifacts = root / 'packages'
+                artifacts.mkdir()
+                (artifacts / 'blaud').write_bytes(b'CI executable')
+                expected = sorted('/packages/' + name + '.' + fmt for name in smoke.AUTH_PACKAGES)
+                for path in expected:
+                    (artifacts / Path(path).name).write_bytes(b'candidate')
+                for scenario in ('basic', 'normal', 'fallback'):
+                    with patch.object(smoke, 'run') as run, patch.object(smoke.subprocess, 'run'):
+                        smoke.smoke(target, artifacts, root / scenario,
+                                    authentication=scenario != 'basic',
+                                    authentication_scenario='fallback' if scenario == 'basic' else scenario)
+                    calls = [c.args for c in run.call_args_list]
+                    install = next(c for c in calls if 'apt-get' in c or 'dnf' in c)
+                    self.assertEqual([p for p in install if str(p).startswith('/packages/')], expected)
+                    self.assertEqual(sum(c[:2] == ('podman', 'run') for c in calls), 1)
+                    self.assertEqual(calls[-1][:3], ('podman', 'rm', '--force'))
+                    self.assertEqual(any('/smoke/auth_smoke_setup.py' in c for c in calls), scenario != 'basic')
+                    self.assertEqual(any('/smoke/package_smoke_guest.py' in c and 'services' in c for c in calls), scenario == 'basic')
+
+    def test_basic_rejects_incomplete_shared_package_sets(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke, 'run') as run:
+            root = Path(tmp)
+            for count in (1, 3, 4, 6):
+                artifacts = root / str(count)
+                artifacts.mkdir()
+                for index in range(count):
+                    (artifacts / f'candidate-{index}.deb').write_bytes(b'candidate')
+                with self.assertRaisesRegex(ValueError, 'candidate packages'):
+                    smoke.smoke('ubuntu26.04', artifacts, root / f'logs-{count}')
+            run.assert_not_called()
 
     def test_current_generator_supports_both_images(self):
         generator = smoke.load_generator(smoke.ROOT / 'scripts/gen_dockerfiles.py')
@@ -144,5 +254,6 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 
