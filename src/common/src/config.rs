@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{debug, error};
 
+use crate::constants::NSS_CACHE;
 use crate::constants::{
     CN_NAME_MAPPING, DEFAULT_ALLOW_REMOTE_HELLO, DEFAULT_AUTHORITY_HOST, DEFAULT_BROKER_SOCK_PATH,
     DEFAULT_CACHE_TIMEOUT, DEFAULT_CONFIG_PATH, DEFAULT_CONN_TIMEOUT,
@@ -46,6 +47,7 @@ use crate::constants::{
     VENDOR_CONFIG_PATH,
 };
 use crate::mapping::{MappedNameCache, Mode};
+use crate::nss_cache::{Mode as NssMode, NssCache};
 use crate::unix_config::{HomeAttr, HsmType};
 use himmelblau::auth::IpVersion;
 use himmelblau::error::MsalError;
@@ -94,6 +96,14 @@ impl From<JoinType> for u32 {
             JoinType::Register => 4, // Device Registration
         }
     }
+}
+
+pub(crate) fn portable_login_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && !name.bytes().all(|b| b.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 pub fn split_username(username: &str) -> Option<(&str, &str)> {
@@ -937,7 +947,11 @@ impl HimmelblauConfig {
             .into_iter()
             .map(|u| u.name.to_string())
             .collect::<Vec<String>>()
-            .contains(&account_id.to_string())
+            .iter()
+            .any(|name| {
+                name == account_id
+                    || (self.get_sam_name_mapping() && name.eq_ignore_ascii_case(account_id))
+            })
         {
             return Some(account_id.to_string());
         }
@@ -993,6 +1007,15 @@ impl HimmelblauConfig {
                         );
                     }
                 }
+            }
+        }
+        if self.get_sam_name_mapping() && name_mapping_script.is_none() && !account_id.contains('@')
+        {
+            if let Some(upn) = NssCache::new(NSS_CACHE, &NssMode::ReadOnly)
+                .ok()
+                .and_then(|cache| cache.get_upn_by_local_name(account_id))
+            {
+                return Some(upn);
             }
         }
         if cn_name_mapping && !account_id.contains('@') {
@@ -2938,5 +2961,39 @@ mod tests {
         assert_eq!(split_username("user@"), Some(("user", "")));
         // Just @ sign
         assert_eq!(split_username("@"), Some(("", "")));
+    }
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn sam_mapping_is_optional_and_preserves_existing_naming_rules() {
+        for options in ["", "sam_name_mapping = true"] {
+            let path = create_temp_config(&format!("[global]\ndomains = example.com\n{options}\n"));
+            let config = HimmelblauConfig::new(Some(&path)).unwrap();
+            assert_eq!(config.get_sam_name_mapping(), options.contains("true"));
+            assert_eq!(config.map_upn_to_name("user@example.com"), "user");
+            assert_eq!(
+                config.map_name_to_upn("user@example.com"),
+                Some("user@example.com".into())
+            );
+        }
+        let path = create_temp_config(
+            "[global]\ndomains = example.com\ncn_name_mapping = false\nsam_name_mapping = true\n",
+        );
+        let config = HimmelblauConfig::new(Some(&path)).unwrap();
+        assert_eq!(
+            config.map_upn_to_name("user@example.com"),
+            "user@example.com"
+        );
+    }
+
+    #[test]
+    fn sam_aliases_are_portable_short_names() {
+        for valid in ["onprem-user", "J.Doe_1-x", "_svc", "9user"] {
+            assert!(portable_login_name(valid), "{valid}");
+        }
+        for invalid in [
+            "", " ", "123", ".hidden", "-option", "a/b", "a:b", "a@domain", "a\nb", "é",
+        ] {
+            assert!(!portable_login_name(invalid), "{invalid}");
+        }
     }
 }

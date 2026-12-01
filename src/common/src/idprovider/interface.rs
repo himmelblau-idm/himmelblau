@@ -83,6 +83,9 @@ pub struct GroupToken {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UserToken {
     pub name: String,
+    /// Optional learned login alias; `name` and all identity keys remain canonical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sam_account_name: Option<String>,
     pub spn: String,
     pub uuid: Uuid,
     #[serde(default)]

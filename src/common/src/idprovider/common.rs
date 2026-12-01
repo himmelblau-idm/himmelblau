@@ -2685,6 +2685,7 @@ pub(crate) async fn oidc_user_token_from_claims(
     groups.extend(oidc_groups);
 
     Ok(UserToken {
+        sam_account_name: None,
         name: account_id.to_string(),
         spn: account_id.to_string(),
         uuid: object_id,

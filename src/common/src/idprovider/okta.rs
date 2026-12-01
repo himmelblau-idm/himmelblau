@@ -113,6 +113,7 @@ mod tests {
     fn success() -> AuthResult {
         AuthResult::Success {
             token: UserToken {
+                sam_account_name: None,
                 name: "user@example.com".into(),
                 spn: "user@example.com".into(),
                 uuid: Uuid::nil(),
@@ -1206,6 +1207,7 @@ impl IdProvider for OktaProvider {
             }
         };
         Ok(UserTokenState::LookupOnly(UserToken {
+            sam_account_name: None,
             name: account.into(),
             spn: account.into(),
             uuid: object_id,

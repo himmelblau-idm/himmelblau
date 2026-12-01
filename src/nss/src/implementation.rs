@@ -1032,6 +1032,7 @@ mod tests {
 
     fn test_nss_user(name: &str) -> NssUser {
         NssUser {
+            sam_account_name: None,
             name: name.to_string(),
             uid: 1000,
             gid: 1000,

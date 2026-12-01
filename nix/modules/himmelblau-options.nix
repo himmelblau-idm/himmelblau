@@ -515,6 +515,17 @@ in
       example = false;
     };
 
+    sam_name_mapping = mkOption {
+      type = types.nullOr (types.bool);
+      default = false;
+      description = ''
+        Accept the Entra ID onPremisesSamAccountName as a learned short login alias for the user's UPN. Disabled by default. First sign in with the full UPN; privileged NSS lookups then learn the alias from Microsoft Graph. Learned aliases persist across restarts and NSS entry expiry so they can also be used offline. Clearing the NSS cache removes learned aliases; sign in with the UPN to learn them again.
+        Only unique aliases containing ASCII letters, digits, period, underscore and hyphen are accepted. They must start with a letter, digit or underscore and cannot be entirely numeric. Aliases are case insensitive. Full UPNs, local users, explicit user mappings and name_mapping_script retain their existing precedence. Missing, invalid or duplicate SAM names fall back to the existing CN/UPN lookup rules.
+        NSS account names, display names, UID/GIDs, home paths and internal identities retain their existing CN/UPN behavior. This option adds login aliases; it does not rename accounts. cn_name_mapping continues to work independently.
+      '';
+      example = true;
+    };
+
     local_groups = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
