@@ -1330,7 +1330,10 @@ fn spawn_profile_photo_fetch(
         {
             Ok(token) => token,
             Err(e) => {
-                debug!(?e, "Skipping profile photo fetch: no access token available");
+                debug!(
+                    ?e,
+                    "Skipping profile photo fetch: no access token available"
+                );
                 return;
             }
         };

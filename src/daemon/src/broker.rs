@@ -109,13 +109,25 @@ fn build_req_cnf(pop_params: &Option<PopParamsReq>) -> Option<String> {
     Some(URL_SAFE_NO_PAD.encode(json.as_bytes()))
 }
 
+/// `get_user_accesstoken` returns these `NotFound` locations for a local
+/// (nxset) account and for an unknown user. A sign-in prompt cannot succeed
+/// for either. `BrokerErrorKind` has no account-missing variant; `Unexpected`
+/// does not mean "prompt and retry" (unlike `InteractionRequired`).
+fn not_found_cannot_prompt(where_: &str) -> bool {
+    matches!(
+        where_,
+        "local account exclusion list" | "access token request"
+    )
+}
+
 fn broker_token_error(error: IdpError) -> BrokerError {
     let kind = match &error {
         IdpError::TokenAcquisition(error) => match error.as_ref() {
             MsalError::AcquireTokenFailed(response) => match response.error.as_str() {
-                "interaction_required" | "login_required" | "consent_required" | "invalid_grant" => {
-                    BrokerErrorKind::InteractionRequired
-                }
+                "interaction_required"
+                | "login_required"
+                | "consent_required"
+                | "invalid_grant" => BrokerErrorKind::InteractionRequired,
                 "invalid_request" | "invalid_client" | "invalid_scope" | "unauthorized_client" => {
                     BrokerErrorKind::IncorrectConfiguration
                 }
@@ -134,9 +146,13 @@ fn broker_token_error(error: IdpError) -> BrokerError {
             MsalError::ConfigError(_) => BrokerErrorKind::IncorrectConfiguration,
             _ => BrokerErrorKind::Unexpected,
         },
-        IdpError::ProviderUnauthorised | IdpError::NotFound { .. } => {
-            BrokerErrorKind::InteractionRequired
+        // Missing credentials can be repaired by a sign-in. An excluded or
+        // unknown account cannot, so it must not share ProviderUnauthorised's kind.
+        IdpError::ProviderUnauthorised => BrokerErrorKind::InteractionRequired,
+        IdpError::NotFound { where_, .. } if not_found_cannot_prompt(where_) => {
+            BrokerErrorKind::Unexpected
         }
+        IdpError::NotFound { .. } => BrokerErrorKind::InteractionRequired,
         _ => BrokerErrorKind::Unexpected,
     };
     let context = match error {
@@ -145,6 +161,12 @@ fn broker_token_error(error: IdpError) -> BrokerError {
             MsalError::ChangePassword => "A password change is required".to_string(),
             _ => error.to_string(),
         },
+        IdpError::NotFound { where_, .. } if where_ == "local account exclusion list" => {
+            "Access token request failed: account is excluded as a local account".to_string()
+        }
+        IdpError::NotFound { where_, .. } if where_ == "access token request" => {
+            "Access token request failed: account was not found".to_string()
+        }
         error => format!("Access token request failed: {error:?}"),
     };
     BrokerError::new(kind, context)
@@ -395,7 +417,10 @@ mod tests {
             }),
         )));
 
-        assert!(matches!(error.kind, BrokerErrorKind::IncorrectConfiguration));
+        assert!(matches!(
+            error.kind,
+            BrokerErrorKind::IncorrectConfiguration
+        ));
         assert_eq!(
             error.context,
             "Token acquisition failed: invalid_request (AADSTS70007: Unsupported response mode)"
@@ -425,7 +450,10 @@ mod tests {
             MsalError::RequestFailed("synthetic connection failure".to_string()),
         )));
         assert!(matches!(error.kind, BrokerErrorKind::Unexpected));
-        assert_eq!(error.context, "Request failed: synthetic connection failure");
+        assert_eq!(
+            error.context,
+            "Request failed: synthetic connection failure"
+        );
     }
 
     #[test]
@@ -438,6 +466,59 @@ mod tests {
             error.context,
             "General failure: interaction_required in an untyped error"
         );
+    }
+
+    #[test]
+    fn broker_token_error_does_not_prompt_for_excluded_or_unknown_accounts() {
+        let excluded = broker_token_error(IdpError::NotFound {
+            what: "account".to_string(),
+            where_: "local account exclusion list".to_string(),
+        });
+        assert!(matches!(excluded.kind, BrokerErrorKind::Unexpected));
+        assert_eq!(
+            excluded.context,
+            "Access token request failed: account is excluded as a local account"
+        );
+
+        let unknown = broker_token_error(IdpError::NotFound {
+            what: "account".to_string(),
+            where_: "access token request".to_string(),
+        });
+        assert!(matches!(unknown.kind, BrokerErrorKind::Unexpected));
+        assert_eq!(
+            unknown.context,
+            "Access token request failed: account was not found"
+        );
+    }
+
+    #[test]
+    fn broker_token_error_still_prompts_when_interaction_can_succeed() {
+        let unauthorised = broker_token_error(IdpError::ProviderUnauthorised);
+        assert!(matches!(
+            unauthorised.kind,
+            BrokerErrorKind::InteractionRequired
+        ));
+
+        // A known account with no cached refresh material can succeed after sign-in.
+        let missing_cache = broker_token_error(IdpError::NotFound {
+            what: "account_id".to_string(),
+            where_: "refresh_cache".to_string(),
+        });
+        assert!(matches!(
+            missing_cache.kind,
+            BrokerErrorKind::InteractionRequired
+        ));
+
+        for error in [
+            IdpError::TokenAcquisition(Box::new(MsalError::MFARequired)),
+            IdpError::TokenAcquisition(Box::new(MsalError::PasswordRequired)),
+            IdpError::TokenAcquisition(Box::new(MsalError::ConsentRequested(
+                "consent required".to_string(),
+            ))),
+        ] {
+            let error = broker_token_error(error);
+            assert!(matches!(error.kind, BrokerErrorKind::InteractionRequired));
+        }
     }
 
     #[test]
