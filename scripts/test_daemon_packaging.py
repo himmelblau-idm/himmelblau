@@ -92,6 +92,9 @@ if command == "systemctl" and args[:2] == ["is-enabled", "--quiet"]:
     if args[2] == "himmelblaud-tasks.service" and os.environ.get("TASKS_DISABLED") == "1":
         sys.exit(1)
     sys.exit(int(os.environ.get("SERVICE_DISABLED", "0")))
+if command == "systemctl" and args[:2] == ["is-failed", "--quiet"]:
+    failed = [unit for unit in os.environ.get("FAILED_UNITS", "").split(",") if unit]
+    sys.exit(0 if args[2] in failed else 1)
 if command == "systemctl" and args and args[0] in ("start", "restart", "stop", "try-restart"):
     apply_dependency_effects(args[0], args[1:])
 '''
@@ -107,6 +110,7 @@ class DaemonPackagingTests(unittest.TestCase):
         self.systemd = self.root / "run/systemd/system"
         self.systemd.mkdir(parents=True)
         self.marker = self.root / "run/himmelblau-rpm-upgrade-restart"
+        self.deferred = self.root / "run/himmelblau-selinux-deferred-start"
         self.cmdline = self.root / "proc/cmdline"
         self.cmdline.parent.mkdir()
         self.cmdline.write_text("root=/dev/test ro\n")
@@ -139,6 +143,7 @@ class DaemonPackagingTests(unittest.TestCase):
         text = text.replace("/etc/systemd/system/", str(self.root / "etc/systemd/system") + "/")
         text = text.replace("/usr/lib/systemd/system/", str(self.unit.parent) + "/")
         text = text.replace("/run/himmelblau-rpm-upgrade-restart", str(self.marker))
+        text = text.replace("/run/himmelblau-selinux-deferred-start", str(self.deferred))
         text = text.replace("/proc/cmdline", str(self.cmdline))
         text = text.replace("/run/live", str(self.live_dir))
         text = text.replace("/.live-installer", str(self.live_installer))
@@ -360,6 +365,33 @@ class DaemonPackagingTests(unittest.TestCase):
         self.assertIn(["systemctl", "start", "himmelblaud.service"], self.calls())
         self.assertFalse(any(call[:2] == ["systemctl", "enable"] and "himmelblaud.service" in call for call in self.calls()))
 
+    def install_unloaded_policy_tools(self):
+        (self.root / "selinux").mkdir()
+        for tool, body in (
+            ("selinuxenabled", "#!/bin/sh\nexit 0\n"),
+            ("semodule", "#!/bin/sh\nexit 0\n"),
+        ):
+            path = self.bin / tool
+            path.write_text(body)
+            path.chmod(0o755)
+
+    def test_fresh_install_defers_first_start_until_policy_load(self):
+        self.install_unloaded_policy_tools()
+        result = self.run_script("postinst", "1", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+        self.assertEqual(
+            self.deferred.read_text().splitlines(),
+            ["himmelblaud.service", "himmelblaud-tasks.service"],
+        )
+
+    def test_upgrade_without_policy_does_not_defer_a_stopped_unit(self):
+        self.install_unloaded_policy_tools()
+        result = self.run_script("postinst", "2", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.deferred.exists())
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+
     def test_policy_install_clears_start_limits_before_restarting_enabled_units(self):
         (self.root / "selinux").mkdir()
         (self.root / "Makefile").touch()
@@ -377,6 +409,47 @@ class DaemonPackagingTests(unittest.TestCase):
         self.assertEqual(len(resets), 1)
         self.assertIn("himmelblaud.socket", resets[0])
         self.assertLess(calls.index(resets[0]), calls.index(restart))
+
+    def prepare_policy_package(self):
+        (self.root / "selinux").mkdir()
+        (self.root / "Makefile").touch()
+        for tool in ("make", "semodule", "restorecon", "selinuxenabled", "rmdir"):
+            path = self.bin / tool
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+
+    def test_policy_upgrade_does_not_start_enabled_stopped_units(self):
+        self.prepare_policy_package()
+        result = self.run_script("selinux-postinst", "2", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in self.calls()))
+        self.assertFalse(self.deferred.exists())
+
+    def test_policy_install_restarts_failed_unit_after_reset(self):
+        self.prepare_policy_package()
+        result = self.run_script(
+            "selinux-postinst",
+            "1",
+            SERVICES_STOPPED="1",
+            FAILED_UNITS="himmelblaud.service",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        restart = ["systemctl", "restart", "himmelblaud.service"]
+        self.assertIn(restart, calls)
+        resets = [call for call in calls if call[:2] == ["systemctl", "reset-failed"]]
+        self.assertLess(calls.index(resets[0]), calls.index(restart))
+
+    def test_policy_install_starts_units_deferred_by_the_daemon_package(self):
+        self.prepare_policy_package()
+        self.deferred.write_text("himmelblaud.service\nhimmelblaud-tasks.service\n")
+        result = self.run_script("selinux-postinst", "1", SERVICES_STOPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            ["systemctl", "restart", "himmelblaud.service", "himmelblaud-tasks.service"],
+            self.calls(),
+        )
+        self.assertFalse(self.deferred.exists())
 
     def write_upholding_daemon_unit(self):
         self.unit.write_text(
