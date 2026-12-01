@@ -372,6 +372,13 @@ impl<'a> DbTxn<'a> {
         }
     }
 
+    // Rewrites one group_t row's name, spn, and token when a synthetic label
+    // collides. account_t tokens and memberof_t edges are updated by
+    // canonicalize_cached_legacy_primary_group and update_group_with_owner,
+    // not here. Downgrade does not restore the previous labels. This is not a
+    // cache-open migration: it runs for that colliding row during a group
+    // write and probes group_t for a free alias, rather than scanning the
+    // cache once at open.
     fn relocate_synthetic_labels(
         &mut self,
         group: &GroupToken,
