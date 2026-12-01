@@ -43,8 +43,12 @@ class DaemonPostinstTests(unittest.TestCase):
             (self.bin / "systemd-creds").unlink(missing_ok=True)
 
         self.log.unlink(missing_ok=True)
+        script = self.root / "postinst"
+        systemd = self.root / "run/systemd/system"
+        systemd.mkdir(parents=True, exist_ok=True)
+        script.write_text(SCRIPT.read_text().replace("/run/systemd/system", str(systemd)))
         result = subprocess.run(
-            ["/bin/sh", str(SCRIPT)],
+            ["/bin/sh", str(script)],
             env={
                 "PATH": str(self.bin),
                 "POSTINST_TEST_LOG": str(self.log),
@@ -72,3 +76,4 @@ class DaemonPostinstTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
