@@ -1,9 +1,26 @@
 #!/bin/sh
 
-# Apply FIDO-only device permissions to subsequent device additions. Readers
-# already connected should be unplugged and reconnected after upgrading.
-if command -v udevadm >/dev/null 2>&1; then
+# himmelblaud's SupplementaryGroups=himmelblau-fido fails closed if the
+# group is missing, so create it before the service is restarted below.
+# Non-fatal: a chroot may have neither systemd-sysusers nor groupadd.
+# DPKG_ROOT is set for a chrooted dpkg install; do not touch the host.
+sysroot="${DPKG_ROOT:-}"
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    if [ -n "$sysroot" ]; then
+        systemd-sysusers --root="$sysroot" "$sysroot/usr/lib/sysusers.d/himmelblau-fido.conf" >/dev/null 2>&1 || true
+    else
+        systemd-sysusers /usr/lib/sysusers.d/himmelblau-fido.conf >/dev/null 2>&1 || true
+    fi
+elif [ -z "$sysroot" ] && command -v groupadd >/dev/null 2>&1; then
+    if ! getent group himmelblau-fido >/dev/null 2>&1; then
+        groupadd --system himmelblau-fido >/dev/null 2>&1 || true
+    fi
+fi
+# Reload the FIDO hidraw rule and apply it to tokens that are already
+# plugged in. Non-fatal when udev is absent (chroot, container).
+if [ -z "$sysroot" ] && command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=hidraw --action=change >/dev/null 2>&1 || true
 fi
 set -e
 

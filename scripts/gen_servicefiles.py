@@ -115,9 +115,17 @@ def main():
         if args.static_group:
             service_user_block.append(f"Group={args.static_group}")
 
-    # SupplementaryGroups for tss (skip if empty or not desired)
+    # tss is only for the TPM device node. FIDO hidraw nodes use
+    # himmelblau-fido (see platform/udev/71-himmelblau-fido.rules). The
+    # generator cannot see enable_hello_fingerprint, so the supplementary
+    # group is unconditional; missing the group would fail service start
+    # after the package has installed the udev rule.
+    supplementary_groups = ["himmelblau-fido"]
     if args.tss_group:
-        service_user_block.append(f"SupplementaryGroups={args.tss_group}")
+        supplementary_groups.insert(0, args.tss_group)
+    service_user_block.append(
+        "SupplementaryGroups=" + " ".join(supplementary_groups)
+    )
 
     # ---- Security hardening (toggle by version) ----
     hardening = ["NoNewPrivileges=true", "PrivateTmp=true"]
@@ -201,7 +209,11 @@ StartLimitBurst=8
 [Service]
 {os.linesep.join(service_user_block)}
 UMask=0027
-# Fail closed when sensitive mappings cannot be locked; disable core dumps.
+# LimitMEMLOCK covers SecretBuffer mlock for Hello PIN and fingerprint
+# material. LimitCORE cannot be conditional here: enable_hello_fingerprint
+# is runtime configuration this generator does not read. The daemon sets
+# PR_SET_DUMPABLE only when that option is enabled. NixOS sets LimitCORE
+# only when the option is on.
 LimitMEMLOCK=16M
 LimitCORE=0
 CacheDirectory=himmelblaud

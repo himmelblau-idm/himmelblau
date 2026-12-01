@@ -375,7 +375,10 @@ optional {
 	allow himmelblaud_t sysctl_kernel_t:dir search;
 	allow himmelblaud_t sysctl_kernel_t:file { getattr open read };
 	allow himmelblaud_t selinux_config_t:dir search;
-	allow himmelblaud_t sysfs_t:dir search;
+	# local_biometric_devices() read_dir()s /sys/class/hidraw. search cannot
+	# list a directory. File reads stay { getattr open read }, matching the
+	# other sysfs file allows in this module. There is no hidraw sysfs type.
+	allow himmelblaud_t sysfs_t:dir { getattr open read search };
 	allow himmelblaud_t sysfs_t:lnk_file read;
 	allow himmelblaud_t sysfs_t:file { getattr open read };
 	allow himmelblaud_t security_t:filesystem getattr;
@@ -535,6 +538,16 @@ optional {
 		class chr_file { getattr open read write ioctl };
 	}
 	allow himmelblaud_t hidraw_device_t:chr_file { getattr open read write ioctl };
+}
+
+# register/sign starts the Linux libudev monitor (NETLINK_KOBJECT_UEVENT).
+# local_biometric_devices() does not. Same socket permissions as the route
+# socket above, plus setopt for SO_PASSCRED / SO_ATTACH_FILTER.
+optional {
+	require {
+		class netlink_kobject_uevent_socket { bind create getattr nlmsg_read read setopt };
+	}
+	allow himmelblaud_t self:netlink_kobject_uevent_socket { bind create getattr nlmsg_read read setopt };
 }
 
 # himmelblaud_tasks_t (tasks daemon) permissions

@@ -98,7 +98,23 @@ _disable_greeter() {
     fi
 }
 
+_configure_fido_devices() {
+    # Same group and udev trigger as the Debian/RPM postinst. Non-fatal.
+    if command -v systemd-sysusers >/dev/null 2>&1; then
+        systemd-sysusers /usr/lib/sysusers.d/himmelblau-fido.conf >/dev/null 2>&1 || true
+    elif command -v groupadd >/dev/null 2>&1; then
+        if ! getent group himmelblau-fido >/dev/null 2>&1; then
+            groupadd --system himmelblau-fido >/dev/null 2>&1 || true
+        fi
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=hidraw --action=change >/dev/null 2>&1 || true
+    fi
+}
+
 post_install() {
+    _configure_fido_devices
     _configure_nss
     _configure_pam
     _configure_keyring
@@ -114,6 +130,7 @@ EOF
 
 post_upgrade() {
     # PAM is not reconfigured here, to preserve local edits to /etc/pam.d.
+    _configure_fido_devices
     _configure_nss
     _configure_keyring
     _enable_greeter

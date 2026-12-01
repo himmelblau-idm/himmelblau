@@ -406,6 +406,15 @@ src_install() {{
 }}
 
 pkg_postinst() {{
+\tif command -v systemd-sysusers >/dev/null 2>&1; then
+\t\tsystemd-sysusers /usr/lib/sysusers.d/himmelblau-fido.conf || true
+\telif command -v groupadd >/dev/null 2>&1; then
+\t\tgetent group himmelblau-fido >/dev/null 2>&1 || groupadd --system himmelblau-fido || true
+\tfi
+\tif command -v udevadm >/dev/null 2>&1; then
+\t\tudevadm control --reload-rules || true
+\t\tudevadm trigger --subsystem-match=hidraw --action=change || true
+\tfi
 \tewarn "After installation, you need to:"
 \tewarn "  1. Override /usr/lib/himmelblau/himmelblau.conf with your own configuration if needed"
 \tewarn "  2. Enable the himmelblaud service: systemctl enable --now himmelblaud"

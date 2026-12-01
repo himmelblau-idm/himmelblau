@@ -132,6 +132,16 @@ fn disable_process_dumps() -> io::Result<()> {
     }
 }
 
+/// `PR_SET_DUMPABLE=0` also blocks ptrace and coredumps for the whole daemon.
+/// Apply it only after `enable_hello_fingerprint` is known.
+fn establish_fingerprint_dump_protection(fingerprint_enabled: bool) {
+    if !fingerprint_enabled {
+        return;
+    }
+    let _ = BIOMETRIC_MEMORY_PROTECTION
+        .set(BiometricMemoryProtection::establish(disable_process_dumps));
+}
+
 /// Authentication transport owns and wipes all wire buffers, including on
 /// cancellation. Framed/BytesMut may retain consumed bytes in spare capacity.
 struct ClientIo {
@@ -1677,12 +1687,42 @@ mod tests {
     }
 
     #[test]
+    fn process_dump_protection_stays_off_when_fingerprints_are_disabled(
+    ) -> Result<(), Box<dyn Error>> {
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "tests::probe_process_dump_protection"])
+            .env("HIMMELBLAU_DUMP_PROBE", "off")
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn probe_process_dump_protection() -> io::Result<()> {
-        if std::env::var_os("HIMMELBLAU_DUMP_PROBE").is_none() {
+        let mode = std::env::var("HIMMELBLAU_DUMP_PROBE").unwrap_or_default();
+        if mode.is_empty() {
             return Ok(());
         }
-        disable_process_dumps()?;
-        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
+        let before = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        establish_fingerprint_dump_protection(mode != "off");
+        let after = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        if mode == "off" {
+            if after != before {
+                return Err(io::Error::other(format!(
+                    "disabled fingerprints changed dumpable from {before} to {after}"
+                )));
+            }
+            return Ok(());
+        }
+        if after != 0 {
+            return Err(io::Error::other(format!(
+                "fingerprint dump protection left dumpable={after}"
+            )));
+        }
         Ok(())
     }
 
@@ -1997,10 +2037,6 @@ async fn process_etc_passwd_group(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    // Establish before configuration or credential initialization. Failure only
-    // disables biometric PIN recovery; ordinary Hello PIN login remains usable.
-    let _ = BIOMETRIC_MEMORY_PROTECTION
-        .set(BiometricMemoryProtection::establish(disable_process_dumps));
     let cuid = get_current_uid();
     let ceuid = get_effective_uid();
     let cgid = get_current_gid();
@@ -2087,9 +2123,6 @@ async fn main() -> ExitCode {
             )
         })
         .on(async {
-            if !BIOMETRIC_MEMORY_PROTECTION.get().is_some_and(|protection| protection.ready) {
-                warn!("Unable to disable daemon core dumps; fingerprint authentication is disabled, Hello PIN authentication remains available");
-            }
             if clap_args.get_flag("skip-root-check") {
                 warn!("Skipping root user check, if you're running this for testing, ensure you clean up temporary files.")
                 // TODO: this wording is not great m'kay.
@@ -2140,6 +2173,18 @@ async fn main() -> ExitCode {
                 eprintln!("Config (from {:#?})", cfg.get_effective_config_paths());
                 eprintln!("{:?}", cfg);
                 return ExitCode::SUCCESS;
+            }
+
+            // After the config is known and before the database or HSM is
+            // opened. PR_SET_DUMPABLE blocks coredumps and ptrace, so it must
+            // not apply when enable_hello_fingerprint is false.
+            establish_fingerprint_dump_protection(cfg.get_enable_hello_fingerprint());
+            if cfg.get_enable_hello_fingerprint()
+                && !BIOMETRIC_MEMORY_PROTECTION
+                    .get()
+                    .is_some_and(|protection| protection.ready)
+            {
+                warn!("Unable to disable daemon core dumps; fingerprint authentication is disabled, Hello PIN authentication remains available");
             }
 
             // Validate that idmap_range and subid_range don't overlap

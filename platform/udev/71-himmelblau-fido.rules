@@ -1,5 +1,19 @@
-# Import the standard external FIDO HID usage-page classifier if distribution
-# rules have not already classified this device. Never grant access to arbitrary
-# hidraw devices (keyboards, mice, etc.).
+# FIDO HID tokens only. Never grant access to arbitrary hidraw devices
+# (keyboards, mice, and so on).
+#
+# GROUP is himmelblau-fido, not tss. tss is the TPM stack group (tpm2-abrmd
+# and anyone else already in tss); putting every FIDO token there would let
+# those processes speak raw CTAP. himmelblaud joins himmelblau-fido through
+# SupplementaryGroups=. The group is created by
+# platform/sysusers/himmelblau-fido.conf (systemd-sysusers, with groupadd as
+# a fallback in the package scripts). MODE=0660 so users outside that group
+# cannot open the node. Do not use MODE=0666.
+#
+# Packages install this rule unconditionally: enable_hello_fingerprint is
+# runtime configuration the package build cannot see. The NixOS module
+# installs the rule only when that option is enabled. A static group is
+# required because himmelblaud is DynamicUser=yes (User=himmelblaud); udev
+# coldplug runs before that user exists, and NoNewPrivileges=true prevents
+# the service from re-triggering udev as root.
 ACTION!="remove", SUBSYSTEM=="hidraw", ENV{ID_FIDO_TOKEN}!="1", IMPORT{program}="fido_id"
-ACTION!="remove", SUBSYSTEM=="hidraw", ENV{ID_FIDO_TOKEN}=="1", GROUP="tss", MODE="0660"
+ACTION!="remove", SUBSYSTEM=="hidraw", ENV{ID_FIDO_TOKEN}=="1", GROUP="himmelblau-fido", MODE="0660"
