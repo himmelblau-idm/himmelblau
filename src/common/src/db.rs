@@ -177,6 +177,38 @@ fn open_database_file_for_hardening(path: &str) -> std::io::Result<std::fs::File
     Ok(file)
 }
 
+const DATABASE_FILE_MODE: u32 = 0o600;
+
+/// Owner read/write with no other permission bits, including a stricter mode
+/// such as 0400. File-type bits in `mode` are ignored.
+fn database_mode_is_private(mode: u32) -> bool {
+    mode & 0o7777 & !DATABASE_FILE_MODE == 0
+}
+
+fn chmod_denied_for_non_owner(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES))
+        || error.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// chmod only when the mode is not already 0600. A non-owner may open a
+/// root-owned database that is already private; EPERM/EACCES is ignored in
+/// that case. A looser mode still fails closed when chmod fails.
+fn restrict_database_file_mode(
+    mode: u32,
+    chmod_to_private: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if mode & 0o7777 == DATABASE_FILE_MODE {
+        return Ok(());
+    }
+    match chmod_to_private() {
+        Ok(()) => Ok(()),
+        Err(error) if database_mode_is_private(mode) && chmod_denied_for_non_owner(&error) => {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl Db {
     fn from_connection(conn: Connection, read_conn: Option<Connection>) -> Self {
         // We only build a single thread. If we need more than one, we'll
@@ -232,11 +264,21 @@ impl Db {
                         return Err(DbError::Sqlite);
                     }
                 };
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                let mode = file
+                    .metadata()
                     .map_err(|e| {
-                        error!(err = ?e, "unable to restrict database permissions");
+                        error!(err = ?e, "unable to read database file mode");
                         DbError::Sqlite
-                    })?;
+                    })?
+                    .permissions()
+                    .mode();
+                restrict_database_file_mode(mode, || {
+                    file.set_permissions(std::fs::Permissions::from_mode(DATABASE_FILE_MODE))
+                })
+                .map_err(|e| {
+                    error!(err = ?e, "unable to restrict database permissions");
+                    DbError::Sqlite
+                })?;
             }
         }
         // Without spilling, the writer locks readers out only while it commits.
@@ -1313,6 +1355,50 @@ impl Drop for TestDbFile {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn database_private_mode_tolerates_non_owner_chmod() {
+        let mut calls = 0;
+        let unchanged = |calls: &mut i32| {
+            *calls += 1;
+            Err(std::io::Error::from_raw_os_error(libc::EPERM))
+        };
+
+        // S_IFREG | 0600. Already private, so chmod is not attempted.
+        super::restrict_database_file_mode(0o100600, || unchanged(&mut calls)).unwrap();
+        assert_eq!(calls, 0);
+
+        calls = 0;
+        // Stricter than 0600. chmod is attempted and EACCES from a non-owner is ignored.
+        super::restrict_database_file_mode(0o100400, || {
+            calls += 1;
+            Err(std::io::Error::from_raw_os_error(libc::EACCES))
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+
+        calls = 0;
+        let loose = super::restrict_database_file_mode(0o100640, || unchanged(&mut calls));
+        assert!(loose.is_err());
+        assert_eq!(calls, 1);
+
+        calls = 0;
+        super::restrict_database_file_mode(0o100644, || {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+
+        calls = 0;
+        let io_error = super::restrict_database_file_mode(0o100400, || {
+            calls += 1;
+            Err(std::io::Error::other("injected failure"))
+        });
+        assert!(io_error.is_err());
+        assert_eq!(calls, 1);
+    }
+
     #[test]
     #[allow(clippy::unwrap_used)]
     fn database_permissions_and_symlinked_parent_are_hardened() {
