@@ -41,6 +41,123 @@ hsm_pin_initializer_supported() {
     command -v systemd-creds >/dev/null 2>&1
 }
 
+# systemctl is-active exits 0 only when the unit is active. Inactive, failed,
+# and not-installed (exit 4) are all "not active". A missing systemctl is the
+# same. The if-command is required because this script runs under set -e.
+unit_is_active() {
+    if systemctl is-active --quiet "$1" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+# Match deb-systemd-invoke: only exit 101 vetoes the action. Other codes,
+# including a missing helper, do not. systemctl itself is not used here, so a
+# policy script that exits non-zero must not abort the maintainer script.
+policy_forbids_action() {
+    hb_policy_unit=$1
+    hb_policy_action=$2
+    if [ ! -x /usr/sbin/policy-rc.d ]; then
+        return 1
+    fi
+    set +e
+    /usr/sbin/policy-rc.d "$hb_policy_unit" "$hb_policy_action" >/dev/null 2>&1
+    hb_policy_rc=$?
+    set -e
+    [ "$hb_policy_rc" -eq 101 ]
+}
+
+# Drop a runtime copy of the packaged daemon unit with Upholds= removed.
+# An empty Upholds= drop-in does not clear the dependency (systemd's
+# config_parse_unit_deps ignores it), and Upholds= starts himmelblaud-tasks
+# whenever that unit is inactive while the daemon is active, so systemctl stop
+# does not keep it inactive. /run is discarded on reboot. This is not a mask
+# and does not change enablement. posttrans has the same helper.
+install_runtime_daemon_override_without_upholds() {
+    hb_vendor=/usr/lib/systemd/system/himmelblaud.service
+    hb_target=/run/systemd/system/himmelblaud.service
+    if [ ! -f "$hb_vendor" ]; then
+        echo "Warning: $hb_vendor is missing; an inactive himmelblaud-tasks.service may be started by Upholds=" >&2
+        return 0
+    fi
+    if ! grep -q '^Upholds=' "$hb_vendor" 2>/dev/null; then
+        return 0
+    fi
+    if [ -e "$hb_target" ] && ! grep -q 'himmelblau-upgrade-runtime-override' "$hb_target" 2>/dev/null; then
+        echo "Warning: $hb_target already exists and is not an upgrade override; not replacing it" >&2
+        return 0
+    fi
+    hb_tmp=${hb_target}.tmp
+    set +e
+    {
+        echo '# himmelblau-upgrade-runtime-override: Upholds= removed so an inactive'
+        echo '# himmelblaud-tasks.service stays inactive while himmelblaud.service is'
+        echo '# restarted. Discarded on reboot. Enablement is not changed.'
+        grep -v '^Upholds=' "$hb_vendor"
+    } > "$hb_tmp"
+    hb_status=$?
+    set -e
+    if [ "$hb_status" -gt 1 ]; then
+        echo "Warning: could not write a runtime override for himmelblaud.service" >&2
+        rm -f "$hb_tmp"
+        return 0
+    fi
+    if ! mv "$hb_tmp" "$hb_target"; then
+        echo "Warning: could not install $hb_target" >&2
+        rm -f "$hb_tmp"
+        return 0
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
+clear_runtime_daemon_override() {
+    hb_target=/run/systemd/system/himmelblaud.service
+    if [ -f "$hb_target" ] && grep -q 'himmelblau-upgrade-runtime-override' "$hb_target" 2>/dev/null; then
+        rm -f "$hb_target"
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+}
+
+# $1 is start or restart. Remaining arguments are units that were active.
+# Omitted himmelblaud units stay inactive. Does not enable or disable anything.
+# himmelblaud-tasks.service Requires=himmelblaud.service, so restarting only the
+# tasks unit uses ignore-dependencies and does not start a stopped daemon.
+restart_preserving_inactive_units() {
+    hb_action=$1
+    shift
+    if [ "$#" -eq 0 ]; then
+        return 0
+    fi
+    if [ "$hb_action" != start ] && [ "$hb_action" != restart ]; then
+        echo "Warning: not applying unexpected action $hb_action" >&2
+        return 0
+    fi
+    for hb_unit in "$@"; do
+        if policy_forbids_action "$hb_unit" "$hb_action"; then
+            echo "policy-rc.d forbids $hb_action of $hb_unit; leaving Himmelblau unit state unchanged" >&2
+            return 0
+        fi
+    done
+    hb_daemon_active=0
+    hb_tasks_active=0
+    for hb_unit in "$@"; do
+        case "$hb_unit" in
+            himmelblaud.service) hb_daemon_active=1 ;;
+            himmelblaud-tasks.service) hb_tasks_active=1 ;;
+        esac
+    done
+    if [ "$hb_tasks_active" -eq 1 ]; then
+        clear_runtime_daemon_override
+    elif [ "$hb_daemon_active" -eq 1 ]; then
+        install_runtime_daemon_override_without_upholds
+    fi
+    if [ "$hb_daemon_active" -eq 0 ] && [ "$hb_tasks_active" -eq 1 ]; then
+        systemctl "$hb_action" --job-mode=ignore-dependencies himmelblaud-tasks.service 2>/dev/null || true
+        return 0
+    fi
+    systemctl "$hb_action" "$@" 2>/dev/null || true
+}
+
 skip_start=0
 if ! selinux_policy_loaded; then
     skip_start=1
@@ -115,6 +232,22 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-invoke daemon-reload --system >/dev/null || true
         if [ "$skip_start" -eq 1 ]; then
             echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
+        elif [ -n "${2:-}" ]; then
+            # $2 is the previously configured version. Restart only units that
+            # are already active so an upgrade does not start a stopped one.
+            # $1 remains "configure"; the unit list replaces the positional
+            # parameters only after that check.
+            set --
+            for unit in himmelblaud.service himmelblaud-tasks.service; do
+                if unit_is_active "$unit"; then
+                    set -- "$@" "$unit"
+                fi
+            done
+            if [ "$#" -gt 0 ]; then
+                restart_preserving_inactive_units restart "$@"
+            else
+                clear_runtime_daemon_override
+            fi
         else
             deb-systemd-invoke restart himmelblaud.service himmelblaud-tasks.service >/dev/null || true
         fi
@@ -173,16 +306,36 @@ elif command -v systemctl >/dev/null 2>&1; then
     elif [ "$skip_start" -eq 1 ]; then
         echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
     elif [ "$#" -gt 0 ]; then
-        # Sockets left listening by a socket-activated build would deadlock
-        # a unit that no longer uses them (#1930).
-        if ! grep -q '^Sockets=' /usr/lib/systemd/system/himmelblaud.service 2>/dev/null; then
-            systemctl stop himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket 2>/dev/null || true
-            systemctl reset-failed himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket 2>/dev/null || true
-        fi
+        # An upgrade must not stop sockets or restart units when policy-rc.d
+        # vetoes the action. The veto is checked again inside the helper.
+        restart_blocked=0
         if [ "$upgrade" -eq 1 ]; then
-            printf '%s\n' "$@" > /run/himmelblau-rpm-upgrade-restart
+            for unit in "$@"; do
+                if policy_forbids_action "$unit" restart; then
+                    echo "policy-rc.d forbids restart of $unit; leaving Himmelblau unit state unchanged" >&2
+                    restart_blocked=1
+                    break
+                fi
+            done
         fi
-        systemctl restart "$@" 2>/dev/null || true
+        if [ "$restart_blocked" -eq 0 ]; then
+            # Sockets left listening by a socket-activated build would deadlock
+            # a unit that no longer uses them (#1930).
+            if ! grep -q '^Sockets=' /usr/lib/systemd/system/himmelblaud.service 2>/dev/null; then
+                systemctl stop himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket 2>/dev/null || true
+                systemctl reset-failed himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket 2>/dev/null || true
+            fi
+            if [ "$upgrade" -eq 1 ]; then
+                printf '%s\n' "$@" > /run/himmelblau-rpm-upgrade-restart
+                restart_preserving_inactive_units restart "$@"
+            else
+                systemctl restart "$@" 2>/dev/null || true
+            fi
+        fi
+    elif [ "$upgrade" -eq 1 ]; then
+        # Nothing is being started, so drop a stale Upholds= suppression from
+        # an earlier upgrade in this boot.
+        clear_runtime_daemon_override
     fi
 
     # Globally enable user timer for compliance checks (does not start existing sessions)
