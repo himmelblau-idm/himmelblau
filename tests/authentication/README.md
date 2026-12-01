@@ -51,7 +51,9 @@ The following behaviors are checked:
   and broker, then exchanges length-prefixed native messages with the installed
   `linux-entra-sso` host. It requests an access token and both proactive and
   nonce-bound PRT cookies. The fixture checks cookie HMACs and nonce contents.
-- A different account cannot request a token using that user's broker session.
+- A different account cannot request a token through the native host or directly
+  through the daemon's broker socket under that user's UID. A same-account
+  control succeeds; mismatched top-level and nested account usernames are denied.
 - Wrong PINs fail locally without contacting the fixture; correct PINs succeed
   without registering another Hello key.
 - Following both daemon restart and a full service stop/start (which drops the
@@ -73,7 +75,7 @@ PRT v3 access-token exchange, and minimal Graph user/group responses.
 
 The `blaud` crate is an independent workspace: it is never included in normal
 Himmelblau builds or packages. Authentication smoke builds it explicitly from a
-locked Mittelblau Git revision and starts `blaud.service` inside the guest.
+locked crates.io release of Mittelblau 0.1.0 and starts `blaud.service` inside the guest.
 
 The device certificate is issued for the submitted CSR. PRT session keys are
 encrypted for the submitted transport key using RSA-OAEP/A256GCM; device and

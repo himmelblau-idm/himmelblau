@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import pwd
 import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -151,6 +152,26 @@ def native(process, method, **args):
     return response["message"]
 
 
+def broker_token(request):
+    """Call the daemon directly so native-host account filtering cannot mask it."""
+    assert os.geteuid() == pwd.getpwnam(USER).pw_uid != 0
+    payload = {"acquireTokenSilently": ["0.0", "ci-account-boundary", json.dumps(request)]}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(30)
+        stream.connect("/run/himmelblaud/broker_sock")
+        stream.sendall(json.dumps(payload).encode())
+        response = b""
+        while len(response) < 1024 * 1024:
+            chunk = stream.recv(4096)
+            assert chunk, "broker closed without a complete response"
+            response += chunk
+            try:
+                return json.loads(response)["brokerTokenResponse"]
+            except json.JSONDecodeError:
+                pass
+        raise AssertionError("broker response exceeds size limit")
+
+
 def sso_child(expect_failure=False):
     assert os.geteuid() == pwd.getpwnam(USER).pw_uid != 0
     broker = subprocess.Popen(["/usr/sbin/himmelblau_broker"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -188,6 +209,17 @@ def sso_child(expect_failure=False):
         wrong = dict(account, username="other@" + DOMAIN)
         denied = native(host, "acquireTokenSilently", account=wrong)
         assert "error" in denied and not denied.get("accessToken")
+        request = dict(account=account, authParameters=dict(
+            account=account, requestedScopes=["https://graph.microsoft.com/.default"],
+            clientId="d7b530a4-7680-4c23-a8bf-c52c121d2e87",
+            redirectUri="https://login.microsoftonline.com/common/oauth2/nativeclient"))
+        assert broker_token(request).get("accessToken"), "same-account broker control failed"
+        # Check both username locations independently under the same peer UID.
+        for cross_account in (dict(request, account=wrong),
+                              dict(request, authParameters=dict(request["authParameters"], account=wrong))):
+            denied = broker_token(cross_account)
+            assert not denied.get("accessToken")
+            assert denied["error"]["context"] == "Invalid request for user!", "unexpected broker denial"
     finally:
         for process in (host, broker):
             if process:
