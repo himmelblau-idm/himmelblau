@@ -876,6 +876,16 @@ fn enumerated_users(
     cached_users
 }
 
+/// `aad-tool status` output once the daemon answers. Scripts check the daemon
+/// through the `working!` line.
+fn provider_status_lines(providers: &[(String, bool)]) -> Vec<String> {
+    std::iter::once("working!".to_string())
+        .chain(providers.iter().map(|(provider, online)| {
+            format!("{provider}: {}", if *online { "online" } else { "offline" })
+        }))
+        .collect()
+}
+
 /// First broker account matching `account_id` that belongs to the selected Entra provider.
 fn select_broker_account(
     cfg: &HimmelblauConfig,
@@ -2654,13 +2664,8 @@ async fn main() -> ExitCode {
                 match call_daemon(&cfg.get_socket_path(), req, cfg.get_unix_sock_timeout()).await {
                     Ok(r) => match r {
                         ClientResponse::ProviderStatus(providers) => {
-                            let mut all_online = !providers.is_empty();
-                            for (domain, online) in providers {
-                                println!("{domain}: {}", if online { "online" } else { "offline" });
-                                all_online &= online;
-                            }
-                            if !all_online {
-                                return ExitCode::FAILURE;
+                            for line in provider_status_lines(&providers) {
+                                println!("{line}");
                             }
                         }
                         _ => {
@@ -3052,6 +3057,16 @@ mod tests {
             canonical_entra_account_key(&cfg, &provider, "riley@a.example")
         );
         assert_eq!((cached[0].uid, cached[0].gid), (1000, 1000));
+    }
+
+    #[test]
+    fn status_reports_the_daemon_before_each_provider() {
+        let providers = [("a.example".to_string(), true), ("work".to_string(), false)];
+        assert_eq!(
+            super::provider_status_lines(&providers),
+            ["working!", "a.example: online", "work: offline"]
+        );
+        assert_eq!(super::provider_status_lines(&[]), ["working!"]);
     }
 
     #[test]
