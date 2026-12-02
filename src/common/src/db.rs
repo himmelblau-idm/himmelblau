@@ -1054,7 +1054,13 @@ impl<'a> CacheTxn for DbTxn<'a> {
             let cached: UserToken =
                 serde_json::from_slice(data).map_err(|_| CacheError::SerdeJson)?;
             if cached.tenant_id != account.tenant_id {
-                error!(existing = %cached.uuid, incoming = %account.uuid, "Account collision between providers");
+                error!(
+                    existing = %cached.uuid,
+                    existing_tenant = ?cached.tenant_id,
+                    incoming = %account.uuid,
+                    incoming_tenant = ?account.tenant_id,
+                    "Account collision between providers"
+                );
                 return Err(CacheError::TooManyResults);
             }
         }
@@ -2261,6 +2267,69 @@ mod tests {
 
         dbtxn.delete_account(recreated.uuid).unwrap();
         assert!(dbtxn.get_group(&Id::Gid(old.gidnumber)).unwrap().is_none());
+        assert!(dbtxn.commit().is_ok());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn test_cache_db_account_replacement_ignores_name_case() {
+        let db = Db::new("").expect("failed to create.");
+        let mut dbtxn = db.write().await;
+        dbtxn.migrate().unwrap();
+
+        let old = test_account();
+        dbtxn.update_account(&old, 0).unwrap();
+
+        let mut recreated = old.clone();
+        recreated.uuid = uuid::uuid!("6f1c2a14-3b8e-4d0a-9f6e-2c7b5d1e8a90");
+        recreated.name = old.name.to_uppercase();
+        recreated.spn = old.spn.to_uppercase();
+        recreated.gidnumber = 2001;
+        dbtxn.delete_replaced_accounts(&recreated).unwrap();
+        dbtxn.update_account(&recreated, 0).unwrap();
+
+        let (account, _) = dbtxn
+            .get_account(&Id::Name(old.spn.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.uuid, recreated.uuid);
+        assert!(dbtxn
+            .get_account(&Id::Gid(old.gidnumber))
+            .unwrap()
+            .is_none());
+        assert!(dbtxn.commit().is_ok());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn test_cache_db_account_replacement_refuses_other_tenant() {
+        let db = Db::new("").expect("failed to create.");
+        let mut dbtxn = db.write().await;
+        dbtxn.migrate().unwrap();
+
+        let old = test_account();
+        dbtxn.update_account(&old, 0).unwrap();
+
+        for tenant_id in [
+            Some(uuid::uuid!("b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e")),
+            None,
+        ] {
+            let mut other = old.clone();
+            other.uuid = uuid::uuid!("6f1c2a14-3b8e-4d0a-9f6e-2c7b5d1e8a90");
+            other.spn = old.spn.to_uppercase();
+            other.gidnumber = 2001;
+            other.tenant_id = tenant_id;
+            assert!(matches!(
+                dbtxn.delete_replaced_accounts(&other),
+                Err(CacheError::TooManyResults)
+            ));
+        }
+
+        let (account, _) = dbtxn
+            .get_account(&Id::Name(old.spn.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.uuid, old.uuid);
         assert!(dbtxn.commit().is_ok());
     }
 }
