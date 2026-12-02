@@ -43,7 +43,8 @@ def generate(root, version):
 def read_unit(path):
     unit = configparser.ConfigParser(strict=False, interpolation=None)
     unit.optionxform = str
-    unit.read(path)
+    if not unit.read(path):
+        raise FileNotFoundError(f"Generated systemd unit is missing: {path}")
     return unit
 
 
@@ -56,6 +57,13 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(service.get("FileDescriptorStoreMax"), "1")
                 expected_preserve = "yes" if version >= 257 else "restart" if version >= 254 else None
                 self.assertEqual(service.get("FileDescriptorStorePreserve"), expected_preserve)
+                if version >= 254:
+                    socket_dir = (Path(tmp) / "units" if (Path(tmp) / "units/himmelblaud.socket").exists()
+                                  else Path(tmp) / "platform/systemd")
+                    for suffix in (".socket", "-tasks.socket", "-broker.socket"):
+                        socket_unit = read_unit(socket_dir / ("himmelblaud" + suffix))
+                        self.assertEqual(socket_unit['Unit']['PartOf'], 'himmelblaud.service')
+                        self.assertIn('FileDescriptorName', socket_unit['Socket'])
 
     def test_socket_activation_version_gating(self):
         """Socket activation has to be all or nothing for a given version.

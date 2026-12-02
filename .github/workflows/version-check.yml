@@ -34,9 +34,17 @@ jobs:
         echo "Package version: $VERSION"
 
     - name: Check if tag exists for the version
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
+        git fetch --depth=1 origin "$BASE_SHA"
+        BASE_VERSION=$(git show "$BASE_SHA:Cargo.toml" | grep '^version =' | head -n 1 | sed 's/version = "\(.*\)"/\1/')
+        if [ "$VERSION" = "$BASE_VERSION" ]; then
+          echo "Version unchanged from the base branch; no release tag is being introduced."
+          exit 0
+        fi
         git fetch --tags
-        if git rev-parse "$VERSION" >/dev/null 2>&1; then
+        if git show-ref --verify --quiet "refs/tags/$VERSION"; then
           echo "Git tag for version $VERSION already exists!"
           exit 1
         else

@@ -5,6 +5,8 @@ import argparse
 import copy
 import importlib.util
 import inspect
+import os
+import tomllib
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,9 +45,10 @@ def load_generator(path):
     return module
 
 
-def build(target, artifacts, authentication=False):
+def build(target, artifacts, with_policy=False, authentication=False):
     _, _, fmt = TARGETS[target]
-    wanted = AUTH_PACKAGES if authentication else PACKAGES
+    runtime_packages = AUTH_PACKAGES if authentication else PACKAGES
+    selected = runtime_packages | ({"himmelblau-selinux" if fmt == "rpm" else "himmelblau-apparmor"} if with_policy else set())
     image = "himmelblau-smoke-build-" + target
     artifacts.mkdir(parents=True, exist_ok=False)
     # A clean CI checkout prevents stale packages from masquerading as this PR.
@@ -70,13 +73,15 @@ def build(target, artifacts, authentication=False):
             for path in sorted(output.glob("*." + fmt)):
                 query = ["dpkg-deb", "--field", "/source/" + str(path.relative_to(ROOT)), "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/source/" + str(path.relative_to(ROOT))]
                 name = subprocess.check_output(["docker", "run", "--rm", "--network", "none", "-v", str(ROOT) + ":/source:ro", "--entrypoint", query[0], image, *query[1:]], text=True, timeout=30).strip()
-                if name in wanted:
+                if name in selected:
                     if name in found:
                         raise ValueError("Duplicate package: " + name)
                     found.add(name)
-                    shutil.copyfile(path, artifacts / path.name)
-            if found != wanted:
-                raise ValueError("Missing candidate packages: " + repr(wanted - found))
+                    destination = artifacts if name in runtime_packages else artifacts / "policy"
+                    destination.mkdir(exist_ok=True)
+                    shutil.copyfile(path, destination / path.name)
+            if found != selected:
+                raise ValueError("Missing required packages: " + repr(selected - found))
         finally:
             run("docker", "image", "rm", "-f", image, check=False, timeout=60)
 
@@ -92,11 +97,14 @@ def runtime_containerfile(target, authentication=False):
             "STOPSIGNAL SIGRTMIN+3\nCMD [\"/usr/lib/systemd/systemd\"]\n")
 
 
-def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback"):
+def smoke(target, artifacts, diagnostics, previous=None, scenario="active",
+          authentication=False, authentication_scenario="fallback"):
     if authentication_scenario not in ("normal", "fallback"):
         raise ValueError("Unknown authentication scenario")
+    if previous and authentication:
+        raise ValueError("Authentication and upgrade scenarios require separate guests")
     _, _, fmt = TARGETS[target]
-    name = "himmelblau-smoke-" + target
+    name = "himmelblau-smoke-" + target + ("-upgrade-" + scenario if previous else "")
     image = name + ":runtime"
     diagnostics.mkdir(parents=True, exist_ok=True)
     context = diagnostics / "image"
@@ -114,22 +122,38 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
         raise ValueError("Expected exactly the two candidate packages or the five authentication candidate packages")
     try:
         run("podman", "build", "-t", image, context)
-        run("podman", "run", "--detach", "--name", name, "--privileged", "--systemd=always", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", "/run/lock", "-v", str(artifacts) + ":/packages:ro", "-v", str(ROOT / '.github/scripts') + ":/smoke:ro", image)
+        previous_mount = ["-v", str(previous.resolve()) + ":/previous:ro"] if previous else []
+        run("podman", "run", "--detach", "--name", name, "--privileged", "--systemd=always", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", "/run/lock", "-v", str(artifacts) + ":/packages:ro", "-v", str(ROOT / '.github/scripts') + ":/smoke:ro", *previous_mount, image)
         run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "boot", timeout=150)
-        paths = ["/packages/" + p.name for p in packages]
-        command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *paths] if fmt == "deb" else ["dnf", "install", "-y", *paths]
-        run("podman", "exec", name, *command)
-        if authentication:
-            # Install dependencies before removing all external networking. All
-            # Entra hosts resolve to loopback, with normal TLS validation.
+        if previous:
+            old = sorted(previous.glob("*." + fmt))
+            if len(old) != 2:
+                raise ValueError("Expected exactly two previous-version packages")
+            install(name, fmt, ["/previous/" + p.name for p in old])
+            run("podman", "exec", name, "python3", "/smoke/package_upgrade_guest.py", "prepare", scenario, timeout=600)
+        candidates = ([p for p in packages if package_name(name, fmt, p.name) in PACKAGES]
+                      if previous else packages)
+        if previous and len(candidates) != len(PACKAGES):
+            raise ValueError("Upgrade requires exactly the daemon and NSS candidates")
+        install(name, fmt, ["/packages/" + p.name for p in candidates])
+        if previous:
+            candidate = next(p for p in packages if package_name(name, fmt, p.name) == "himmelblau")
+            query = ["dpkg-deb", "--field", "/packages/" + candidate.name, "Version"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{VERSION}-%{RELEASE}", "/packages/" + candidate.name]
+            expected = subprocess.check_output(["podman", "exec", name, *query], text=True, timeout=30).strip()
+            verify = ["podman", "exec", name, "python3", "/smoke/package_upgrade_guest.py", "verify", scenario, expected]
+            run(*verify, "--transaction", timeout=600)
+            # Restart PID 1 with the same writable filesystem, approximating a
+            # reboot for service enablement and host-bound credentials.
+            run("podman", "restart", "--time", "30", name, timeout=120)
+            run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "boot", timeout=150)
+            run(*verify, timeout=600)
+        elif authentication:
             run("podman", "network", "disconnect", "podman", name)
             run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py")
             run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", authentication_scenario, timeout=660)
-            message = "Authentication integration checks passed\n"
         else:
             run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
-            message = "Package installation, service lifecycle and basic NSS checks passed\n"
-        (diagnostics / "passed").write_text(message)
+        (diagnostics / "passed").write_text("Package installation, service lifecycle and basic NSS checks passed\n")
     finally:
         if authentication:
             try:
@@ -145,23 +169,61 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
         run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
 
 
+def install(container, fmt, paths):
+    command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", *paths] if fmt == "deb" else ["dnf", "install", "-y", "--setopt=install_weak_deps=False", *paths]
+    run("podman", "exec", container, *command)
+
+
+def package_name(container, fmt, filename):
+    query = ["dpkg-deb", "--field", "/packages/" + filename, "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/packages/" + filename]
+    return subprocess.check_output(["podman", "exec", container, *query], text=True, timeout=30).strip()
+
+
+def fetch_previous(target):
+    if not os.environ.get("CLOUDSMITH_ENTITLEMENT_TOKEN"):
+        raise ValueError("CLOUDSMITH_ENTITLEMENT_TOKEN is required for upgrade tests")
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    output = ROOT / "previous-artifacts"
+    output.mkdir(exist_ok=False)
+    # No secret in arguments: Docker forwards only this variable from the
+    # environment. The disposable downloader is separate from candidate builds.
+    run("docker", "run", "--rm", "--platform", "linux/amd64", "--env", "CLOUDSMITH_ENTITLEMENT_TOKEN",
+        "-v", str(output) + ":/downloads", "-v", str(ROOT / "smoke-artifacts") + ":/candidate:ro", "-v", str(ROOT / ".github/scripts") + ":/smoke:ro",
+        TARGETS[target][1], "sh", "-ec",
+        "if command -v apt-get >/dev/null; then apt-get update && apt-get install -y python3; else dnf install -y python3; fi; exec python3 /smoke/fetch_previous_packages.py \"$1\" \"$2\" /downloads/packages --candidate-packages /candidate",
+        "sh", target, version, timeout=900)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["build", "smoke"])
+    parser.add_argument("command", choices=["build", "smoke", "fetch-previous", "upgrade"])
     parser.add_argument("target", choices=TARGETS)
+    parser.add_argument("--with-policy", action="store_true")
     parser.add_argument("--authentication", action="store_true", help="Test TAP, Hello and native SSO with fake Entra")
     parser.add_argument("--authentication-scenario", choices=("normal", "fallback"), default="fallback")
     args = parser.parse_args()
     artifacts = (ROOT / "smoke-artifacts").resolve()
     if args.command == "build":
-        build(args.target, artifacts, args.authentication)
+        build(args.target, artifacts, args.with_policy, args.authentication)
+    elif args.command == "fetch-previous":
+        fetch_previous(args.target)
+    elif args.command == "upgrade":
+        failures = []
+        for scenario in ("active", "disabled"):
+            try:
+                smoke(args.target, artifacts, (ROOT / "smoke-diagnostics" / scenario).resolve(),
+                      ROOT / "previous-artifacts/packages", scenario)
+            except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as error:
+                print(f"Upgrade scenario {scenario} failed: {error}", flush=True)
+                failures.append(scenario)
+        if failures:
+            raise RuntimeError("Upgrade scenarios failed: " + ", ".join(failures))
     else:
         diagnostics = (ROOT / "smoke-diagnostics").resolve()
         diagnostics /= args.authentication_scenario if args.authentication else "basic"
-        smoke(args.target, artifacts, diagnostics, args.authentication, args.authentication_scenario)
+        smoke(args.target, artifacts, diagnostics, authentication=args.authentication,
+              authentication_scenario=args.authentication_scenario)
 
 
 if __name__ == "__main__":
     main()
-
-

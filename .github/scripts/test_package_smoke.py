@@ -44,12 +44,12 @@ class SmokeTests(unittest.TestCase):
                 (artifacts / (name + ".deb")).write_bytes(b"candidate")
             for scenario in ("normal", "fallback"):
                 with patch.object(smoke, "run") as run, patch.object(smoke.subprocess, "run"):
-                    smoke.smoke("ubuntu26.04", artifacts, root / scenario, True, scenario)
+                    smoke.smoke("ubuntu26.04", artifacts, root / scenario, authentication=True, authentication_scenario=scenario)
                 calls = [c.args for c in run.call_args_list]
                 auth = next(c for c in calls if "/smoke/auth_smoke_guest.py" in c)
                 self.assertEqual(auth[-1], scenario)
             with self.assertRaises(ValueError):
-                smoke.smoke("ubuntu26.04", artifacts, root / "invalid", True, "typo")
+                smoke.smoke("ubuntu26.04", artifacts, root / "invalid", authentication=True, authentication_scenario="typo")
 
     def test_authentication_uses_candidate_pam_broker_and_sso_packages(self):
         self.assertEqual(smoke.AUTH_PACKAGES, {
@@ -115,17 +115,21 @@ class SmokeTests(unittest.TestCase):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
-        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch'])
+        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch', 'schedule'])
         self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x'])
         self.assertIn('target: [ubuntu26.04, fedora44]', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('persist-credentials: false', workflow)
-        self.assertNotIn('secrets.', workflow)
+        self.assertNotIn('pull_request_target', workflow)
+        self.assertNotIn('secrets.', workflow.split('  upgrade:', 1)[0])
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', workflow)
+        self.assertIn('secrets.CLOUDSMITH_ENTITLEMENT_TOKEN', workflow)
         self.assertEqual(set(smoke.TARGETS), {'ubuntu26.04', 'fedora44'})
         self.assertEqual(workflow.count('package_smoke.py build '), 1)
-        self.assertIn("build '${{ matrix.target }}' --authentication", workflow)
+        self.assertIn("build '${{ matrix.target }}' --with-policy --authentication", workflow)
         self.assertIn("smoke '${{ matrix.target }}'\n", workflow)
         self.assertIn('for scenario in normal fallback; do', workflow)
+        self.assertIn('chmod 0755 smoke-artifacts/blaud', workflow)
         self.assertIn('--authentication --authentication-scenario "$scenario"', workflow)
         self.assertFalse((smoke.ROOT / '.github/workflows/authentication-smoke.yml').exists())
 
@@ -254,6 +258,3 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-

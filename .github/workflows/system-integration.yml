@@ -1,0 +1,50 @@
+name: System integration regressions
+on:
+  pull_request:
+    branches: [main, stable-4.x]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: system-integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tooling:
+    name: Packaging and systemd regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test package and service generators
+        run: |
+          python3 scripts/test_gen_dockerfiles.py
+          python3 scripts/test_daemon_packaging.py
+          python3 scripts/test_systemd_fdstore.py
+      - name: Test integration harnesses
+        run: |
+          python3 .github/scripts/test_package_smoke.py
+          python3 .github/scripts/test_package_integration.py
+
+  selinux-policy:
+    name: SELinux policy compatibility (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [rocky9, fedora44]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and install candidate policy in distro containers
+        run: python3 scripts/test_selinux_policy.py --no-ai-fix --build --distros '${{ matrix.distro }}' --output 'selinux-${{ matrix.distro }}.json'
+      - name: Upload policy diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: selinux-policy-${{ matrix.distro }}
+          path: selinux-*.json
+          retention-days: 7
