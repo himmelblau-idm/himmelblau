@@ -10576,7 +10576,12 @@ rec {
         crateName = "libhimmelblau";
         version = "0.8.47";
         edition = "2021";
-        sha256 = "1qkl6ic9g6gxjgn973098y6d5pnkg92dxnn366bj83iycr1m8w3w";
+        workspace_member = null;
+        src = pkgs.fetchgit {
+          url = "https://github.com/himmelblau-idm/libhimmelblau.git";
+          rev = "8117fde78835a88a8359325bf58d7abda76ef126";
+          sha256 = "1j1qg0z5s97v6kjs1b4x3nc25wj2s8fcqs4i2w416hcd1rm500vv";
+        };
         libName = "himmelblau";type = [ "rlib" "cdylib" ];
         authors = [
           "David Mulder <dmulder@suse.com>"

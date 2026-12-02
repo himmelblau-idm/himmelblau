@@ -117,7 +117,8 @@ fn main() -> Result<()> {
                     .map(String::as_str)
                     .filter(|v| matches!(*v, "fixture" | "probe"))
                     .unwrap_or("libhimmelblau");
-                let auth_success = serde_json::from_slice::<serde_json::Value>(&reply.body).ok()
+                let auth_success = serde_json::from_slice::<serde_json::Value>(&reply.body)
+                    .ok()
                     .and_then(|v| v["Success"].as_bool());
                 let report_scenario = scenario.strip_prefix("sdk-").unwrap_or(scenario);
                 writeln!(

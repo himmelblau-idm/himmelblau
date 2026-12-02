@@ -846,5 +846,10 @@
     "console_password_only": true,
     "require_mfa": false,
     "wrong_password": true
+  },
+  {
+    "name": "sdk-email",
+    "method": "EmailOTP",
+    "driver": "sdk"
   }
 ]
