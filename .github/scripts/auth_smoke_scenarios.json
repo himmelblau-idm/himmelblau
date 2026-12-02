@@ -1,0 +1,839 @@
+[
+  {
+    "name": "normal",
+    "method": null,
+    "hello": true
+  },
+  {
+    "name": "fallback",
+    "method": null,
+    "hello": true,
+    "failure": "post-provision"
+  },
+  {
+    "name": "totp",
+    "method": "PhoneAppOTP",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": true,
+    "driver": "pam"
+  },
+  {
+    "name": "sms",
+    "method": "OneWaySMS",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": true,
+    "driver": "pam"
+  },
+  {
+    "name": "telephony",
+    "method": "ConsolidatedTelephony",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": true,
+    "driver": "pam"
+  },
+  {
+    "name": "email",
+    "method": "EmailOTP",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": true,
+    "driver": "pam"
+  },
+  {
+    "name": "voice-office",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "voice-mobile",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "voice-alternate",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "tap-stepup",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": true,
+    "driver": "pam"
+  },
+  {
+    "name": "fido-password",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": true,
+    "wrong_factor": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "fido-passwordless",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "totp-no-hello",
+    "method": "PhoneAppOTP",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": true
+  },
+  {
+    "name": "totp-console",
+    "method": "PhoneAppOTP",
+    "primary": "password",
+    "hello": true,
+    "console_password_only": true
+  },
+  {
+    "name": "totp-remote",
+    "method": "PhoneAppOTP",
+    "primary": "password",
+    "hello": true,
+    "remote": true
+  },
+  {
+    "name": "method-fallback",
+    "method": "PhoneAppOTP",
+    "primary": "password",
+    "hello": true,
+    "requested_method": "TwoWayVoiceMobile"
+  },
+  {
+    "name": "select-phoneappotp",
+    "method": "PhoneAppOTP",
+    "primary": "password",
+    "hello": true,
+    "multiple_methods": true,
+    "driver": "pam"
+  },
+  {
+    "name": "select-onewaysms",
+    "method": "OneWaySMS",
+    "primary": "password",
+    "hello": true,
+    "multiple_methods": true,
+    "driver": "pam"
+  },
+  {
+    "name": "select-fidokey",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": true,
+    "multiple_methods": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "select-accesspass",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": true,
+    "multiple_methods": true,
+    "driver": "pam"
+  },
+  {
+    "name": "deny-twowayvoiceoffice",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": false,
+    "denied": true
+  },
+  {
+    "name": "deny-twowayvoicemobile",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": false,
+    "denied": true
+  },
+  {
+    "name": "deny-twowayvoicealternatemobile",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": false,
+    "denied": true
+  },
+  {
+    "name": "tap-expired",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": false,
+    "tap": "expired",
+    "denied": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "tap-future",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": false,
+    "tap": "future",
+    "denied": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "tap-disabled",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": false,
+    "tap": "disabled",
+    "denied": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "mfa-unavailable",
+    "method": null,
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "fido-invalid-challenge",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "challenge"
+  },
+  {
+    "name": "fido-invalid-origin",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "origin"
+  },
+  {
+    "name": "fido-invalid-type",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "type"
+  },
+  {
+    "name": "fido-invalid-cross-origin",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "cross-origin"
+  },
+  {
+    "name": "fido-invalid-rp",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "rp"
+  },
+  {
+    "name": "fido-invalid-presence",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "presence"
+  },
+  {
+    "name": "fido-invalid-verification",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "verification"
+  },
+  {
+    "name": "fido-invalid-backup",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "backup"
+  },
+  {
+    "name": "fido-invalid-credential",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "fido_fault": "credential"
+  },
+  {
+    "name": "password",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "password-change",
+    "method": "PhoneAppOTP",
+    "driver": "sdk",
+    "password_change": true,
+    "require_mfa": false
+  },
+  {
+    "name": "device",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "rejections",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "broker",
+    "method": "AccessPass",
+    "driver": "sdk",
+    "primary": "tap"
+  },
+  {
+    "name": "tap",
+    "method": "AccessPass",
+    "driver": "sdk",
+    "primary": "tap"
+  },
+  {
+    "name": "fido",
+    "method": "FidoKey",
+    "driver": "sdk"
+  },
+  {
+    "name": "sms-no-hello",
+    "method": "OneWaySMS",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "sms-remote",
+    "method": "OneWaySMS",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "sms-console",
+    "method": "OneWaySMS",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "telephony-no-hello",
+    "method": "ConsolidatedTelephony",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "telephony-remote",
+    "method": "ConsolidatedTelephony",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "telephony-console",
+    "method": "ConsolidatedTelephony",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "email-no-hello",
+    "method": "EmailOTP",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "email-remote",
+    "method": "EmailOTP",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "email-console",
+    "method": "EmailOTP",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "voice-office-no-hello",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "voice-office-remote",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "voice-office-console",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "voice-mobile-no-hello",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "voice-mobile-remote",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "voice-mobile-console",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "voice-alternate-no-hello",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "voice-alternate-remote",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "voice-alternate-console",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "tap-stepup-no-hello",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam"
+  },
+  {
+    "name": "tap-stepup-remote",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "remote": true
+  },
+  {
+    "name": "tap-stepup-console",
+    "method": "AccessPass",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "pam",
+    "console_password_only": true
+  },
+  {
+    "name": "fido-password-no-hello",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": false,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "daemon"
+  },
+  {
+    "name": "fido-password-console",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": true,
+    "wrong_password": false,
+    "wrong_factor": false,
+    "driver": "daemon",
+    "console_password_only": true
+  },
+  {
+    "name": "delivery-failed-onewaysms",
+    "method": "OneWaySMS",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "delivery_failure": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "delivery-failed-consolidatedtelephony",
+    "method": "ConsolidatedTelephony",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "delivery_failure": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "delivery-failed-emailotp",
+    "method": "EmailOTP",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "delivery_failure": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "delivery-failed-twowayvoiceoffice",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "delivery_failure": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "delivery-failed-twowayvoicemobile",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "delivery_failure": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "delivery-failed-twowayvoicealternatemobile",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "delivery_failure": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "timeout-twowayvoiceoffice",
+    "method": "TwoWayVoiceOffice",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "poll_timeout": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "timeout-twowayvoicemobile",
+    "method": "TwoWayVoiceMobile",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "poll_timeout": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "timeout-twowayvoicealternatemobile",
+    "method": "TwoWayVoiceAlternateMobile",
+    "primary": "password",
+    "hello": false,
+    "denied": true,
+    "poll_timeout": true,
+    "driver": "daemon"
+  },
+  {
+    "name": "fido-password-counter",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": true,
+    "driver": "daemon",
+    "post_success_fault": "counter"
+  },
+  {
+    "name": "fido-password-replay",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": true,
+    "driver": "daemon",
+    "post_success_fault": "replay"
+  },
+  {
+    "name": "fido-fido-counter",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "driver": "daemon",
+    "post_success_fault": "counter"
+  },
+  {
+    "name": "fido-fido-replay",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "driver": "daemon",
+    "post_success_fault": "replay"
+  },
+  {
+    "name": "edge-totp-expired",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-totp-future",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-totp-empty",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-totp-short",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-totp-long",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-totp-replay",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-sms-session-binding",
+    "method": "OneWaySMS",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-device-expired",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "edge-device-client-binding",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "edge-device-unauthenticated-approval",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "edge-refresh-client-binding",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "edge-refresh-expired",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "edge-refresh-revoked",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "edge-password-throttle",
+    "method": null,
+    "driver": "sdk",
+    "require_mfa": false
+  },
+  {
+    "name": "sdk-totp",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "sdk-sms",
+    "method": "OneWaySMS",
+    "driver": "sdk"
+  },
+  {
+    "name": "sdk-telephony",
+    "method": "ConsolidatedTelephony",
+    "driver": "sdk"
+  },
+  {
+    "name": "sdk-voice",
+    "method": "TwoWayVoiceOffice",
+    "driver": "sdk"
+  },
+  {
+    "name": "sdk-voice-mobile",
+    "method": "TwoWayVoiceMobile",
+    "driver": "sdk"
+  },
+  {
+    "name": "sdk-voice-alternate",
+    "method": "TwoWayVoiceAlternateMobile",
+    "driver": "sdk"
+  },
+  {
+    "name": "fido-rsa-password",
+    "method": "FidoKey",
+    "primary": "password",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "key_algo": "rsa"
+  },
+  {
+    "name": "fido-rsa-fido",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "key_algo": "rsa"
+  },
+  {
+    "name": "fido-legacy-flag",
+    "method": "FidoKey",
+    "primary": "fido",
+    "hello": true,
+    "wrong_factor": true,
+    "driver": "daemon",
+    "experimental_fido": true
+  },
+  {
+    "name": "tap-passwordless-single",
+    "method": "AccessPass",
+    "primary": "tap",
+    "hello": true,
+    "tap_single_use": true
+  },
+  {
+    "name": "tap-passwordless-multi",
+    "method": "AccessPass",
+    "primary": "tap",
+    "hello": true,
+    "tap_single_use": false
+  },
+  {
+    "name": "edge-mfa-expired-totp",
+    "method": "PhoneAppOTP",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-mfa-expired-sms",
+    "method": "OneWaySMS",
+    "driver": "sdk"
+  },
+  {
+    "name": "edge-mfa-expired-voice",
+    "method": "TwoWayVoiceOffice",
+    "driver": "sdk"
+  }
+]

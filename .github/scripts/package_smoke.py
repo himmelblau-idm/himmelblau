@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 
+from auth_smoke_matrix import SCENARIOS
+
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
     "ubuntu26.04": ("ubuntu24.04", "docker.io/ubuntu:26.04", "deb"),
@@ -62,10 +64,13 @@ def build(target, artifacts, authentication=False):
             run("docker", "run", "--rm", "--platform", "linux/amd64", "-v", str(ROOT) + ":/himmelblau", image, timeout=12600)
             if authentication:
                 run("docker", "run", "--rm", "--platform", "linux/amd64", "-v", str(ROOT) + ":/himmelblau",
-                    "-w", "/himmelblau", "--entrypoint", "cargo", image, "build", "--locked", "--release",
-                    "--manifest-path", "tests/blaud/Cargo.toml", "--target-dir", "target/blaud", timeout=1800)
+                    "-w", "/himmelblau", "--entrypoint", "python3", image,
+                    "tests/blaud/build.py", timeout=2100)
+                shutil.copyfile(ROOT / "target/blaud/client-source-inventory.json", artifacts / "client-source-inventory.json")
                 shutil.copyfile(ROOT / "target/blaud/release/blaud", artifacts / "blaud")
                 (artifacts / "blaud").chmod(0o755)
+                shutil.copyfile(ROOT / "target/blaud/release/auth-client", artifacts / "auth-client")
+                (artifacts / "auth-client").chmod(0o755)
             found = set()
             for path in sorted(output.glob("*." + fmt)):
                 query = ["dpkg-deb", "--field", "/source/" + str(path.relative_to(ROOT)), "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/source/" + str(path.relative_to(ROOT))]
@@ -85,15 +90,15 @@ def runtime_containerfile(target, authentication=False):
     _, image, fmt = TARGETS[target]
     install = ("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates python3" if fmt == "deb" else "dnf -y install systemd dbus ca-certificates python3 && dnf clean all")
     if authentication:
-        install += (" && apt-get install -y --no-install-recommends dbus-x11 util-linux" if fmt == "deb"
-                    else " && dnf -y install dbus-x11 util-linux && dnf clean all")
+        install += (" && apt-get install -y --no-install-recommends dbus-x11 util-linux openssl" if fmt == "deb"
+                    else " && dnf -y install dbus-x11 util-linux openssl && dnf clean all")
     return (f"FROM {image}\nRUN {install}\n"
             "RUN rm -f /etc/machine-id /var/lib/dbus/machine-id /usr/sbin/policy-rc.d && touch /etc/machine-id\n"
             "STOPSIGNAL SIGRTMIN+3\nCMD [\"/usr/lib/systemd/systemd\"]\n")
 
 
 def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback"):
-    if authentication_scenario not in ("normal", "fallback"):
+    if authentication_scenario not in SCENARIOS:
         raise ValueError("Unknown authentication scenario")
     _, _, fmt = TARGETS[target]
     name = "himmelblau-smoke-" + target
@@ -103,8 +108,8 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
     context.mkdir()
     (context / "Containerfile").write_text(runtime_containerfile(target, authentication))
     packages = sorted(artifacts.glob("*." + fmt))
-    if authentication and not (artifacts / "blaud").is_file():
-        raise ValueError("Missing CI-only blaud executable")
+    if authentication and not all((artifacts / binary).is_file() for binary in ("blaud", "auth-client")):
+        raise ValueError("Missing CI-only authentication executables")
     # The basic probe can reuse the five-package authentication build. Install
     # that same set in a fresh guest, without enrollment or fixture setup.
     allowed_counts = {len(AUTH_PACKAGES)} if authentication else {len(PACKAGES), len(AUTH_PACKAGES)}
@@ -123,7 +128,7 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
             # Install dependencies before removing all external networking. All
             # Entra hosts resolve to loopback, with normal TLS validation.
             run("podman", "network", "disconnect", "podman", name)
-            run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py")
+            run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", authentication_scenario)
             run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", authentication_scenario, timeout=660)
             message = "Authentication integration checks passed\n"
         else:
@@ -133,7 +138,8 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
     finally:
         if authentication:
             try:
-                run("podman", "cp", name + ":/run/fake-entra/events.json", diagnostics / "auth-events.json", check=False, timeout=30)
+                for source, dest in (("events.json", "auth-events.json"), ("requests.jsonl", "auth-requests.jsonl")):
+                    run("podman", "cp", name + ":/run/fake-entra/" + source, diagnostics / dest, check=False, timeout=30)
             except (OSError, subprocess.TimeoutExpired) as error:
                 print("Authentication diagnostic collection failed:", error)
         for label, args in [("container", ["inspect", name]), ("logs", ["logs", name]), ("journal", ["exec", name, "journalctl", "--no-pager", "-b", "-n", "2000"]), ("units", ["exec", name, "systemctl", "--no-pager", "status", "himmelblaud", "himmelblaud-tasks"])]:
@@ -149,8 +155,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["build", "smoke"])
     parser.add_argument("target", choices=TARGETS)
-    parser.add_argument("--authentication", action="store_true", help="Test TAP, Hello and native SSO with fake Entra")
-    parser.add_argument("--authentication-scenario", choices=("normal", "fallback"), default="fallback")
+    parser.add_argument("--authentication", action="store_true", help="Test installed authentication mechanisms and protocol edges with fake Entra")
+    parser.add_argument("--authentication-scenario", choices=SCENARIOS, default="fallback")
     args = parser.parse_args()
     artifacts = (ROOT / "smoke-artifacts").resolve()
     if args.command == "build":

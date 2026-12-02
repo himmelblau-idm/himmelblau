@@ -1,0 +1,153 @@
+"""Software authenticator and bounded client for the installed daemon's PAM socket.
+
+No credentials or assertions are printed. FIDO signs the daemon's actual challenge;
+verification and enrollment still run in the real client and server.
+"""
+import base64
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import time
+
+PASSWORD = 'Smoke-test-password-42!'
+TOTP_SECRET = b'12345678901234567890'
+
+
+def url64(value):
+    return base64.urlsafe_b64encode(value).rstrip(b'=').decode()
+
+
+_last_totp_step = None
+
+
+def totp(now=None):
+    global _last_totp_step
+    now = time.time() if now is None else now
+    # Avoid crossing a time step during a slower packaged-client round trip.
+    if now % 30 > 25 or int(now) // 30 == _last_totp_step:
+        time.sleep(31 - now % 30)
+        now = time.time()
+    _last_totp_step = int(now) // 30
+    return totp_code(now)
+
+
+def totp_code(now):
+    digest = hmac.digest(TOTP_SECRET, struct.pack('>Q', int(now) // 30), 'sha1')
+    offset = digest[-1] & 15
+    return f'{(int.from_bytes(digest[offset:offset+4], "big") & 0x7fffffff) % 1000000:06}'
+
+
+def assertion(challenge, key, fault=None, count=1):
+    origin = 'https://login.microsoftonline.com'
+    client = dict(type='webauthn.get', challenge=url64(challenge.encode()),
+                  origin=origin, crossOrigin=False)
+    if fault == 'challenge':
+        client['challenge'] = url64(b'unrelated-challenge')
+    if fault == 'origin':
+        client['origin'] = 'https://attacker.example.test'
+    if fault == 'type':
+        client['type'] = 'webauthn.create'
+    if fault == 'cross-origin':
+        client['crossOrigin'] = True
+    data = json.dumps(client, separators=(',', ':')).encode()
+    rp = b'wrong.example.test' if fault == 'rp' else b'login.microsoftonline.com'
+    flags = {'presence': 4, 'verification': 1, 'backup': 21}.get(fault, 5)
+    auth = hashlib.sha256(rp).digest() + bytes([flags]) + struct.pack('>I', count)
+    signed = auth + hashlib.sha256(data).digest()
+    signature = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key)],
+                               input=signed, capture_output=True, check=True, timeout=10).stdout
+    if fault == 'signature':
+        signature = signature[:-1] + bytes([signature[-1] ^ 1])
+    return json.dumps(dict(id=url64(b'unknown' if fault == 'credential' else b'smoke-security-key'),
+                           clientDataJSON=url64(data), authenticatorData=url64(auth),
+                           signature=url64(signature)))
+
+
+class Daemon:
+    def __enter__(self):
+        self.stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.stream.settimeout(60)
+        self.stream.connect('/var/run/himmelblaud/socket')
+        return self
+
+    def __exit__(self, *args):
+        self.stream.close()
+
+    def request(self, request):
+        self.stream.sendall(json.dumps(request).encode())
+        response = b''
+        while len(response) < 1024 * 1024:
+            chunk = self.stream.recv(4096)
+            assert chunk, 'daemon closed without a complete response'
+            response += chunk
+            try:
+                decoded = json.loads(response)
+            except json.JSONDecodeError:
+                continue
+            assert isinstance(decoded, dict) and 'PamAuthenticateStepResponse' in decoded, 'unexpected daemon response'
+            return decoded['PamAuthenticateStepResponse']
+        raise AssertionError('daemon response exceeds size limit')
+
+    def step(self, kind, **values):
+        return self.request({'PamAuthenticateStep': {kind: values} if values else kind})
+
+    def start(self, user, remote=False, force=False):
+        return self.request({'PamAuthenticateInit': [user, 'remote:sshd' if remote else 'himmelblau-ci', False, force]})
+
+
+_fido_counter = 0
+_last_assertion = None
+
+
+def daemon_login(user, scenario, pin, invalid=False):
+    """Drive FIDO/negative-policy cases, requiring an explicit final verdict."""
+    global _fido_counter, _last_assertion
+    with Daemon() as daemon:
+        response = daemon.start(user, scenario.get('remote', False), force=True)
+        password_seen = False
+        factor_seen = False
+        for _ in range(65):
+            if isinstance(response, str):
+                assert response == 'Success' and not invalid and not scenario.get('denied'), 'unexpected terminal auth result'
+                assert factor_seen, 'FIDO authentication bypassed the authenticator'
+                return
+            assert isinstance(response, dict) and len(response) == 1
+            kind, value = next(iter(response.items()))
+            if kind in ('Denied', 'InitDenied'):
+                assert invalid or scenario.get('denied'), 'authentication was denied'
+                if invalid:
+                    assert factor_seen, 'negative assertion never reached FIDO'
+                assert value, 'denial has no diagnostic'
+                diagnostic = str(value).lower()
+                assert not any(word in diagnostic for word in ('network outage', 'temporarily unavailable', 'offline')), 'infrastructure failure is not an authentication denial'
+                if scenario.get('poll_timeout'):
+                    assert 'timed out' in diagnostic, 'expected explicit polling timeout'
+                return
+            if kind == 'Password':
+                assert not password_seen, 'repeated password prompt'
+                password_seen = True
+                response = daemon.step('Password', cred=PASSWORD)
+            elif kind == 'Fido':
+                factor_seen = True
+                assert scenario['primary'] == 'fido' or password_seen, 'password + FIDO omitted password'
+                fault = scenario.get('fido_fault', 'signature') if invalid else None
+                count = _fido_counter if fault == 'counter' else _fido_counter + 1
+                signed = (_last_assertion if fault == 'replay' else
+                          assertion(value['fido_challenge'], Path('/run/fake-entra/' + ('fido-rsa.key' if scenario.get('key_algo') == 'rsa' else 'fido.key')), fault, count))
+                if not invalid:
+                    _fido_counter = count
+                    _last_assertion = signed
+                response = daemon.step('Fido', assertion=signed)
+            elif kind == 'MFAPoll':
+                assert scenario.get('poll_timeout'), 'unexpected polling challenge'
+                response = daemon.step('MFAPoll', poll_attempt=181)
+            elif kind == 'SetupPin':
+                assert not invalid and not scenario.get('denied'), 'failed factor reached PIN provisioning'
+                response = daemon.step('SetupPin', pin=pin)
+            else:
+                raise AssertionError('unexpected authentication stage: ' + kind)
+        raise AssertionError('authentication exceeded stage limit')

@@ -17,3 +17,24 @@ def assert_new_events(before, after, required):
     delta = Counter(after) - Counter(before)
     for event in required:
         assert delta[event] > 0, "missing new event: " + event
+
+
+def assert_factor_witnesses(records, profile):
+    """A successful conversation must actually use its declared MFA mechanism."""
+    method = profile.get('method')
+    if not method or profile.get('driver') == 'sdk':
+        return
+    def matching(verb, path, statuses):
+        return [r for r in records if r['method'] == verb and r['path'] == path and r['status'] in statuses]
+    if method not in ('AccessPass', 'FidoKey'):
+        begins = matching('POST', '/common/SAS/BeginAuth', (200, 400))
+        assert any(r.get('auth_method') == method for r in begins), 'declared MFA method was not attempted'
+        if profile.get('delivery_failure'):
+            assert any(r['status'] == 400 for r in begins), 'delivery failure never reached BeginAuth'
+        elif method.startswith('TwoWayVoice') and not profile.get('poll_timeout'):
+            assert len(matching('GET', '/common/SAS/EndAuth', (200,))) >= 2, 'voice approval/denial skipped pending poll'
+    if not profile.get('denied'):
+        if method == 'FidoKey' or profile.get('primary') == 'tap':
+            assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
+        else:
+            assert matching('POST', '/common/SAS/ProcessAuth', (302,)), 'MFA did not finish through ProcessAuth'

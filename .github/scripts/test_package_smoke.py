@@ -40,9 +40,10 @@ class SmokeTests(unittest.TestCase):
             artifacts = root / "packages"
             artifacts.mkdir()
             (artifacts / "blaud").write_bytes(b"CI executable")
+            (artifacts / "auth-client").write_bytes(b"CI executable")
             for name in smoke.AUTH_PACKAGES:
                 (artifacts / (name + ".deb")).write_bytes(b"candidate")
-            for scenario in ("normal", "fallback"):
+            for scenario in smoke.SCENARIOS:
                 with patch.object(smoke, "run") as run, patch.object(smoke.subprocess, "run"):
                     smoke.smoke("ubuntu26.04", artifacts, root / scenario, True, scenario)
                 calls = [c.args for c in run.call_args_list]
@@ -67,6 +68,7 @@ class SmokeTests(unittest.TestCase):
             artifacts = root / 'packages'
             artifacts.mkdir()
             (artifacts / 'blaud').write_bytes(b'CI executable')
+            (artifacts / 'auth-client').write_bytes(b'CI executable')
             for name in smoke.AUTH_PACKAGES:
                 (artifacts / (name + '.deb')).write_bytes(b'candidate')
             with patch.object(smoke, 'run') as run, patch.object(smoke.subprocess, 'run'):
@@ -125,7 +127,10 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(workflow.count('package_smoke.py build '), 1)
         self.assertIn("build '${{ matrix.target }}' --authentication", workflow)
         self.assertIn("smoke '${{ matrix.target }}'\n", workflow)
-        self.assertIn('for scenario in normal fallback; do', workflow)
+        self.assertIn('scenarios=$(python3 .github/scripts/auth_smoke_matrix.py)', workflow)
+        self.assertIn('for scenario in $scenarios; do', workflow)
+        self.assertIn('|| failed=1', workflow)
+        self.assertIn('exit "$failed"', workflow)
         self.assertIn('--authentication --authentication-scenario "$scenario"', workflow)
         self.assertFalse((smoke.ROOT / '.github/workflows/authentication-smoke.yml').exists())
 
@@ -136,6 +141,7 @@ class SmokeTests(unittest.TestCase):
                 artifacts = root / 'packages'
                 artifacts.mkdir()
                 (artifacts / 'blaud').write_bytes(b'CI executable')
+                (artifacts / 'auth-client').write_bytes(b'CI executable')
                 expected = sorted('/packages/' + name + '.' + fmt for name in smoke.AUTH_PACKAGES)
                 for path in expected:
                     (artifacts / Path(path).name).write_bytes(b'candidate')

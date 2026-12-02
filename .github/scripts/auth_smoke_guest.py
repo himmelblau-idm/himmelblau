@@ -17,15 +17,19 @@ import subprocess
 import sys
 import time
 import urllib.request
+import urllib.error
 
 # The configuration comes from the pinned Mittelblau backend via `blaud pki`.
 _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
-from auth_smoke_assertions import assert_pam_result, assert_new_events
+from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses
+from auth_smoke_matrix import SCENARIOS
+from auth_smoke_protocol import PASSWORD, totp, daemon_login
 
 PIN = "58294716"
+PAM_SERVICE = "himmelblau-ci"
 
 
 def control(path, value=None):
@@ -93,7 +97,7 @@ def pam(responses, success=True, account=USER):
                     if expected == "Temporary Access Pass" and prompt.strip() == "Code:":
                         matches = any(expected in text for text in notices)
                     assert matches, "unexpected PAM prompt: " + prompt
-                    output[i].text = libc.strdup(value.encode())
+                    output[i].text = libc.strdup((value() if callable(value) else value).encode())
                 else:
                     assert msg.style in (3, 4)
                     notices.append(msg.text.decode())
@@ -112,7 +116,7 @@ def pam(responses, success=True, account=USER):
         getattr(lib, name).argtypes = [C.c_void_p, C.c_int]
     handle = C.c_void_p()
     conv = Conversation(converse, None)
-    assert lib.pam_start(b"himmelblau-ci", account.encode(), C.byref(conv), C.byref(handle)) == 0
+    assert lib.pam_start(PAM_SERVICE.encode(), account.encode(), C.byref(conv), C.byref(handle)) == 0
     try:
         result = lib.pam_authenticate(handle, 0)
         denied = any(any(word in text.lower() for word in ("failed", "incorrect", "invalid", "denied"))
@@ -201,13 +205,15 @@ def sso_child(expect_failure=False):
         claims = json.loads(base64.urlsafe_b64decode(token["accessToken"].split(".")[1] + "=="))
         assert claims["tid"] == TENANT and claims["upn"] == USER
         assert claims["aud"] == "https://graph.microsoft.com"
-        for nonce in (None, "ci-cookie-nonce+escaped/value"):
-            url = "https://" + HOSTS[0] + "/"
-            if nonce:
-                url += "?" + urlencode({"sso_nonce": nonce})
-            cookie = native(host, "acquirePrtSsoCookie", account=account, ssoUrl=url)
-            assert cookie["cookieName"] == "x-ms-RefreshTokenCredential"
-            assert control("/__cookie", dict(cookie=cookie["cookieContent"], nonce=nonce))["verified"]
+        timed = native(host, "acquirePrtSsoCookie", account=account, ssoUrl="https://" + HOSTS[0] + "/")
+        payload = json.loads(base64.urlsafe_b64decode(timed['cookieContent'].split('.')[1] + '=='))
+        assert isinstance(payload.get('iat'), int) and 'request_nonce' not in payload
+        challenge = form_request('/common/oauth2/token', {'grant_type': 'srv_challenge'})
+        nonce = challenge['Nonce']
+        cookie = native(host, 'acquirePrtSsoCookie', account=account,
+                        ssoUrl='https://' + HOSTS[0] + '/?' + urlencode({'sso_nonce': nonce}))
+        assert cookie['cookieName'] == 'x-ms-RefreshTokenCredential'
+        verify_cookie(cookie['cookieContent'])
         wrong = dict(account, username="other@" + DOMAIN)
         denied = native(host, "acquireTokenSilently", account=wrong)
         assert "error" in denied and not denied.get("accessToken")
@@ -242,34 +248,140 @@ def sso(expect_failure=False):
         raise RuntimeError("SSO child failed:\n" + result.stderr)
 
 
+def form_request(path, data):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(urllib.request.Request('https://' + HOSTS[0] + path,
+                     data=urlencode(data).encode()), timeout=10) as response:
+        return json.load(response)
+
+
+def verify_cookie(cookie):
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    url = 'https://' + HOSTS[0] + '/common/oauth2/authorize?' + urlencode(dict(
+        client_id='ci', response_type='code', redirect_uri='https://example.test/callback',
+        resource='https://graph.microsoft.com'))
+    request = urllib.request.Request(url, headers={'x-ms-refreshtokencredential': cookie})
+    try:
+        opener.open(request, timeout=10)
+    except urllib.error.HTTPError as response:
+        assert response.code == 302 and 'code=' in response.headers.get('Location', ''), 'PRT cookie rejected'
+    else:
+        raise AssertionError('PRT proof did not authorize')
+    # The same nonce-bound proof must not authorize a second time.
+    try:
+        opener.open(request, timeout=10)
+    except urllib.error.HTTPError as response:
+        assert response.code == 400, 'PRT cookie replay not rejected'
+    else:
+        raise AssertionError('PRT cookie replay accepted')
+
+
+def authenticate_profile(profile, negatives=True):
+    method = profile.get('method', '')
+    before = events()
+    if negatives and profile.get('wrong_password'):
+        pam([('Password', 'fake-password-that-must-fail')], success=False)
+        assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated', 'fido_authenticated'}
+        assert not Path('/run/fake-entra/delivered-code').exists(), 'bad password triggered delivery'
+    if profile.get('driver') == 'daemon':
+        if negatives and profile.get('wrong_factor'):
+            daemon_login(USER, profile, PIN, invalid=True)
+            assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'fido_authenticated'}
+        daemon_login(USER, profile, PIN)
+        if profile.get('post_success_fault'):
+            before = events()
+            daemon_login(USER, dict(profile, fido_fault=profile['post_success_fault']), PIN, invalid=True)
+            assert events() == before, 'stale FIDO assertion issued tokens or changed enrollment'
+            daemon_login(USER, profile, PIN)
+            assert events().count('hello_registered') == 1
+        return
+    factor = (totp if method == 'PhoneAppOTP' else
+              TAP if method == 'AccessPass' else
+              lambda: Path('/run/fake-entra/delivered-code').read_text())
+    prompts = [] if profile.get('primary') == 'tap' else [('Password', PASSWORD)]
+    if method and not method.startswith('TwoWayVoice'):
+        if negatives and profile.get('wrong_factor'):
+            pam(prompts + [('Code:', 'invalid-factor')], success=False)
+            assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}
+        prompts += [('Code:', factor)]
+    if profile.get('hello', True) and not profile.get('denied'):
+        prompts += [('New PIN', PIN), ('Confirm PIN', PIN)]
+    pam(prompts, success=not profile.get('denied'))
+    if profile.get('denied'):
+        assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}, 'denied call reached enrollment'
+
+
 def main():
     if sys.argv[1] == "sso-child":
         sso_child(len(sys.argv) > 2)
         return
     scenario = sys.argv[2] if len(sys.argv) > 2 else "fallback"
-    assert scenario in ("normal", "fallback"), "unknown authentication scenario"
+    assert scenario in SCENARIOS, "unknown authentication scenario"
+    profile = SCENARIOS[scenario]
     os.environ["LC_ALL"] = "C"
     signal.alarm(600)
+    if profile.get('driver') == 'sdk':
+        command('/packages/auth-client', '/run/fake-entra', scenario, timeout=300)
+        print(scenario + ': published-client protocol checks passed')
+        return
     config = Path("/etc/himmelblau/himmelblau.conf")
     config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
-                      "enable_passwordless = true\nenable_hello = true\napply_policy = false\ncn_name_mapping = false\n"
-                      f"pam_allow_groups = {GROUP}\n")
-    Path("/etc/pam.d/himmelblau-ci").write_text("auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n")
+                      f"enable_passwordless = {'true' if scenario in ('normal', 'fallback') or profile.get('primary') == 'tap' else 'false'}\n"
+                      f"enable_hello = {str(profile.get('hello', True)).lower()}\n"
+                      f"enable_passwordless_security_key = {str(profile.get('primary') == 'fido' and not profile.get('experimental_fido')).lower()}\n"
+                      f"allow_console_password_only = {str(profile.get('console_password_only', False)).lower()}\n"
+                      f"enable_experimental_passwordless_fido = {str(profile.get('experimental_fido', False)).lower()}\n"
+                      "apply_policy = false\ncn_name_mapping = false\n"
+                      f"pam_allow_groups = {GROUP}\n"
+                      + (f"mfa_method = {profile.get('requested_method', profile['method'])}\n" if profile.get('method') else ""))
+    service = "himmelblau-ci"
+    # PAM passes the configured service name to the daemon; sshd is explicitly
+    # classified as remote without requiring an actual network connection.
+    if profile.get('remote'):
+        service = "sshd-himmelblau-ci"
+    Path('/etc/pam.d/' + service).write_text("auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n")
+    global PAM_SERVICE
+    PAM_SERVICE = service
     command("systemctl", "restart", "himmelblaud", "himmelblaud-tasks", timeout=120)
     wait_for(ready)
-    # A rejected TAP must never reach join or PIN provisioning.
-    pam([("Temporary Access Pass", "wrong-tap")], success=False)
-    assert "tap_rejected" in events() and "device_joined" not in events()
-    # Force the post-enrollment cached-PRT fallback so a registered Hello key
-    # actually signs an assertion, rather than only unlocking an existing PRT.
-    if scenario == "fallback":
-        control("/__control", {"failure": "post-provision"})
-    pam([("Temporary Access Pass", TAP), ("New PIN", "12"),
-         ("New PIN", PIN), ("Confirm PIN", "mismatch"),
-         ("New PIN", PIN), ("Confirm PIN", PIN)])
-    control("/__control", {"failure": None})
+    if scenario in ("normal", "fallback"):
+        pam([("Temporary Access Pass", "wrong-tap")], success=False)
+        assert "tap_rejected" in events() and "device_joined" not in events()
+        if scenario == "fallback":
+            control("/__control", {"failure": "post-provision"})
+        pam([("Temporary Access Pass", TAP), ("New PIN", "12"),
+             ("New PIN", PIN), ("Confirm PIN", "mismatch"),
+             ("New PIN", PIN), ("Confirm PIN", PIN)])
+        control("/__control", {"failure": None})
+    else:
+        authenticate_profile(profile)
+        requests = [json.loads(line) for line in Path('/run/fake-entra/requests.jsonl').read_text().splitlines()]
+        assert_factor_witnesses(requests, profile)
+        if profile.get('denied'):
+            assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered'}
+            if profile.get('delivery_failure'):
+                assert 'mfa_delivery_failed' in events()
+                assert not Path('/run/fake-entra/delivered-code').exists()
+            print(scenario + ': explicit authentication denial; no enrollment or PRT')
+            return
+    # Subsequent PIN/lifecycle checks use a local PAM service. Remote initial
+    # authentication has already been tested with its mandatory MFA policy.
+    if profile.get('remote'):
+        Path('/etc/pam.d/himmelblau-ci').write_text('auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n')
+        PAM_SERVICE = 'himmelblau-ci'
     initial = events()
-    required = ["tap_accepted", "device_joined", "prt_issued", "hello_registered", "groups_read"]
+    required = ["device_joined", "prt_issued", "groups_read"]
+    if profile.get('hello', True):
+        required.append('hello_registered')
+    if scenario in ('normal', 'fallback') or profile.get('primary') == 'tap':
+        required.append('tap_accepted')
+    elif profile['method'] == 'FidoKey':
+        required.append('fido_authenticated')
+    elif profile['method'] != 'AccessPass':
+        required.append('mfa_authenticated')
     if scenario == "fallback":
         required += ["hello_authenticated", "post_provision_prt_rejected"]
     else:
@@ -283,21 +395,30 @@ def main():
     assert len(group) == 4 and group[0] == "ci-users" and USER in group[3].split(",")
     before = events()
     sso()
-    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
+    assert_new_events(before, events(), ["prt_access_token"])
+    if not profile.get('hello', True):
+        assert 'hello_registered' not in events()
+        command('systemctl', 'restart', 'himmelblaud', timeout=120)
+        wait_for(ready)
+        authenticate_profile(profile, negatives=False)
+        assert events().count('device_joined') == 1
+        sso()
+        print(scenario + ': fresh password/MFA after restart, NSS and SSO passed')
+        return
     before = events()
     pam([("PIN", "96825470")], success=False)
     assert events() == before, "wrong PIN reached Entra"
     pam([("PIN", PIN)])
     assert events().count("hello_registered") == 1
     assert events().count("device_joined") == 1
-    assert events().count("tap_accepted") == 1
+    assert events().count("tap_accepted") == (1 if scenario in ("normal", "fallback") or profile.get("primary") == "tap" else 0)
     # Exercise the daemon's restart path, including its systemd FD store.
     command("systemctl", "restart", "himmelblaud", timeout=120)
     wait_for(ready)
     pam([("PIN", PIN)])
     before = events()
     sso()
-    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
+    assert_new_events(before, events(), ["prt_access_token"])
     assert events().count("hello_registered") == 1
     # Clear tokens explicitly: newer systemd units preserve the FD store even
     # across stop/start. The PIN must restore SSO from persisted material.
@@ -309,7 +430,7 @@ def main():
     assert pwd.getpwnam(USER).pw_uid == account.pw_uid
     before = events()
     sso()
-    assert_new_events(before, events(), ["prt_access_token", "cookie_verified"])
+    assert_new_events(before, events(), ["prt_access_token"])
     assert events().count("hello_registered") == 1
     control("/__control", {"failure": "token"})
     before = events()
