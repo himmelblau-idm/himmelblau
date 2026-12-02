@@ -352,6 +352,22 @@ impl<'a> DbTxn<'a> {
         CacheError::Sqlite
     }
 
+    /// The other cached group holding `grp`'s GID, if any.
+    fn gid_owner(&self, grp: &GroupToken) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT uuid FROM group_t WHERE gidnumber = :gidnumber AND uuid != :uuid",
+                named_params! {
+                    ":gidnumber": &grp.gidnumber,
+                    ":uuid": &grp.uuid.as_hyphenated().to_string(),
+                },
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// This handles an error coming back from an sqlite transaction and dumps a load of information from it
     fn sqlite_transaction_error(
         &self,
@@ -1290,7 +1306,17 @@ impl<'a> CacheTxn for DbTxn<'a> {
         .map(|r| {
             trace!("insert -> {:?}", r);
         })
-        .map_err(|e| self.sqlite_error("execute", &e))
+        .map_err(|e| {
+            if let Some(existing) = self.gid_owner(grp) {
+                error!(
+                    gid = grp.gidnumber,
+                    %existing,
+                    incoming = %grp.uuid,
+                    "Group GID already belongs to another cached group"
+                );
+            }
+            self.sqlite_error("execute", &e)
+        })
     }
 
     fn delete_group(&mut self, g_uuid: Uuid) -> Result<(), CacheError> {
@@ -2146,6 +2172,48 @@ mod tests {
         assert!(r5.unwrap().0.uuid == uuid::uuid!("0302b99c-f0f6-41ab-9492-852692b0fd16"));
 
         assert!(dbtxn.commit().is_ok());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
+    async fn test_cache_db_group_gid_collision_names_both_groups() {
+        use crate::test_log::Events;
+        let db = Db::new("").expect("failed to create.");
+        let mut dbtxn = db.write().await;
+        dbtxn.migrate().unwrap();
+        let existing = GroupToken {
+            name: "existing".to_string(),
+            spn: "existing@example.com".to_string(),
+            gidnumber: 3000,
+            uuid: uuid::uuid!("5d0f7c1e-2a4b-4c8d-9e6f-1a2b3c4d5e6f"),
+        };
+        let incoming = GroupToken {
+            name: "incoming".to_string(),
+            spn: "incoming@example.org".to_string(),
+            gidnumber: 3000,
+            uuid: uuid::uuid!("8e1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b"),
+        };
+        dbtxn.update_group(&existing, 0).unwrap();
+
+        let events = Events::default();
+        let result = tracing::dispatcher::with_default(&events.dispatch(), || {
+            dbtxn.update_group(&incoming, 0)
+        });
+
+        assert!(result.is_err());
+        let collisions = events.with_message("Group GID already belongs to another cached group");
+        assert_eq!(collisions.len(), 1, "{collisions:?}");
+        assert_eq!(collisions[0].get("gid").map(String::as_str), Some("3000"));
+        assert_eq!(
+            collisions[0].get("existing"),
+            Some(&existing.uuid.to_string())
+        );
+        assert_eq!(
+            collisions[0].get("incoming"),
+            Some(&incoming.uuid.to_string())
+        );
+        let (owner, _) = dbtxn.get_group(&Id::Gid(3000)).unwrap().unwrap();
+        assert_eq!(owner.uuid, existing.uuid);
     }
 
     #[tokio::test]

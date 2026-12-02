@@ -1280,32 +1280,8 @@ mod tests {
 
     #[tokio::test]
     async fn offline_break_glass_logs_each_failed_provider() {
-        use std::sync::Mutex as StdMutex;
-        use tracing::field::{Field, Visit};
+        use crate::test_log::Events;
         use tracing::instrument::WithSubscriber;
-        use tracing::{Event, Subscriber};
-        use tracing_subscriber::layer::{Context, SubscriberExt};
-        use tracing_subscriber::Layer;
-
-        #[derive(Default)]
-        struct Fields(HashMap<String, String>);
-        impl Visit for Fields {
-            fn record_str(&mut self, field: &Field, value: &str) {
-                self.0.insert(field.name().to_string(), value.to_string());
-            }
-            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-                self.0
-                    .insert(field.name().to_string(), format!("{value:?}"));
-            }
-        }
-        struct Events(Arc<StdMutex<Vec<HashMap<String, String>>>>);
-        impl<S: Subscriber> Layer<S> for Events {
-            fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-                let mut fields = Fields::default();
-                event.record(&mut fields);
-                self.0.lock().unwrap().push(fields.0);
-            }
-        }
 
         let proxy = test_proxy().await;
         proxy
@@ -1325,11 +1301,10 @@ mod tests {
             CacheState::Online
         ));
 
-        let events = Arc::new(StdMutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::registry().with(Events(events.clone()));
+        let events = Events::default();
         let result = proxy
             .offline_break_glass(Some(60))
-            .with_subscriber(subscriber)
+            .with_subscriber(events.dispatch())
             .await;
 
         assert!(matches!(result, Err(IdpError::BadRequest)));
@@ -1337,15 +1312,8 @@ mod tests {
             proxy.providers[&healthy.domain].state().await,
             CacheState::OfflineNextCheck(_)
         ));
-        let events = events.lock().unwrap();
-        let failures: Vec<_> = events
-            .iter()
-            .filter(|e| {
-                e.get("message")
-                    .is_some_and(|m| m == "Offline break glass failed")
-            })
-            .collect();
-        assert_eq!(failures.len(), 1, "{events:?}");
+        let failures = events.with_message("Offline break glass failed");
+        assert_eq!(failures.len(), 1, "{failures:?}");
         assert_eq!(failures[0].get("provider"), Some(&failed.label));
         assert_eq!(failures[0].get("domain"), Some(&failed.domain));
     }
