@@ -1443,6 +1443,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::expect_used)]
     fn existing_read_write_open_does_not_create_database() {
         let file = TestDbFile::new();
         assert!(!Path::new(&file.0).exists());
@@ -1454,6 +1455,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::expect_used)]
     async fn existing_read_write_open_recovers_hot_journal() {
         const HOT_JOURNAL_PATH: &str = "HIMMELBLAU_TEST_HOT_JOURNAL_PATH";
 
@@ -1696,7 +1698,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
     async fn test_cache_db_migrate_preserves_memberships_with_foreign_keys() {
         let db = Db::new("").expect("failed to create.");
         db.conn
@@ -2118,21 +2120,19 @@ mod tests {
         // Now, add gt2 which dups on gt1 name/spn.
         dbtxn.update_group(&gt2, 0).unwrap();
         assert!(dbtxn.get_group(&id_name).is_err());
-        assert_eq!(
-            dbtxn.get_group(&Id::Gid(2000)).unwrap().unwrap().0.uuid,
-            gt1.uuid
-        );
-        assert_eq!(
-            dbtxn.get_group(&Id::Gid(2001)).unwrap().unwrap().0.uuid,
-            gt2.uuid
-        );
+        let gid_owner = |dbtxn: &mut super::DbTxn<'_>, gid| {
+            dbtxn
+                .get_group(&Id::Gid(gid))
+                .ok()
+                .flatten()
+                .map(|(g, _)| g.uuid)
+        };
+        assert_eq!(gid_owner(&mut dbtxn, 2000), Some(gt1.uuid));
+        assert_eq!(gid_owner(&mut dbtxn, 2001), Some(gt2.uuid));
         let mut colliding = gt2.clone();
         colliding.gidnumber = gt1.gidnumber;
         assert!(dbtxn.update_group(&colliding, 0).is_err());
-        assert_eq!(
-            dbtxn.get_group(&Id::Gid(2000)).unwrap().unwrap().0.uuid,
-            gt1.uuid
-        );
+        assert_eq!(gid_owner(&mut dbtxn, 2000), Some(gt1.uuid));
         let r3 = dbtxn.get_group(&id_name2).unwrap();
         assert!(r3.is_none());
 
@@ -2217,7 +2217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
     async fn test_cache_db_account_replacement_removes_synthetic_primary_group() {
         let db = Db::new("").expect("failed to create.");
         let mut dbtxn = db.write().await;
@@ -2271,7 +2271,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
     async fn test_cache_db_account_replacement_ignores_name_case() {
         let db = Db::new("").expect("failed to create.");
         let mut dbtxn = db.write().await;
@@ -2301,7 +2301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::expect_used, clippy::unwrap_used)]
     async fn test_cache_db_account_replacement_refuses_other_tenant() {
         let db = Db::new("").expect("failed to create.");
         let mut dbtxn = db.write().await;

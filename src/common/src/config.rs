@@ -1879,6 +1879,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn entra_legacy_mapping_is_found_for_both_login_spellings() {
         use crate::idmap_cache::{StaticIdCache, StaticUser};
 

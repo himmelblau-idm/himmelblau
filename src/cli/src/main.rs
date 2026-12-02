@@ -2888,6 +2888,7 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     #[test]
+    #[allow(clippy::panic, clippy::unwrap_used)]
     fn credential_domain_accepts_root_subcommand_and_default_selection() {
         use super::{CredOpt, HimmelblauUnixOpt};
         for (args, root, local) in [
@@ -2913,6 +2914,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn tenant_selection_resolves_aliases_and_rejects_mismatched_accounts() {
         use super::{select_entra_provider, HimmelblauConfig};
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
