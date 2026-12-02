@@ -201,17 +201,21 @@ impl StaticIdCache {
             "DELETE FROM provider_static_groups WHERE provider = ?1 AND manual_override = 0",
             [provider],
         )?;
-        for user in users {
-            tx.execute(
+        {
+            let mut stmt = tx.prepare(
                 "INSERT INTO provider_static_users (provider, name, uid, gid, manual_override) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(provider, name) DO UPDATE SET uid = excluded.uid, gid = excluded.gid WHERE provider_static_users.manual_override = 0",
-                params![provider, user.name, user.uid, user.gid],
             )?;
+            for user in users {
+                stmt.execute(params![provider, user.name, user.uid, user.gid])?;
+            }
         }
-        for group in groups {
-            tx.execute(
+        {
+            let mut stmt = tx.prepare(
                 "INSERT INTO provider_static_groups (provider, name, gid, manual_override) VALUES (?1, ?2, ?3, 0) ON CONFLICT(provider, name) DO UPDATE SET gid = excluded.gid WHERE provider_static_groups.manual_override = 0",
-                params![provider, group.name, group.gid],
             )?;
+            for group in groups {
+                stmt.execute(params![provider, group.name, group.gid])?;
+            }
         }
         tx.commit()
     }
