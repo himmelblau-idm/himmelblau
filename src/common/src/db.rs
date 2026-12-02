@@ -687,7 +687,8 @@ impl<'a> CacheTxn for DbTxn<'a> {
                     token BLOB NOT NULL,
                     expiry NUMERIC NOT NULL
                 );
-                INSERT INTO group_new SELECT * FROM group_t;
+                INSERT INTO group_new (uuid, name, spn, gidnumber, token, expiry)
+                    SELECT uuid, name, spn, gidnumber, token, expiry FROM group_t;
                 DROP TABLE group_t;
                 ALTER TABLE group_new RENAME TO group_t;
                 CREATE INDEX group_name_idx ON group_t(name);
