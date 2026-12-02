@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from auth_smoke_matrix import SCENARIOS
-from auth_smoke_assertions import assert_factor_witnesses
+from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses
 from auth_smoke_protocol import Daemon, assertion, totp_code
 
 
@@ -84,12 +84,34 @@ class ProtocolTests(unittest.TestCase):
             assert_factor_witnesses([beginning, poll, finish], voice)
         assert_factor_witnesses([beginning, poll, poll, finish], voice)
 
+    def test_bad_password_requires_an_actual_authentication_endpoint_rejection(self):
+        denial = dict(method='POST', path='/common/login', status=400)
+        assert_rejection_witnesses([denial], 'password')
+        for rows in ([], [dict(denial, status=503)], [dict(denial, path='/__control')]):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses(rows, 'password')
+
+    def test_bad_code_requires_a_negative_response_for_the_selected_factor(self):
+        denial = dict(method='POST', path='/common/SAS/EndAuth', status=200,
+                      auth_method='EmailOTP', auth_success=False)
+        assert_rejection_witnesses([denial], 'code', 'EmailOTP')
+        for row in (dict(denial, auth_success=True), dict(denial, auth_method='OneWaySMS'),
+                    dict(denial, status=500), dict(denial, method='GET')):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses([row], 'code', 'EmailOTP')
+
     def test_protocol_client_matches_the_production_locked_client(self):
         root = Path(__file__).resolve().parents[2]
         def client(lock):
             packages = tomllib.loads(lock.read_text())['package']
             package, = [p for p in packages if p['name'] == 'libhimmelblau']
-            return package['version'], package['checksum']
+            return package['version'], package['source'], package.get('checksum')
+        production = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['dependencies']['libhimmelblau']
+        harness = tomllib.loads((root / 'tests/blaud/Cargo.toml').read_text())['dependencies']['libhimmelblau']
+        self.assertEqual(production['git'], harness['git'])
+        self.assertEqual(production['rev'], harness['rev'])
+        self.assertRegex(production['rev'], r'^[0-9a-f]{40}$')
+        self.assertTrue(client(root / 'Cargo.lock')[1].endswith('#' + production['rev']))
         self.assertEqual(client(root / 'Cargo.lock'), client(root / 'tests/blaud/Cargo.lock'))
 
     def test_inventory_keeps_every_supported_factor_and_configuration_in_ci(self):

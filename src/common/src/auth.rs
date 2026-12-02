@@ -60,7 +60,11 @@ macro_rules! auth_handle_mfa_resp {
         match $resp.get_default_mfa_method_details() {
             Some(value) => match value.auth_method_id.as_str() {
                 "FidoKey" => $on_fido,
-                "AccessPass" | "PhoneAppOTP" | "OneWaySMS" | "ConsolidatedTelephony" => $on_prompt,
+                "AccessPass"
+                | "PhoneAppOTP"
+                | "OneWaySMS"
+                | "ConsolidatedTelephony"
+                | "EmailOTP" => $on_prompt,
                 _ => $on_poll,
             },
             None => $on_poll,
@@ -1730,6 +1734,58 @@ mod tests {
     use std::fs;
     use std::io::Error as IoError;
     use std::sync::Mutex;
+
+    #[test]
+    fn mfa_dispatch_prompts_for_emailotp_and_preserves_other_channels() {
+        use himmelblau::auth::{MFAAuthContinue, MfaMethodInfo};
+        for (method, expected) in [
+            ("EmailOTP", "input"),
+            ("PhoneAppOTP", "input"),
+            ("OneWaySMS", "input"),
+            ("ConsolidatedTelephony", "input"),
+            ("AccessPass", "input"),
+            ("FidoKey", "fido"),
+            ("TwoWayVoiceOffice", "poll"),
+            ("PhoneAppNotification", "poll"),
+        ] {
+            let flow = MFAAuthContinue {
+                mfa_methods: vec![method.into()],
+                mfa_method_details: vec![MfaMethodInfo {
+                    auth_method_id: method.into(),
+                    display: "masked destination".into(),
+                    is_default: true,
+                }],
+                selected_mfa_method_id: Some(method.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                auth_handle_mfa_resp!(flow, "fido", "input", "poll"),
+                expected
+            );
+        }
+        // An explicitly selected email factor must override the account's SMS default.
+        let flow = MFAAuthContinue {
+            mfa_methods: vec!["OneWaySMS".into(), "EmailOTP".into()],
+            mfa_method_details: vec![
+                MfaMethodInfo {
+                    auth_method_id: "OneWaySMS".into(),
+                    display: "***1234".into(),
+                    is_default: true,
+                },
+                MfaMethodInfo {
+                    auth_method_id: "EmailOTP".into(),
+                    display: "u***@example.test".into(),
+                    is_default: false,
+                },
+            ],
+            selected_mfa_method_id: Some("EmailOTP".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            auth_handle_mfa_resp!(flow, "fido", "input", "poll"),
+            "input"
+        );
+    }
 
     #[test]
     fn fido_relying_party_preserves_commercial_and_uses_other_authorities() {

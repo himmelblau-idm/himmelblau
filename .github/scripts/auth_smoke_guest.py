@@ -24,7 +24,7 @@ _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
-from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses
+from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses
 from auth_smoke_matrix import SCENARIOS
 from auth_smoke_protocol import PASSWORD, totp, daemon_login
 
@@ -37,13 +37,18 @@ def control(path, value=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request("https://" + HOSTS[0] + path,
                                      data=None if value is None else json.dumps(value).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", "x-mittelblau-driver": "fixture"})
     with opener.open(request, timeout=10) as response:
         return json.load(response)
 
 
 def events():
     return [e["event"] for e in control("/__events")]
+
+
+def requests():
+    path = Path('/run/fake-entra/requests.jsonl')
+    return [json.loads(line) for line in path.read_text().split('\n')[:-1]] if path.exists() else []
 
 
 def pam(responses, success=True, account=USER):
@@ -255,7 +260,7 @@ def sso(expect_failure=False):
 def form_request(path, data):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(urllib.request.Request('https://' + HOSTS[0] + path,
-                     data=urlencode(data).encode()), timeout=10) as response:
+                     data=urlencode(data).encode(), headers={'x-mittelblau-driver': 'fixture'}), timeout=10) as response:
         return json.load(response)
 
 
@@ -267,7 +272,7 @@ def verify_cookie(cookie):
     url = 'https://' + HOSTS[0] + '/common/oauth2/authorize?' + urlencode(dict(
         client_id='ci', response_type='code', redirect_uri='https://example.test/callback',
         resource='https://graph.microsoft.com'))
-    request = urllib.request.Request(url, headers={'x-ms-refreshtokencredential': cookie})
+    request = urllib.request.Request(url, headers={'x-ms-refreshtokencredential': cookie, 'x-mittelblau-driver': 'fixture'})
     try:
         opener.open(request, timeout=10)
     except urllib.error.HTTPError as response:
@@ -287,17 +292,23 @@ def authenticate_profile(profile, negatives=True):
     method = profile.get('method', '')
     before = events()
     if negatives and profile.get('wrong_password'):
+        mark = len(requests())
         pam([('Password', 'fake-password-that-must-fail')], success=False)
+        assert_rejection_witnesses(requests()[mark:], 'password')
         assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated', 'fido_authenticated'}
         assert not Path('/run/fake-entra/delivered-code').exists(), 'bad password triggered delivery'
     if profile.get('driver') == 'daemon':
         if negatives and profile.get('wrong_factor'):
+            mark = len(requests())
             daemon_login(USER, profile, PIN, invalid=True)
+            assert_rejection_witnesses(requests()[mark:], 'fido')
             assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'fido_authenticated'}
         daemon_login(USER, profile, PIN)
         if profile.get('post_success_fault'):
             before = events()
+            mark = len(requests())
             daemon_login(USER, dict(profile, fido_fault=profile['post_success_fault']), PIN, invalid=True)
+            assert_rejection_witnesses(requests()[mark:], 'fido')
             assert events() == before, 'stale FIDO assertion issued tokens or changed enrollment'
             daemon_login(USER, profile, PIN)
             assert events().count('hello_registered') == 1
@@ -308,7 +319,9 @@ def authenticate_profile(profile, negatives=True):
     prompts = [] if profile.get('primary') == 'tap' else [('Password', PASSWORD)]
     if method and not method.startswith('TwoWayVoice'):
         if negatives and profile.get('wrong_factor'):
+            mark = len(requests())
             pam(prompts + [('Code:', 'invalid-factor')], success=False)
+            assert_rejection_witnesses(requests()[mark:], 'code', method)
             assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}
         prompts += [('Code:', factor)]
     if profile.get('hello', True) and not profile.get('denied'):
@@ -329,7 +342,7 @@ def main():
     signal.alarm(600)
     if profile.get('driver') == 'sdk':
         command('/packages/auth-client', '/run/fake-entra', scenario, timeout=300)
-        print(scenario + ': published-client protocol checks passed')
+        print(scenario + ': pinned-client protocol checks passed')
         return
     config = Path("/etc/himmelblau/himmelblau.conf")
     config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
@@ -362,8 +375,7 @@ def main():
         control("/__control", {"failure": None})
     else:
         authenticate_profile(profile)
-        requests = [json.loads(line) for line in Path('/run/fake-entra/requests.jsonl').read_text().splitlines()]
-        assert_factor_witnesses(requests, profile)
+        assert_factor_witnesses(requests(), profile)
         if profile.get('denied'):
             assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered'}
             if profile.get('delivery_failure'):

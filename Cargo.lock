@@ -3223,8 +3223,7 @@ dependencies = [
 [[package]]
 name = "libhimmelblau"
 version = "0.8.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c705443663e0e249731c3dade447ad3ded28c47098c93ec93fd9997583474e2"
+source = "git+https://github.com/himmelblau-idm/libhimmelblau.git?rev=8117fde78835a88a8359325bf58d7abda76ef126#8117fde78835a88a8359325bf58d7abda76ef126"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",

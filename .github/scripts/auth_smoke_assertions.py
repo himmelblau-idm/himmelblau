@@ -38,3 +38,19 @@ def assert_factor_witnesses(records, profile):
             assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
         else:
             assert matching('POST', '/common/SAS/ProcessAuth', (302,)), 'MFA did not finish through ProcessAuth'
+
+
+def assert_rejection_witnesses(records, stage, method=None):
+    """Reject unrelated errors and require a response to this operation's credential."""
+    posts = [r for r in records if r['method'] == 'POST']
+    if stage == 'password':
+        assert any(r['status'] == 400 and
+                   (r['path'] == '/common/login' or r['path'].endswith('/token'))
+                   for r in posts), 'bad password has no server rejection witness'
+    elif stage == 'fido' or method == 'AccessPass':
+        assert any(r['status'] == 400 and r['path'] in
+                   ('/common/login', '/common/SAS/ProcessAuth') for r in posts), 'bad assertion/TAP has no server rejection witness'
+    else:
+        assert any(r['path'] == '/common/SAS/EndAuth' and r['status'] == 200 and
+                   r.get('auth_method') == method and r.get('auth_success') is False
+                   for r in posts), 'bad code has no negative EndAuth response witness'

@@ -1,4 +1,4 @@
-//! Additional published-client protocol checks inside the isolated guest.
+//! Additional pinned-client protocol checks inside the isolated guest.
 #[path = "../broker.rs"]
 mod broker;
 #[path = "../client.rs"]

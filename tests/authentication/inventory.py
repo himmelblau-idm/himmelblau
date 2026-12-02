@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tomllib
 
 MODULES = ("auth", "discovery", "graph", "intune", "confidential_client", "ssh")
 # Mask Rust strings/comments so semicolons in Content-Type and sample source
@@ -20,7 +21,8 @@ MODULES = ("auth", "discovery", "graph", "intune", "confidential_client", "ssh")
 TOKENS = re.compile(r'''/\*.*?\*/|//[^\n]*|'(?:\\.|[^'\\])'|r(?P<hash>\#*)".*?"(?P=hash)|"(?:\\.|[^"\\])*"''', re.S)
 
 def inventory(source):
-    result = {"crate": "libhimmelblau", "version": "0.8.47", "modules": {}, "requests": []}
+    version = tomllib.loads((source.parent / "Cargo.toml").read_text())["package"]["version"]
+    result = {"crate": "libhimmelblau", "version": version, "modules": {}, "requests": []}
     for module in MODULES:
         raw = (source / f"{module}.rs").read_text()
         result["modules"][module] = hashlib.sha256(raw.encode()).hexdigest()
@@ -92,9 +94,9 @@ def main():
     captures = []
     for path in args.reports.rglob('auth-requests.jsonl'):
         captures.extend(json.loads(line) for line in path.read_text().splitlines() if line)
-    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "token_type", "prt_protocol_version", "status", "auth_method"}
+    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success"}
     for record in captures:
-        if set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
+        if (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
             raise SystemExit("Unsafe diagnostic field/path in request report")
     failures = []
     coverage = []

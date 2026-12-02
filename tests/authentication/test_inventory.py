@@ -6,7 +6,10 @@ from inventory import MODULES, inventory
 class InventoryTests(unittest.TestCase):
     def scan(self, text):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            package = Path(directory)
+            (package / "Cargo.toml").write_text('[package]\nversion = "0.0.0"\n')
+            root = package / "src"
+            root.mkdir()
             for module in MODULES:
                 (root / f'{module}.rs').write_text(text if module == 'auth' else '')
             return inventory(root)['requests']

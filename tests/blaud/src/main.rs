@@ -117,11 +117,13 @@ fn main() -> Result<()> {
                     .map(String::as_str)
                     .filter(|v| matches!(*v, "fixture" | "probe"))
                     .unwrap_or("libhimmelblau");
+                let auth_success = serde_json::from_slice::<serde_json::Value>(&reply.body).ok()
+                    .and_then(|v| v["Success"].as_bool());
                 let report_scenario = scenario.strip_prefix("sdk-").unwrap_or(scenario);
                 writeln!(
                     capture,
                     "{}",
-                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"grant_type":grant,"signed_grant":signed,"token_type":token_type,"prt_protocol_version":version})
+                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"grant_type":grant,"signed_grant":signed,"token_type":token_type,"prt_protocol_version":version})
                 )?;
                 capture.flush()?;
                 let mut response =
