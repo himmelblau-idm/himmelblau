@@ -52,7 +52,7 @@ enum Providers {
 
 pub struct IdProviderProxy {
     config: Arc<Mutex<HimmelblauConfig>>,
-    provider: Arc<Providers>,
+    providers: Arc<HashMap<String, Providers>>,
 }
 
 impl IdProviderProxy {
@@ -69,45 +69,23 @@ impl IdProviderProxy {
             Err(e) => return Err(anyhow!("{:?}", e)),
         };
 
-        let domain = config.lock().await.get_configured_entra_domain();
+        let mut providers = HashMap::new();
+        let domains = config.lock().await.get_configured_entra_domains();
         let oidc_issuer_url = config.lock().await.get_oidc_issuer_url();
-        let provider = match (oidc_issuer_url, domain) {
-            (None, None) => {
-                return Err(anyhow!("No provider was configured!"));
+        if oidc_issuer_url.is_some() {
+            if !domains.is_empty() {
+                warn!("Both OIDC and Entra ID domains are configured, the domains are ignored");
             }
-            (Some(_), domain) => {
-                if let Some(domain) = domain {
-                    warn!(
-                        "Both OIDC and Entra ID domain '{}' are configured, \
-                         the domain is ignored",
-                        domain
-                    );
-                }
-                let provider = OidcRouter::new(&config, "oidc", &idmap)
-                    .await
-                    .map_err(|e| {
-                        error!("Failed initializing OIDC provider: {:?}", e);
-                        anyhow!("{:?}", e)
-                    })?;
-                Providers::Oidc(provider)
-            }
-            (_, Some(domain)) => {
+            let provider = OidcRouter::new(&config, "oidc", &idmap)
+                .await
+                .map_err(|e| {
+                    error!("Failed initializing OIDC provider: {:?}", e);
+                    anyhow!("{:?}", e)
+                })?;
+            providers.insert("oidc".to_string(), Providers::Oidc(provider));
+        } else {
+            for domain in domains {
                 debug!("Adding provider for domain {}", domain);
-                let ignored: Vec<String> = config
-                    .lock()
-                    .await
-                    .get_configured_entra_domains()
-                    .into_iter()
-                    .filter(|d| d != &domain)
-                    .collect();
-                if !ignored.is_empty() {
-                    warn!(
-                        "Multiple domains are not supported, using '{}' and \
-                         ignoring: {}",
-                        domain,
-                        ignored.join(", ")
-                    );
-                }
                 let (authority_host, tenant_id, graph_url, odc_provider, app_id, ip_versions) = {
                     let cfg = config.lock().await;
                     (
@@ -120,7 +98,7 @@ impl IdProviderProxy {
                     )
                 };
                 let request_timeout = config.lock().await.get_request_timeout();
-                let graph = Graph::new(
+                let graph = match Graph::new(
                     &odc_provider,
                     &domain,
                     Some(&authority_host),
@@ -130,10 +108,13 @@ impl IdProviderProxy {
                     &ip_versions,
                 )
                 .await
-                .map_err(|e| {
-                    error!("Failed initializing provider: {:?}", e);
-                    anyhow!("Failed to initialize the provider")
-                })?;
+                {
+                    Ok(graph) => graph,
+                    Err(e) => {
+                        error!("Failed initializing provider for {}: {:?}", domain, e);
+                        continue;
+                    }
+                };
                 let app = BrokerClientApplication::new(
                     None,
                     app_id.as_deref(),
@@ -163,24 +144,26 @@ impl IdProviderProxy {
                         client.set_cert_key(cert_key);
                     }
                 }
-                Providers::Himmelblau(provider)
+                providers.insert(domain, Providers::Himmelblau(provider));
             }
-        };
+        }
+        if providers.is_empty() {
+            return Err(anyhow!("No provider was configured!"));
+        }
 
         let proxy = IdProviderProxy {
             config: config.clone(),
-            provider: Arc::new(provider),
+            providers: Arc::new(providers),
         };
 
         // Spawn periodic cookie clearing loop (Fixes bugs #591 and #491)
         // FIXME: The client should spawn its own cookie clearing task
-        let providers_ref = proxy.provider.clone();
+        let providers_ref = proxy.providers.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(12 * 60 * 60)).await;
-                match providers_ref.as_ref() {
-                    Providers::Oidc(_) => {}
-                    Providers::Himmelblau(provider) => {
+                for provider in providers_ref.values() {
+                    if let Providers::Himmelblau(provider) = provider {
                         let app = provider.client().lock().await;
                         app.clear_cookies();
                     }
@@ -191,32 +174,28 @@ impl IdProviderProxy {
         Ok(proxy)
     }
     async fn find_provider(&self, domain: Option<&str>) -> Result<&Providers, IdpError> {
-        let provider = self.provider.as_ref();
-        let found = match (domain, provider) {
-            (_, Providers::Oidc(_)) => true,
-            (Some(d), Providers::Himmelblau(h)) => {
-                /* NEVER introduce a new tenant here: Advisory GHSA-q746-m2wv-qh4v.
-                 * An alias is only accepted when it resolves to the domain of
-                 * the provider we already configured. */
-                d == h.domain()
-                    || self
-                        .config
-                        .lock()
-                        .await
-                        .get_primary_domain_from_alias(d)
-                        .await
-                        .is_some_and(|p| p.as_str() == h.domain())
-            }
-            (None, Providers::Himmelblau(_)) => false,
-        };
-        if found {
-            Ok(provider)
-        } else {
-            Err(IdpError::NotFound {
-                what: format!("domain: {}", domain.unwrap_or("<empty>")),
-                where_: "providers".to_string(),
-            })
+        if let Some(provider) = self.providers.get("oidc") {
+            return Ok(provider);
         }
+        if let Some(domain) = domain {
+            if let Some(provider) = self.providers.get(domain) {
+                return Ok(provider);
+            }
+            let primary = self
+                .config
+                .lock()
+                .await
+                .get_primary_domain_from_alias(domain)
+                .await;
+            // NEVER introduce a new tenant here: Advisory GHSA-q746-m2wv-qh4v.
+            if let Some(provider) = primary.and_then(|d| self.providers.get(&d)) {
+                return Ok(provider);
+            }
+        }
+        Err(IdpError::NotFound {
+            what: format!("domain: {}", domain.unwrap_or("<empty>")),
+            where_: "providers".to_string(),
+        })
     }
 }
 
@@ -235,34 +214,46 @@ fn account_domain<'a>(id: &'a Id, old_token: Option<&'a UserToken>) -> Option<&'
 #[async_trait]
 impl IdProvider for IdProviderProxy {
     async fn offline_break_glass(&self, ttl: Option<u64>) -> Result<(), IdpError> {
-        match self.provider.as_ref() {
-            Providers::Oidc(provider) => provider.offline_break_glass(ttl).await,
-            Providers::Himmelblau(provider) => provider.offline_break_glass(ttl).await,
+        for provider in self.providers.values() {
+            match provider {
+                Providers::Oidc(provider) => provider.offline_break_glass(ttl).await?,
+                Providers::Himmelblau(provider) => provider.offline_break_glass(ttl).await?,
+            }
         }
+        Ok(())
     }
 
     async fn check_online(&self, tpm: &mut tpm::provider::BoxedDynTpm, now: SystemTime) -> bool {
-        match self.provider.as_ref() {
-            Providers::Oidc(provider) => provider.check_online(tpm, now).await,
-            Providers::Himmelblau(provider) => provider.check_online(tpm, now).await,
+        for provider in self.providers.values() {
+            let online = match provider {
+                Providers::Oidc(provider) => provider.check_online(tpm, now).await,
+                Providers::Himmelblau(provider) => provider.check_online(tpm, now).await,
+            };
+            if !online {
+                return false;
+            }
         }
+        true
     }
 
     async fn probe_online(&self, account_id: Option<&str>, now: SystemTime) -> bool {
-        let provider = match account_id {
-            Some(id) => {
-                let domain = upn_domain(id);
-                let Ok(provider) = self.find_provider(domain).await else {
-                    return false;
-                };
-                provider
-            }
-            None => self.provider.as_ref(),
+        let providers = match account_id {
+            Some(id) => match self.find_provider(upn_domain(id)).await {
+                Ok(provider) => vec![provider],
+                Err(_) => return false,
+            },
+            None => self.providers.values().collect(),
         };
-        match provider {
-            Providers::Oidc(provider) => provider.probe_online(account_id, now).await,
-            Providers::Himmelblau(provider) => provider.probe_online(account_id, now).await,
+        for provider in providers {
+            let online = match provider {
+                Providers::Oidc(provider) => provider.probe_online(account_id, now).await,
+                Providers::Himmelblau(provider) => provider.probe_online(account_id, now).await,
+            };
+            if !online {
+                return false;
+            }
         }
+        true
     }
 
     async fn unix_user_access<D: KeyStoreTxn + Send>(
@@ -623,39 +614,41 @@ impl IdProvider for IdProviderProxy {
     }
 
     async fn get_cachestate(&self, account_id: Option<&str>) -> CacheState {
-        let provider = match account_id {
-            Some(id) => {
-                let domain = upn_domain(id);
-                let Ok(provider) = self.find_provider(domain).await else {
-                    return CacheState::Offline;
-                };
-                provider
-            }
-            None => self.provider.as_ref(),
+        let providers = match account_id {
+            Some(id) => match self.find_provider(upn_domain(id)).await {
+                Ok(provider) => vec![provider],
+                Err(_) => return CacheState::Offline,
+            },
+            None => self.providers.values().collect(),
         };
-        match provider {
-            Providers::Oidc(provider) => provider.get_cachestate(account_id).await,
-            Providers::Himmelblau(provider) => provider.get_cachestate(account_id).await,
+        for provider in providers {
+            let state = match provider {
+                Providers::Oidc(provider) => provider.get_cachestate(account_id).await,
+                Providers::Himmelblau(provider) => provider.get_cachestate(account_id).await,
+            };
+            if !matches!(state, CacheState::Online) {
+                return state;
+            }
         }
+        CacheState::Online
     }
 
     async fn export_broker_prts(&self) -> Result<Vec<u8>, serde_json::Error> {
         let mut all: HashMap<String, Vec<u8>> = HashMap::new();
-        if let Providers::Himmelblau(p) = self.provider.as_ref() {
-            let data = p.export_broker_prts().await?;
-            all.insert(p.domain().to_owned(), data);
+        for (domain, provider) in self.providers.iter() {
+            if let Providers::Himmelblau(provider) = provider {
+                all.insert(domain.clone(), provider.export_broker_prts().await?);
+            }
         }
         serde_json::to_vec(&all)
     }
 
     async fn import_broker_prts(&self, data: &[u8]) -> Result<(), serde_json::Error> {
         let all: HashMap<String, Vec<u8>> = serde_json::from_slice(data)?;
-        if let Providers::Himmelblau(provider) = self.provider.as_ref() {
-            for (domain, blob) in &all {
-                if domain == provider.domain() {
-                    if let Err(e) = provider.import_broker_prts(blob).await {
-                        tracing::warn!("Failed to import PRTs for domain {}: {:?}", domain, e);
-                    }
+        for (domain, blob) in &all {
+            if let Some(Providers::Himmelblau(provider)) = self.providers.get(domain) {
+                if let Err(e) = provider.import_broker_prts(blob).await {
+                    tracing::warn!("Failed to import PRTs for domain {}: {:?}", domain, e);
                 }
             }
         }
@@ -664,8 +657,143 @@ impl IdProvider for IdProviderProxy {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)] // Fixture failures should fail the test immediately.
 mod tests {
     use super::*;
+    use crate::db::Cache;
+
+    async fn proxy(global: &str) -> IdProviderProxy {
+        let path =
+            std::env::temp_dir().join(format!("himmelblau-providers-{}", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+[global]
+{global}
+request_timeout = 1
+[example.com]
+tenant_id = 11111111-1111-1111-1111-111111111111
+authority_host = login.microsoftonline.com
+graph_url = https://graph.microsoft.com
+idmap_range = 5000000-5999999
+domain_aliases = alias.example.com
+[example.org]
+tenant_id = 22222222-2222-2222-2222-222222222222
+authority_host = login.microsoftonline.com
+graph_url = https://graph.microsoft.com
+idmap_range = 6000000-6999999
+domain_aliases = alias.example.org
+[offline_breakglass]
+enabled = true
+"#
+            ),
+        )
+        .unwrap();
+        let db = crate::db::Db::new("").unwrap();
+        let mut txn = db.write().await;
+        let result = IdProviderProxy::new(path.to_str().unwrap(), &mut txn).await;
+        std::fs::remove_file(path).unwrap();
+        result.unwrap()
+    }
+
+    #[tokio::test]
+    async fn configured_sections_and_aliases_select_their_own_entra_provider() {
+        let proxy = proxy("domain = example.com").await;
+        assert_eq!(proxy.providers.len(), 2);
+        for (domain, expected) in [
+            ("example.com", "example.com"),
+            ("example.org", "example.org"),
+            ("ALIAS.EXAMPLE.COM", "example.com"),
+            ("alias.example.org", "example.org"),
+        ] {
+            match proxy.find_provider(Some(domain)).await.unwrap() {
+                Providers::Himmelblau(provider) => assert_eq!(provider.domain(), expected),
+                Providers::Oidc(_) => panic!("expected Entra provider"),
+            }
+        }
+        assert!(proxy.find_provider(None).await.is_err());
+        // A recognized config alias must never create an uninitialized provider.
+        proxy
+            .config
+            .lock()
+            .await
+            .set("unconfigured.example", "domain_aliases", "unknown.example");
+        assert!(proxy.find_provider(Some("unknown.example")).await.is_err());
+        assert_eq!(proxy.providers.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn legacy_domain_lists_still_initialize_both_providers() {
+        for global in [
+            "domain = example.com,example.org",
+            "domains = example.com,example.org",
+        ] {
+            let proxy = proxy(global).await;
+            assert!(proxy.providers.contains_key("example.com"));
+            assert!(proxy.providers.contains_key("example.org"));
+        }
+    }
+
+    #[tokio::test]
+    async fn oidc_remains_one_provider_regardless_of_entra_sections_or_account_suffix() {
+        let proxy = proxy(
+            "domain = example.com\noidc_issuer_url = https://127.0.0.1:9\napp_id = test-client",
+        )
+        .await;
+        assert_eq!(proxy.providers.len(), 1);
+        for domain in [None, Some("example.com"), Some("unconfigured.example")] {
+            assert!(matches!(
+                proxy.find_provider(domain).await.unwrap(),
+                Providers::Oidc(_)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn break_glass_and_unscoped_state_cover_both_tenants() {
+        let proxy = proxy("domain = example.com").await;
+        let now = SystemTime::now();
+        proxy.offline_break_glass(Some(3600)).await.unwrap();
+        for account in [None, Some("alice@example.com"), Some("bob@example.org")] {
+            assert!(matches!(proxy.get_cachestate(account).await,
+                CacheState::OfflineNextCheck(deadline) if deadline >= now + Duration::from_secs(3600)));
+            assert!(!proxy.probe_online(account, now).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn broker_prts_round_trip_for_each_configured_tenant_only() {
+        use tpm::structures::SealedData;
+        let proxy = proxy("domain = example.com").await;
+        let mut expected = HashMap::new();
+        for (domain, byte) in [
+            ("example.com", 1),
+            ("example.org", 2),
+            ("unknown.example", 3),
+        ] {
+            let prt = SealedData::SoftV1 {
+                data: zeroize::Zeroizing::new(vec![byte]),
+                tag: [byte; 16],
+                iv: [byte; 16],
+            };
+            let entries = HashMap::from([(format!("alice@{domain}"), (prt, 123_u64))]);
+            expected.insert(domain.to_string(), serde_json::to_vec(&entries).unwrap());
+        }
+        proxy
+            .import_broker_prts(&serde_json::to_vec(&expected).unwrap())
+            .await
+            .unwrap();
+        expected.remove("unknown.example");
+        let exported: HashMap<String, Vec<u8>> =
+            serde_json::from_slice(&proxy.export_broker_prts().await.unwrap()).unwrap();
+        assert_eq!(exported.len(), 2);
+        for (domain, blob) in exported {
+            let actual: serde_json::Value = serde_json::from_slice(&blob).unwrap();
+            let expected: serde_json::Value = serde_json::from_slice(&expected[&domain]).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn upn_domain_requires_a_single_at() {

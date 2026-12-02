@@ -734,8 +734,8 @@ impl HimmelblauConfig {
             .collect()
     }
 
-    /// Himmelblau supports a single Entra ID domain. If several are
-    /// configured the first one is used.
+    /// The first configured Entra ID domain is the default for name mapping
+    /// and CLI operations that do not specify a domain.
     pub fn get_configured_entra_domain(&self) -> Option<String> {
         self.get_configured_entra_domains().into_iter().next()
     }
