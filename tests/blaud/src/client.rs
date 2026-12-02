@@ -82,7 +82,7 @@ pub async fn run(directory: &Path, scenario: &str) -> Result<()> {
         return password_and_pkce(&app, directory).await;
     }
     if scenario == "device" {
-        return device(&app).await;
+        return device(&app, directory).await;
     }
     let password = if scenario == "password-change" {
         app.handle_password_change(USER, PASSWORD, NEW_PASSWORD)
@@ -369,15 +369,26 @@ async fn password_and_pkce(app: &PublicClientApplication, directory: &Path) -> R
         !token.amr_mfa().map_err(client_error)?,
         "PKCE password became MFA"
     );
+    let replay_mark = request_rows(directory)?.len();
     ensure!(
-        app.acquire_token_by_authorization_code_pkce_flow(&flow, redirect)
-            .await
-            .is_err(),
-        "authorization code replay accepted"
+        matches!(app.acquire_token_by_authorization_code_pkce_flow(&flow, redirect).await,
+                 Err(MsalError::AcquireTokenFailed(ref error)) if error.error == "invalid_grant"),
+        "authorization code replay did not return invalid_grant"
+    );
+    ensure!(
+        request_rows(directory)?[replay_mark..]
+            .iter()
+            .any(|row| row["method"] == "POST"
+                && row["status"] == 400
+                && row["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/token"))
+                && row["grant_type"] == "authorization_code"),
+        "authorization code replay has no new server rejection witness"
     );
     Ok(())
 }
-async fn device(app: &PublicClientApplication) -> Result<()> {
+async fn device(app: &PublicClientApplication, directory: &Path) -> Result<()> {
     let user = app
         .acquire_token_by_username_password(
             USER,
@@ -417,9 +428,22 @@ async fn device(app: &PublicClientApplication) -> Result<()> {
         !token.amr_mfa().map_err(client_error)?,
         "device token elevated assurance"
     );
+    let replay_mark = request_rows(directory)?.len();
     ensure!(
-        app.acquire_token_by_device_flow(flow).await.is_err(),
-        "device code replay accepted"
+        matches!(app.acquire_token_by_device_flow(flow).await,
+                 Err(MsalError::AcquireTokenFailed(ref error)) if error.error == "invalid_grant"),
+        "device code replay did not return invalid_grant"
+    );
+    ensure!(
+        request_rows(directory)?[replay_mark..]
+            .iter()
+            .any(|row| row["method"] == "POST"
+                && row["status"] == 400
+                && row["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/token"))
+                && row["grant_type"] == "urn:ietf:params:oauth:grant-type:device_code"),
+        "device code replay has no new server rejection witness"
     );
     let flow = app
         .initiate_device_flow(vec!["https://graph.microsoft.com/User.Read"])
