@@ -156,7 +156,7 @@ NIXOS_EXEC_START_PATHS = {
 NIXOS_EXEC_START_PRE_PATHS = {
     "himmelblaud.service": (
         "+/usr/sbin/himmelblaud_tasks --prepare-provider-cache",
-        "+{daemon}/bin/himmelblaud_tasks --prepare-provider-cache --config {config}",
+        "+{daemon}/bin/himmelblaud_tasks --prepare-provider-cache",
     ),
 }
 # NixOS-provided environment paths and service-specific tool packages.
@@ -584,6 +584,7 @@ class NixosServiceTests(unittest.TestCase):
         tasks = self.units["himmelblaud-tasks.service"]
 
         self.assertNotIn("--config", daemon["Service"]["ExecStart"])
+        self.assertNotIn("--config", daemon["Service"]["ExecStartPre"])
         self.assertNotIn("--config", tasks["Service"]["ExecStart"])
         daemon_triggers = set(self.evaluated["restartTriggers"]["daemon"])
         tasks_triggers = set(self.evaluated["restartTriggers"]["tasks"])

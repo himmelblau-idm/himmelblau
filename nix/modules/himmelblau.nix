@@ -420,7 +420,7 @@ in
           serviceConfig = commonServiceConfig // {
             UMask = "0027";
             ExecStartPre =
-              "+${cfg.daemonPackage}/bin/himmelblaud_tasks --prepare-provider-cache --config ${configFile}";
+              "+${cfg.daemonPackage}/bin/himmelblaud_tasks --prepare-provider-cache";
             ExecStart =
               "${cfg.daemonPackage}/bin/himmelblaud"
               + lib.optionalString cfg.debugFlag " -d";
