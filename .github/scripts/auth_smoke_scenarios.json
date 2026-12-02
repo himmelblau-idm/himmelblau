@@ -519,7 +519,8 @@
     "hello": false,
     "wrong_password": false,
     "wrong_factor": false,
-    "driver": "pam"
+    "driver": "pam",
+    "tap_single_use": false
   },
   {
     "name": "tap-stepup-remote",
@@ -835,5 +836,15 @@
     "name": "edge-mfa-expired-voice",
     "method": "TwoWayVoiceOffice",
     "driver": "sdk"
+  },
+  {
+    "name": "password-only-console",
+    "method": null,
+    "primary": "password",
+    "driver": "pam",
+    "hello": false,
+    "console_password_only": true,
+    "require_mfa": false,
+    "wrong_password": true
   }
 ]

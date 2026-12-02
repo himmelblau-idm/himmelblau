@@ -205,6 +205,10 @@ def sso_child(expect_failure=False):
         claims = json.loads(base64.urlsafe_b64decode(token["accessToken"].split(".")[1] + "=="))
         assert claims["tid"] == TENANT and claims["upn"] == USER
         assert claims["aud"] == "https://graph.microsoft.com"
+        profile = SCENARIOS[_FIXTURE['scenario']]
+        methods = claims.get('amr')
+        assert isinstance(methods, list), 'SSO token has no authentication methods'
+        assert bool(set(methods) & {'mfa', 'ngcmfa'}) == profile.get('require_mfa', True), 'SSO changed authentication assurance'
         timed = native(host, "acquirePrtSsoCookie", account=account, ssoUrl="https://" + HOSTS[0] + "/")
         payload = json.loads(base64.urlsafe_b64decode(timed['cookieContent'].split('.')[1] + '=='))
         assert isinstance(payload.get('iat'), int) and 'request_nonce' not in payload
@@ -380,7 +384,7 @@ def main():
         required.append('tap_accepted')
     elif profile['method'] == 'FidoKey':
         required.append('fido_authenticated')
-    elif profile['method'] != 'AccessPass':
+    elif profile.get('method') and profile['method'] != 'AccessPass':
         required.append('mfa_authenticated')
     if scenario == "fallback":
         required += ["hello_authenticated", "post_provision_prt_rejected"]

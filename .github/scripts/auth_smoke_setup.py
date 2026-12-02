@@ -21,7 +21,10 @@ def main():
     assert scenario in SCENARIOS
     pki = Path("/run/fake-entra")
     subprocess.run(["/packages/blaud", "pki", str(pki)], check=True, timeout=120)
-    hosts_config = json.loads((pki / "fixture.json").read_text())["hosts"]
+    fixture = json.loads((pki / "fixture.json").read_text())
+    fixture['scenario'] = scenario
+    (pki / 'fixture.json').write_text(json.dumps(fixture))
+    hosts_config = fixture['hosts']
     if Path("/usr/sbin/update-ca-certificates").exists():
         anchor = Path("/usr/local/share/ca-certificates/himmelblau-ci.crt")
         update = "update-ca-certificates"
