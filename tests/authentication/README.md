@@ -76,7 +76,8 @@ the source scanner inventories the actual downloaded crate during the build.
 
 Mittelblau 0.2.0's legacy TAP verifier panics when the supplied TAP has a
 different byte length. The fix is isolated in [Mittelblau #4](https://github.com/himmelblau-idm/mittelblau/pull/4),
-and the fixture pins that commit for validation before a release. The dedicated
+and is now merged and published in Mittelblau 0.2.1. This PR retains the tested
+immutable commit; the version bump and Authenticator expansion are a separate follow-up PR. The dedicated
 `tap-legacy-wrong-length` case requires actual proof submission and a server
 `tap_rejected` event; a crash or an early unrelated denial cannot satisfy it.
 The baseline TAP cases also reject a same-length incorrect code before checking
@@ -189,7 +190,7 @@ fresh checkout for each target. Packages and the CI-only executables are in
 `smoke-artifacts/`; reports are in `smoke-diagnostics/<scenario>/`. Guest scripts
 change system configuration and must never be run directly on a workstation.
 
-## CI duration and dependency landing order
+## CI duration and follow-up scope
 
 The December 2 hosted run [46956559058](https://github.com/himmelblau-idm/himmelblau/actions/runs/46956559058)
 completed builds and all 112 scenarios on both targets: approximately 106 minutes
@@ -205,9 +206,10 @@ Fresh guests intentionally isolate each case, including SDK cases: account
 state, consumed TAPs, delivered factors, injected clocks, TPM material and TLS
 trust must not leak between scenarios. The SDK client uses the same published
 libhimmelblau 0.8.48 registry source/checksum as production. The test-only
-Mittelblau pin still depends on [Mittelblau #4](https://github.com/himmelblau-idm/mittelblau/pull/4);
-merge/release that fix and replace the pin with its published version before
-landing this PR. No released version containing that fix exists yet.
+Mittelblau pin contains [Mittelblau #4](https://github.com/himmelblau-idm/mittelblau/pull/4),
+which is merged and published in 0.2.1. The published-version bump and the new
+MS Authenticator/Remote NGC tests are being submitted as a separate follow-up PR;
+they do not expand the scope of this PR.
 
 The broker signed-password test uses a working password, verifies password plus
 TOTP with required MFA, then checks the explicit rejection of the unsupported
