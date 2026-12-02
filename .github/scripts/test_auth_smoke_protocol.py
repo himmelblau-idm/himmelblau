@@ -91,6 +91,14 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 assert_rejection_witnesses(rows, 'password')
 
+        broker = dict(denial, path='/tenant/oauth2/token',
+                      grant_type='urn:ietf:params:oauth:grant-type:jwt-bearer', signed_grant='password')
+        assert_rejection_witnesses([broker], 'broker-password')
+        for row in (dict(broker, signed_grant='device_auth'), dict(broker, status=503),
+                    dict(broker, grant_type='password')):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses([row], 'broker-password')
+
     def test_bad_code_requires_a_negative_response_for_the_selected_factor(self):
         denial = dict(method='POST', path='/common/SAS/EndAuth', status=200,
                       auth_method='EmailOTP', auth_success=False)

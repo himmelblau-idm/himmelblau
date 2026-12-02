@@ -12,7 +12,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1"
-mittelblau = "=0.2.0"
+mittelblau = { git = "https://github.com/himmelblau-idm/mittelblau.git", rev = "b5ced37f85d6fb79bbf1dadecb759aa459aa15b2" }
 openssl = "0.10"
 serde_json = "1"
 tiny_http = { version = "0.12", features = ["ssl-openssl"] }

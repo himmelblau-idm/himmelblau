@@ -845,7 +845,8 @@
     "hello": false,
     "console_password_only": true,
     "require_mfa": false,
-    "wrong_password": true
+    "wrong_password": true,
+    "restart_broker_password_unsupported": true
   },
   {
     "name": "sdk-email",
@@ -860,5 +861,14 @@
     "hello": false,
     "denied": true,
     "legacy_tap_wrong_length": true
+  },
+  {
+    "name": "select-emailotp",
+    "method": "EmailOTP",
+    "primary": "password",
+    "hello": true,
+    "multiple_methods": true,
+    "driver": "pam",
+    "requested_method": "EmailOTP"
   }
 ]

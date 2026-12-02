@@ -47,6 +47,10 @@ def assert_rejection_witnesses(records, stage, method=None):
         assert any(r['status'] == 400 and
                    (r['path'] == '/common/login' or r['path'].endswith('/token'))
                    for r in posts), 'bad password has no server rejection witness'
+    elif stage == 'broker-password':
+        assert any(r['status'] == 400 and r['path'].endswith('/token') and
+                   r.get('grant_type') == 'urn:ietf:params:oauth:grant-type:jwt-bearer' and
+                   r.get('signed_grant') == 'password' for r in posts), 'unsupported device password grant has no rejection witness'
     elif stage == 'voice':
         assert any(r['method'] == 'GET' and r['path'] == '/common/SAS/EndAuth' and
                    r['status'] == 200 and r.get('auth_method') == method and

@@ -167,6 +167,12 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
             id: if multiple { "OneWaySMS" } else { method }.into(),
             display: "***1234".into(),
         }];
+        if multiple {
+            policy.delivery_methods.push(DeliveryMethod {
+                id: "EmailOTP".into(),
+                display: "u***@example.test".into(),
+            });
+        }
         server.set_delivery_provider(Arc::new(Delivery {
             directory: directory.into(),
             denied: scenario["denied"] == true,

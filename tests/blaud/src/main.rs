@@ -109,7 +109,7 @@ fn main() -> Result<()> {
                     .get("request")
                     .and_then(|s| inspect_jwt(s).ok())
                     .and_then(|(_, p)| p["grant_type"].as_str().map(str::to_owned))
-                    .filter(|v| matches!(v.as_str(), "device_auth" | "refresh_token"));
+                    .filter(|v| matches!(v.as_str(), "device_auth" | "refresh_token" | "password"));
                 let token_type = form
                     .get("token_type")
                     .filter(|v| matches!(v.as_str(), "ssh-cert" | "pop"));

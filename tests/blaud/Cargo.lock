@@ -1958,8 +1958,7 @@ dependencies = [
 [[package]]
 name = "mittelblau"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c9c1c4e2f07aa4992ce53f82ce204498bb2a234f4e6481afeca0e3da32eed15"
+source = "git+https://github.com/himmelblau-idm/mittelblau.git?rev=b5ced37f85d6fb79bbf1dadecb759aa459aa15b2#b5ced37f85d6fb79bbf1dadecb759aa459aa15b2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

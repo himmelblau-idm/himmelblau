@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.request
 import urllib.error
+from collections import Counter
 
 # The configuration comes from the pinned Mittelblau backend via `blaud pki`.
 _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
@@ -389,7 +390,18 @@ def main():
         authenticate_profile(profile)
         assert_factor_witnesses(requests(), profile)
         if profile.get('denied'):
+            if profile.get('legacy_tap_wrong_length'):
+                assert 'tap_rejected' in events(), 'legacy TAP was not checked by the server'
             assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered'}
+            if profile.get('legacy_tap_wrong_length'):
+                before_recovery = events()
+                pam([('Temporary Access Pass', TAP)])
+                assert_new_events(before_recovery, events(),
+                                  ['tap_accepted', 'device_joined', 'prt_issued', 'groups_read'])
+                assert pwd.getpwnam(USER).pw_uid > 0
+                sso()
+                print(scenario + ': malformed TAP rejected; subsequent PAM login and SSO passed')
+                return
             if profile.get('delivery_failure'):
                 assert 'mfa_delivery_failed' in events()
                 assert not Path('/run/fake-entra/delivered-code').exists()
@@ -427,6 +439,15 @@ def main():
         assert 'hello_registered' not in events()
         command('systemctl', 'restart', 'himmelblaud', timeout=120)
         wait_for(ready)
+        if profile.get('restart_broker_password_unsupported'):
+            before_rejection = events()
+            mark = len(requests())
+            pam([('Password', PASSWORD)], success=False, rejection=('broker-password',))
+            assert_rejection_witnesses(requests()[mark:], 'broker-password')
+            assert not (Counter(events()) - Counter(before_rejection)).keys() & {
+                'device_joined', 'prt_issued', 'mfa_authenticated', 'hello_registered'}
+            print(scenario + ': initial password-only SSO passed; unsupported device password grant rejected after restart')
+            return
         authenticate_profile(profile, negatives=False)
         assert events().count('device_joined') == 1
         sso()

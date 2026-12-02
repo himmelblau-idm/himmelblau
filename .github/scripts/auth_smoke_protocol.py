@@ -119,8 +119,8 @@ def daemon_login(user, scenario, pin, invalid=False):
             kind, value = next(iter(response.items()))
             if kind in ('Denied', 'InitDenied'):
                 assert invalid or scenario.get('denied'), 'authentication was denied'
-                if invalid:
-                    assert factor_seen, 'negative assertion never reached FIDO'
+                if invalid or scenario.get('legacy_tap_wrong_length'):
+                    assert factor_seen, 'negative case never submitted its credential'
                 assert value, 'denial has no diagnostic'
                 diagnostic = str(value).lower()
                 assert not any(word in diagnostic for word in ('network outage', 'temporarily unavailable', 'offline')), 'infrastructure failure is not an authentication denial'
