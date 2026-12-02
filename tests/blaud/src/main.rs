@@ -73,18 +73,23 @@ fn main() -> Result<()> {
                     .join("/");
                 let data: serde_json::Value =
                     serde_json::from_slice(&request.body).unwrap_or_default();
-                let selected = data["AuthMethodId"].as_str().filter(|m| {
-                    matches!(
-                        *m,
-                        "PhoneAppOTP"
-                            | "OneWaySMS"
-                            | "ConsolidatedTelephony"
-                            | "EmailOTP"
-                            | "TwoWayVoiceOffice"
-                            | "TwoWayVoiceMobile"
-                            | "TwoWayVoiceAlternateMobile"
-                    )
-                });
+                let reply_data: serde_json::Value =
+                    serde_json::from_slice(&reply.body).unwrap_or_default();
+                let selected = data["AuthMethodId"]
+                    .as_str()
+                    .or_else(|| reply_data["AuthMethodId"].as_str())
+                    .filter(|m| {
+                        matches!(
+                            *m,
+                            "PhoneAppOTP"
+                                | "OneWaySMS"
+                                | "ConsolidatedTelephony"
+                                | "EmailOTP"
+                                | "TwoWayVoiceOffice"
+                                | "TwoWayVoiceMobile"
+                                | "TwoWayVoiceAlternateMobile"
+                        )
+                    });
                 let form: HashMap<String, String> = url::form_urlencoded::parse(&request.body)
                     .into_owned()
                     .collect();
@@ -117,14 +122,18 @@ fn main() -> Result<()> {
                     .map(String::as_str)
                     .filter(|v| matches!(*v, "fixture" | "probe"))
                     .unwrap_or("libhimmelblau");
-                let auth_success = serde_json::from_slice::<serde_json::Value>(&reply.body)
-                    .ok()
-                    .and_then(|v| v["Success"].as_bool());
+                let auth_success = reply_data["Success"].as_bool();
+                let auth_result = reply_data["ResultValue"].as_str().filter(|v| {
+                    matches!(
+                        *v,
+                        "Success" | "AuthenticationPending" | "AuthenticationFailed"
+                    )
+                });
                 let report_scenario = scenario.strip_prefix("sdk-").unwrap_or(scenario);
                 writeln!(
                     capture,
                     "{}",
-                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"grant_type":grant,"signed_grant":signed,"token_type":token_type,"prt_protocol_version":version})
+                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"token_type":token_type,"prt_protocol_version":version})
                 )?;
                 capture.flush()?;
                 let mut response =

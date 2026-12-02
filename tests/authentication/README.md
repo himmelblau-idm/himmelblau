@@ -5,9 +5,10 @@ native SSO packages once for Ubuntu 26.04 and Fedora 44, then installs those sam
 packages in a **fresh, disconnected systemd guest for each scenario**. The basic
 package/NSS check still runs separately. No Microsoft tenant, credentials or CI
 secrets are required. All Entra hostnames resolve to loopback; ordinary TLS
-validation uses a newly generated guest-only CA.
+validation uses a newly generated guest-only CA. Startup waits for a real HTTPS
+response before the daemon begins authenticating.
 
-The inventory currently contains **109 scenarios**. The complete executable inventory is
+The inventory currently contains **110 scenarios**. The complete executable inventory is
 [auth_smoke_scenarios.json](../../.github/scripts/auth_smoke_scenarios.json).
 Both CI and local orchestration read that inventory, and reject unknown scenarios.
 A failed scenario does not prevent later scenarios from running; any failure
@@ -25,7 +26,7 @@ scenario and include sanitized protocol events and HTTP request witnesses.
 | Voice | Password + each of TwoWayVoiceOffice, TwoWayVoiceMobile, TwoWayVoiceAlternateMobile; wrong password, pending/approval, denial, delivery failure, explicit polling timeout; console/remote and Hello variations. | Actual client initial pending response, five-second cadence, approval and MFA-preserving refresh. |
 | TAP | Legacy passwordless baseline, managed single-use/multi-use passwordless TAP, password + step-up AccessPass (reusable TAP for repeated no-Hello login); disabled, expired and not-yet-valid policies. | Single-use TAP becomes unavailable after use; broker enrollment uses a reusable managed TAP. |
 | FIDO | Passwordless and password + FidoKey, P-256 and RSA software authenticators, legacy and current passwordless flags; invalid signature, challenge, origin, type, cross-origin flag, RP hash, presence, verification, backup flags and credential ID. Repeated counter and old-assertion replay fail, followed by valid reauthentication. | The actual pinned-client FIDO helpers also exercise passwordless and second-factor signatures with advancing counters. |
-| Hello / PRT | Correct/wrong PIN, short/mismatched PIN setup, one device/key registration, normal and post-provision fallback, daemon restart, FD-store clearing, persisted PIN restores SSO, offline PIN success/failure. | SoftTPM-backed enrollment, device-signed PRT bootstrap, legacy renewal, v1/v3 access, registered Hello signing and incorrect PIN. |
+| Hello / PRT | Correct/wrong PIN, short/mismatched PIN setup, one device registration, daemon restart, FD-store clearing, persisted PIN restores SSO, offline PIN success/failure. The fallback case arms a PRT v3 rejection only when the final PIN confirmation is submitted. | SoftTPM-backed enrollment, device-signed PRT bootstrap, legacy renewal, v1/v3 access, registered Hello signing and incorrect PIN. |
 | Device authorization | — | Pending, slow_down, authenticated approval, denial, replay, expiry, client binding and unauthenticated-approval rejection through the pinned device-flow client. |
 | Password change | — | Pinned SDK expired-password/SSPR helper under optional MFA, then explicit MFA with the replacement password. Required-MFA SSPR is a documented client limitation below. |
 | OAuth / broker | Real session D-Bus broker/native host under the resolved user UID; same-account token controls; cross-account rejection in both nested and outer daemon requests; Graph pagination and NSS account/group authorization. | Public PKCE generation/redemption and replay; refresh binding, revocation, expiry and assurance; client-secret application credentials. Actual client attempts for unsupported OBO/PoP/P2P/SSH/Intune paths must fail. |
@@ -53,6 +54,13 @@ published-client interoperability suite. Known issue #2077 is handled narrowly:
 only its specific missing-displayName error is allowed, and an independent Graph
 collection check must still return the correct group. Other errors fail.
 
+Native MFA tokens from this fixture carry `mfa`, not `ngcmfa`. Himmelblau therefore
+creates a decoupled local PIN key for these flows. Their installed tests require
+zero cloud Hello registrations and still prove PIN rejection, restart, persisted
+SSO and offline unlock. The separate SDK broker case explicitly registers a cloud
+Hello key and verifies that its resulting token carries `ngcmfa`; ordinary MFA is
+never relabelled as Hello assurance to satisfy the installed tests.
+
 ## EmailOTP integration and client pin
 
 Both production and test workspaces pin
@@ -67,6 +75,18 @@ installed EmailOTP cases and the separate `sdk-email` case exercise both sides;
 wrong password/code and delivery failures remain real negative tests. The
 client-source gate and a lockfile/source/revision equality check prevent the
 protocol driver from quietly testing a different dependency than the packages.
+
+## Known failure awaiting discussion
+
+The dedicated `tap-legacy-wrong-length` installed scenario exposes a Mittelblau
+0.2.0 panic:
+`verify_tap` passes unequal-length byte slices to `openssl::memcmp::eq` when the
+wrong TAP has a different length. The baseline TAP cases use a different, same-length incorrect code so their
+independent lifecycle checks can continue. The length test remains a real rejection regression;
+a server crash cannot satisfy it. No Mittelblau product fix is included here.
+Legacy TAP baseline and post-PIN fallback run independently using an incorrect
+code of the correct length. Native MFA's local PIN lifecycle and
+SDK cloud-Hello provisioning are covered separately as described above.
 
 ## Request inventory gate
 

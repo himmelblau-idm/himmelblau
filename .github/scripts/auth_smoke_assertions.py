@@ -47,6 +47,11 @@ def assert_rejection_witnesses(records, stage, method=None):
         assert any(r['status'] == 400 and
                    (r['path'] == '/common/login' or r['path'].endswith('/token'))
                    for r in posts), 'bad password has no server rejection witness'
+    elif stage == 'voice':
+        assert any(r['method'] == 'GET' and r['path'] == '/common/SAS/EndAuth' and
+                   r['status'] == 200 and r.get('auth_method') == method and
+                   r.get('auth_success') is False and r.get('auth_result') == 'AuthenticationFailed'
+                   for r in records), 'voice denial has no terminal EndAuth rejection witness'
     elif stage == 'fido' or method == 'AccessPass':
         assert any(r['status'] == 400 and r['path'] in
                    ('/common/login', '/common/SAS/ProcessAuth') for r in posts), 'bad assertion/TAP has no server rejection witness'

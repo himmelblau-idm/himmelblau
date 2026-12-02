@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
+import urllib.request
 from auth_smoke_matrix import SCENARIOS
 
 
@@ -41,6 +43,17 @@ def main():
     Path("/etc/himmelblau").mkdir(exist_ok=True)
     subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
     subprocess.run(["systemctl", "start", "blaud"], check=True, timeout=30)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with opener.open("https://" + hosts_config[0] + "/__events", timeout=1) as response:
+                if response.status == 200:
+                    break
+        except (OSError, urllib.error.URLError):
+            time.sleep(.25)
+    else:
+        raise AssertionError("fake Entra did not become ready with trusted TLS")
 
 
 if __name__ == "__main__":

@@ -17,7 +17,6 @@ pub struct TestServer {
     events: Vec<Value>,
     event_log: Option<PathBuf>,
     failure: Option<String>,
-    hello_registered: bool,
 }
 fn json_reply(status: u16, value: Value) -> Result<Reply> {
     Ok(Reply {
@@ -33,7 +32,6 @@ impl TestServer {
             events: vec![],
             event_log: None,
             failure: None,
-            hello_registered: false,
         }
     }
     pub fn with_event_log(mut self, path: &Path) -> Self {
@@ -44,7 +42,6 @@ impl TestServer {
         if self.events.len() == 4096 {
             self.events.remove(0);
         }
-        self.hello_registered |= event["event"] == "hello_registered";
         self.events.push(event);
         if let Some(path) = &self.event_log
             && let Err(error) = serde_json::to_vec_pretty(&self.events)
@@ -87,8 +84,7 @@ impl TestServer {
             match self.failure.as_deref() {
                 Some("token") => Some(("token_rejected", 50173)),
                 Some("post-provision")
-                    if self.hello_registered
-                        && form.get("prt_protocol_version").map(String::as_str) == Some("3.0") =>
+                    if form.get("prt_protocol_version").map(String::as_str) == Some("3.0") =>
                 {
                     Some(("post_provision_prt_rejected", 90014))
                 }

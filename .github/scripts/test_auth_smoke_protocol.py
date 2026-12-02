@@ -100,6 +100,17 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 assert_rejection_witnesses([row], 'code', 'EmailOTP')
 
+    def test_voice_pending_is_not_a_denial_witness(self):
+        denial = dict(method='GET', path='/common/SAS/EndAuth', status=200,
+                      auth_method='TwoWayVoiceOffice', auth_success=False,
+                      auth_result='AuthenticationFailed')
+        assert_rejection_witnesses([denial], 'voice', 'TwoWayVoiceOffice')
+        for row in (dict(denial, auth_result='AuthenticationPending'),
+                    dict(denial, auth_result=None), dict(denial, auth_success=True),
+                    dict(denial, auth_method='TwoWayVoiceMobile'), dict(denial, status=503)):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses([row], 'voice', 'TwoWayVoiceOffice')
+
     def test_protocol_client_matches_the_production_locked_client(self):
         root = Path(__file__).resolve().parents[2]
         def client(lock):

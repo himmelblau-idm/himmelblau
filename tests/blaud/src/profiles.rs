@@ -106,7 +106,7 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
         };
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + offset)
     })?;
-    if matches!(name, "normal" | "fallback") {
+    if matches!(name, "normal" | "fallback" | "tap-legacy-wrong-length") {
         return Ok(server);
     }
     let method = scenario["method"].as_str().unwrap_or("");

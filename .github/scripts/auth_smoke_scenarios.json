@@ -851,5 +851,14 @@
     "name": "sdk-email",
     "method": "EmailOTP",
     "driver": "sdk"
+  },
+  {
+    "name": "tap-legacy-wrong-length",
+    "method": "AccessPass",
+    "primary": "tap",
+    "driver": "daemon",
+    "hello": false,
+    "denied": true,
+    "legacy_tap_wrong_length": true
   }
 ]

@@ -142,6 +142,11 @@ def daemon_login(user, scenario, pin, invalid=False):
                     _fido_counter = count
                     _last_assertion = signed
                 response = daemon.step('Fido', assertion=signed)
+            elif kind == 'Input':
+                assert scenario.get('legacy_tap_wrong_length'), 'unexpected code prompt'
+                factor_seen = True
+                fixture = json.loads(Path('/run/fake-entra/fixture.json').read_text())
+                response = daemon.step('Input', cred=fixture['tap'] + 'x')
             elif kind == 'MFAPoll':
                 assert scenario.get('poll_timeout'), 'unexpected polling challenge'
                 response = daemon.step('MFAPoll', poll_attempt=181)

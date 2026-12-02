@@ -94,9 +94,9 @@ def main():
     captures = []
     for path in args.reports.rglob('auth-requests.jsonl'):
         captures.extend(json.loads(line) for line in path.read_text().splitlines() if line)
-    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success"}
+    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success", "auth_result"}
     for record in captures:
-        if (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
+        if record.get('auth_result') not in (None, 'Success', 'AuthenticationPending', 'AuthenticationFailed') or (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
             raise SystemExit("Unsafe diagnostic field/path in request report")
     failures = []
     coverage = []
