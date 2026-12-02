@@ -36,7 +36,9 @@ use std::sync::Arc;
 
 use broker_client::BrokerClient;
 use clap::Parser;
-use himmelblau::{error::MsalError, graph::Graph, AuthOption, BrokerClientApplication};
+use himmelblau::{
+    error::MsalError, graph::Graph, graph::UserObject, AuthOption, BrokerClientApplication,
+};
 use himmelblau::{ConfidentialClientApplication, UserToken};
 use himmelblau_unix_common::auth::{authenticate_async, SimpleMessagePrinter};
 use himmelblau_unix_common::auth_handle_mfa_resp;
@@ -843,6 +845,35 @@ fn canonical_entra_account_key(
     } else {
         format!("{account}@{}", provider.domain).to_lowercase()
     }
+}
+
+/// Static ID mappings for enumerated users, keyed like `idmap user-add` overrides.
+fn enumerated_users(
+    cfg: &HimmelblauConfig,
+    provider: &ProviderConfig,
+    users: &[UserObject],
+) -> Vec<StaticUser> {
+    let mut cached_users = Vec::new();
+    for user in users {
+        if let Some(uid) = user.uid {
+            let gid = user.gid.unwrap_or(uid);
+            // Never cache a directory identity into systemd's dynamic
+            // user range. See GHSA-6gp8-pp9v-gx45.
+            if is_systemd_dynamic_id(uid) || is_systemd_dynamic_id(gid) {
+                warn!(
+                    "Skipping user {} (uid {}, gid {}): {}-{} is reserved for systemd dynamic users",
+                    user.upn, uid, gid, SYSTEMD_DYNAMIC_ID_MIN, SYSTEMD_DYNAMIC_ID_MAX
+                );
+                continue;
+            }
+            cached_users.push(StaticUser {
+                name: canonical_entra_account_key(cfg, provider, &user.upn),
+                uid,
+                gid,
+            });
+        }
+    }
+    cached_users
 }
 
 /// First broker account matching `account_id` that belongs to the selected Entra provider.
@@ -2239,26 +2270,7 @@ async fn main() -> ExitCode {
                 }
             };
 
-            let mut cached_users = Vec::new();
-            for user in users {
-                if let Some(uid) = user.uid {
-                    let gid = user.gid.unwrap_or(uid);
-                    // Never cache a directory identity into systemd's dynamic
-                    // user range. See GHSA-6gp8-pp9v-gx45.
-                    if is_systemd_dynamic_id(uid) || is_systemd_dynamic_id(gid) {
-                        warn!(
-                            "Skipping user {} (uid {}, gid {}): {}-{} is reserved for systemd dynamic users",
-                            user.upn, uid, gid, SYSTEMD_DYNAMIC_ID_MIN, SYSTEMD_DYNAMIC_ID_MAX
-                        );
-                        continue;
-                    }
-                    cached_users.push(StaticUser {
-                        name: user.upn.clone(),
-                        uid,
-                        gid,
-                    });
-                }
-            }
+            let cached_users = enumerated_users(&config, &provider, &users);
 
             let mut cached_groups = Vec::new();
             for group in groups {
@@ -2996,6 +3008,50 @@ mod tests {
         );
         assert!(select(Some("alice@a.example"), Some("b.example")).is_none());
         assert!(select(Some("riley@a"), Some("b.example")).is_none());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn enumerated_users_share_the_manual_override_key() {
+        use super::{
+            canonical_entra_account_key, enumerated_users, select_entra_provider, HimmelblauConfig,
+            UserObject,
+        };
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("cli-enumerate-{}.conf", uuid::Uuid::new_v4()));
+        fs::write(
+            &path,
+            "[tenant.a]\ndomain=a.example\ndefault=true\nidmap_range=200000-300000\n",
+        )
+        .unwrap();
+        let cfg = HimmelblauConfig::new(path.to_str()).unwrap();
+        fs::remove_file(path).unwrap();
+        let provider = select_entra_provider(&cfg, None, None).unwrap();
+        let user = |upn: &str, uid| UserObject {
+            displayname: String::new(),
+            upn: upn.to_string(),
+            on_premises_sam_account_name: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            uid: Some(uid),
+            gid: None,
+        };
+
+        let cached = enumerated_users(
+            &cfg,
+            &provider,
+            &[
+                user("Riley@A.Example", 1000),
+                user("dynamic@a.example", 61184),
+            ],
+        );
+
+        assert_eq!(cached.len(), 1);
+        assert_eq!(
+            cached[0].name,
+            canonical_entra_account_key(&cfg, &provider, "riley@a.example")
+        );
+        assert_eq!((cached[0].uid, cached[0].gid), (1000, 1000));
     }
 
     #[test]
