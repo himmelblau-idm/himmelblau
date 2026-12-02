@@ -1781,17 +1781,30 @@ impl IdProvider for HimmelblauProvider {
                         None,
                     )
                     .await;
+                // Error fallbacks can call fake_user!, which locks the broker again.
+                // Bind each exchange result before handling it so its guard is dropped.
                 match mtoken {
                     Ok(val) => val,
                     Err(MsalError::RequestFailed(_)) => {
                         // Retry on network failure, as these can be rather common
                         tokio::time::sleep(Duration::from_millis(500)).await;
+                        let retry_result = self
+                            .client
+                            .lock()
+                            .await
+                            .exchange_prt_for_access_token(
+                                &prt,
+                                scopes,
+                                None,
+                                client_id,
+                                tpm,
+                                machine_key,
+                                None,
+                                None,
+                            )
+                            .await;
                         net_down_check!(
-                            self.client
-                                .lock()
-                                .await
-                                .exchange_prt_for_access_token(&prt, scopes, None, client_id, tpm, machine_key, None, None)
-                                .await,
+                            retry_result,
                             Err(e) => {
                                 error!("{:?}", e);
                                 // Never return IdpError::NotFound. This deletes the existing
@@ -1811,7 +1824,7 @@ impl IdProvider for HimmelblauProvider {
                             "Consent not granted for Graph API access. \
                                Retrying token exchange without Graph API scopes."
                         );
-                        match self
+                        let retry_result = self
                             .client
                             .lock()
                             .await
@@ -1825,8 +1838,8 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             )
-                            .await
-                        {
+                            .await;
+                        match retry_result {
                             Ok(val) => val,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1847,7 +1860,7 @@ impl IdProvider for HimmelblauProvider {
                              Retrying with default app ID.",
                             err_resp.error_description
                         );
-                        match self
+                        let retry_result = self
                             .client
                             .lock()
                             .await
@@ -1861,8 +1874,8 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             )
-                            .await
-                        {
+                            .await;
+                        match retry_result {
                             Ok(val) => val,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1880,7 +1893,7 @@ impl IdProvider for HimmelblauProvider {
                             "AADSTS error with Edge Browser app. \
                              Retrying with default app ID."
                         );
-                        match self
+                        let retry_result = self
                             .client
                             .lock()
                             .await
@@ -1894,8 +1907,8 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             )
-                            .await
-                        {
+                            .await;
+                        match retry_result {
                             Ok(val) => val,
                             Err(e) => {
                                 error!("{:?}", e);
