@@ -132,6 +132,11 @@ impl OidcRouter {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn fail_selection_for_test(&self) {
+        *self.selection.lock().await = Selection::Failed;
+    }
+
     pub(crate) async fn new(
         config: &Arc<Mutex<HimmelblauConfig>>,
         domain: &str,

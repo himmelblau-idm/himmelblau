@@ -715,17 +715,30 @@ impl IdProvider for IdProviderProxy {
     }
 
     async fn offline_break_glass(&self, ttl: Option<u64>) -> Result<(), IdpError> {
-        let results = join_all(self.providers.values().map(|p| async {
-            match p.as_ref() {
+        let results = join_all(self.providers.iter().map(|(domain, p)| async move {
+            let result = match p.as_ref() {
                 Providers::Oidc(provider) => provider.offline_break_glass(ttl).await,
                 Providers::Himmelblau(provider) => provider.offline_break_glass(ttl).await,
-            }
+            };
+            (domain, result)
         }))
         .await;
-        for result in results {
-            result?;
+        let mut outcome = Ok(());
+        for (domain, result) in results {
+            if let Err(error) = result {
+                let provider = self.settings.provider_for_domain(domain).map(|p| p.label);
+                error!(
+                    provider = provider.as_deref(),
+                    domain,
+                    ?error,
+                    "Offline break glass failed"
+                );
+                if outcome.is_ok() {
+                    outcome = Err(error);
+                }
+            }
         }
-        Ok(())
+        outcome
     }
 
     async fn check_online(&self, _tpm: &mut tpm::provider::BoxedDynTpm, now: SystemTime) -> bool {
@@ -1263,6 +1276,78 @@ mod tests {
             config,
             providers,
         }
+    }
+
+    #[tokio::test]
+    async fn offline_break_glass_logs_each_failed_provider() {
+        use std::sync::Mutex as StdMutex;
+        use tracing::field::{Field, Visit};
+        use tracing::instrument::WithSubscriber;
+        use tracing::{Event, Subscriber};
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+        use tracing_subscriber::Layer;
+
+        #[derive(Default)]
+        struct Fields(HashMap<String, String>);
+        impl Visit for Fields {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.0.insert(field.name().to_string(), value.to_string());
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0
+                    .insert(field.name().to_string(), format!("{value:?}"));
+            }
+        }
+        struct Events(Arc<StdMutex<Vec<HashMap<String, String>>>>);
+        impl<S: Subscriber> Layer<S> for Events {
+            fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+
+        let proxy = test_proxy().await;
+        proxy
+            .config
+            .lock()
+            .await
+            .set("offline_breakglass", "enabled", "true");
+        let definitions = proxy.settings.parse_providers().unwrap();
+        let failed = definitions.iter().find(|p| p.label == "a").unwrap();
+        let healthy = definitions.iter().find(|p| p.label == "b").unwrap();
+        let Providers::Oidc(router) = proxy.providers[&failed.domain].as_ref() else {
+            panic!("expected an OIDC provider");
+        };
+        router.fail_selection_for_test().await;
+        assert!(matches!(
+            proxy.providers[&healthy.domain].state().await,
+            CacheState::Online
+        ));
+
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Events(events.clone()));
+        let result = proxy
+            .offline_break_glass(Some(60))
+            .with_subscriber(subscriber)
+            .await;
+
+        assert!(matches!(result, Err(IdpError::BadRequest)));
+        assert!(matches!(
+            proxy.providers[&healthy.domain].state().await,
+            CacheState::OfflineNextCheck(_)
+        ));
+        let events = events.lock().unwrap();
+        let failures: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.get("message")
+                    .is_some_and(|m| m == "Offline break glass failed")
+            })
+            .collect();
+        assert_eq!(failures.len(), 1, "{events:?}");
+        assert_eq!(failures[0].get("provider"), Some(&failed.label));
+        assert_eq!(failures[0].get("domain"), Some(&failed.domain));
     }
 
     fn token(spn: &str) -> UserToken {
