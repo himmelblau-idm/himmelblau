@@ -268,7 +268,7 @@ impl Db {
             Err(e) => match Path::new(path).try_exists() {
                 Ok(false) => Ok(None),
                 _ => {
-                    error!(err = ?e, "rusqulite error");
+                    error!(err = ?e, "rusqlite error");
                     Err(DbError::Sqlite)
                 }
             },
