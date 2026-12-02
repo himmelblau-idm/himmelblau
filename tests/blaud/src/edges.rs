@@ -78,9 +78,12 @@ pub async fn run(directory: &Path, case: &str) -> Result<()> {
             _ => anyhow::bail!("unknown expiry case"),
         };
         let mut state = flow(&app, method).await?;
+        let mark = crate::client::request_rows(directory)?.len();
         advance_clock(directory, 301)?;
         let data = if method == "PhoneAppOTP" {
-            Some(totp()?)
+            Some(totp_at(
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 301,
+            )?)
         } else if method == "OneWaySMS" {
             Some(fs::read_to_string(directory.join("delivered-code"))?)
         } else {
@@ -94,30 +97,55 @@ pub async fn run(directory: &Path, case: &str) -> Result<()> {
                 &mut state,
             )
             .await;
-        match result {
-            Err(MsalError::AcquireTokenFailed(ref e)) if e.error == "invalid_grant" => {}
-            Err(MsalError::AADSTSError(_)) | Err(MsalError::MFAInvalidCode(_)) => {}
-            Err(MsalError::GeneralFailure(ref message))
-                if message == "EndAuth Authentication request failed" =>
-            {
-                // The SDK maps a non-2xx EndAuth response to this exact error.
-                // Require the server-side witness, not an arbitrary failure.
-                let requests = fs::read_to_string(directory.join("requests.jsonl"))?;
-                let rows: Vec<serde_json::Value> = requests
-                    .lines()
-                    .map(serde_json::from_str)
-                    .collect::<std::result::Result<_, _>>()?;
-                ensure!(
-                    rows.iter()
-                        .any(|r| r["path"] == "/common/SAS/EndAuth" && r["status"] == 400),
-                    "expired MFA has no EndAuth rejection witness"
-                );
-            }
-            Err(error) => {
-                anyhow::bail!("expired MFA did not produce an authentication denial: {error:?}")
-            }
-            Ok(_) => anyhow::bail!("expired MFA authenticated"),
+        ensure!(
+            matches!(result, Err(MsalError::GeneralFailure(ref message)) if message == "EndAuth Authentication request failed"),
+            "expired MFA did not produce the expected EndAuth denial"
+        );
+        let rows = crate::client::request_rows(directory)?;
+        ensure!(
+            rows[mark..]
+                .iter()
+                .any(|r| r["path"] == "/common/SAS/EndAuth"
+                    && r["status"] == 400
+                    && r["auth_method"] == method),
+            "expired MFA has no new method-bound EndAuth rejection"
+        );
+        // Expiry removes the MFA session and returns HTTP 400. An invalid OTP
+        // instead returns HTTP 200/Success=false (MFAInvalidCode), which cannot
+        // satisfy either the SDK error or the request witness above.
+        // A fresh session at the same advanced time must still authenticate.
+        let mut fresh = flow(&app, method).await?;
+        let data = match method {
+            "PhoneAppOTP" => Some(totp_at(
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 301,
+            )?),
+            "OneWaySMS" => Some(fs::read_to_string(directory.join("delivered-code"))?),
+            _ => None,
+        };
+        if data.is_none() {
+            ensure!(
+                matches!(
+                    app.acquire_token_by_mfa_flow(USER, None, Some(1), &mut fresh)
+                        .await,
+                    Err(MsalError::MFAPollContinue)
+                ),
+                "fresh voice session skipped pending"
+            );
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
+        let token = app
+            .acquire_token_by_mfa_flow(
+                USER,
+                data.as_deref(),
+                if data.is_none() { Some(2) } else { None },
+                &mut fresh,
+            )
+            .await
+            .map_err(client_error)?;
+        ensure!(
+            token.amr_mfa().map_err(client_error)?,
+            "fresh session lost MFA"
+        );
         return Ok(());
     }
     if case.starts_with("edge-totp-") {

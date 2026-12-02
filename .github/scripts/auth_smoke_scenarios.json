@@ -324,8 +324,7 @@
   {
     "name": "broker",
     "method": "AccessPass",
-    "driver": "sdk",
-    "primary": "tap"
+    "driver": "sdk"
   },
   {
     "name": "tap",
@@ -870,5 +869,11 @@
     "multiple_methods": true,
     "driver": "pam",
     "requested_method": "EmailOTP"
+  },
+  {
+    "name": "fallback-consent",
+    "method": null,
+    "hello": true,
+    "failure": "post-provision-consent"
   }
 ]

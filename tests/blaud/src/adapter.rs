@@ -59,7 +59,10 @@ impl TestServer {
             let data: Value = serde_json::from_slice(&request.body)?;
             let failure = data.get("failure").and_then(Value::as_str);
             ensure!(
-                matches!(failure, None | Some("token" | "key" | "post-provision")),
+                matches!(
+                    failure,
+                    None | Some("token" | "key" | "post-provision" | "post-provision-consent")
+                ),
                 "unknown test failure"
             );
             self.failure = failure.map(str::to_owned);
@@ -83,6 +86,7 @@ impl TestServer {
         {
             match self.failure.as_deref() {
                 Some("token") => Some(("token_rejected", 50173)),
+                Some("post-provision-consent") => Some(("post_provision_consent_rejected", 65002)),
                 Some("post-provision")
                     if form.get("prt_protocol_version").map(String::as_str) == Some("3.0") =>
                 {
@@ -157,6 +161,17 @@ mod tests {
             serde_json::from_slice::<Vec<Value>>(&events.body)?
                 .iter()
                 .any(|e| e["event"] == "token_rejected")
+        );
+        fixture.dispatch(&request(
+            "POST",
+            "/__control",
+            json!({"failure":"post-provision-consent"}),
+        ))?;
+        let reply = fixture.dispatch(&token)?;
+        assert_eq!(reply.status, 400);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.body)?["error_codes"][0],
+            65002
         );
         Ok(())
     }

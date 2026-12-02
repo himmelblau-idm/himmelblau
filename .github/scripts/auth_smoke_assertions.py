@@ -1,6 +1,7 @@
 """Assertions shared by the installed-stack harness and its unit tests."""
 
 from collections import Counter
+from urllib.parse import urlsplit, parse_qs
 
 
 def assert_pam_result(result, success, denied, cancelled):
@@ -19,9 +20,12 @@ def assert_new_events(before, after, required):
         assert delta[event] > 0, "missing new event: " + event
 
 
-def assert_factor_witnesses(records, profile):
+def assert_factor_witnesses(records, profile, *, attempt_start=0):
     """A successful conversation must actually use its declared MFA mechanism."""
+    records = records[attempt_start:]
     method = profile.get('method')
+    if profile.get('console_password_only') and profile.get('require_mfa') is False:
+        assert not any(r['path'] in ('/common/SAS/BeginAuth', '/common/SAS/EndAuth', '/common/SAS/ProcessAuth') for r in records), 'password-only login attempted MFA'
     if not method or profile.get('driver') == 'sdk':
         return
     def matching(verb, path, statuses):
@@ -30,13 +34,14 @@ def assert_factor_witnesses(records, profile):
         begins = matching('POST', '/common/SAS/BeginAuth', (200, 400))
         assert any(r.get('auth_method') == method for r in begins), 'declared MFA method was not attempted'
         if profile.get('delivery_failure'):
-            assert any(r['status'] == 400 for r in begins), 'delivery failure never reached BeginAuth'
+            assert any(r['status'] == 400 and r.get('auth_method') == method for r in begins), 'delivery failure never reached BeginAuth'
         elif method.startswith('TwoWayVoice') and not profile.get('poll_timeout'):
             assert len(matching('GET', '/common/SAS/EndAuth', (200,))) >= 2, 'voice approval/denial skipped pending poll'
     if not profile.get('denied'):
-        if method == 'FidoKey' or profile.get('primary') == 'tap':
+        if method in ('FidoKey', 'AccessPass'):
             assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
         else:
+            assert any(r['path'] == '/common/SAS/EndAuth' and r.get('auth_method') == method and r['status'] == 200 and r.get('auth_success') is True for r in records), 'declared MFA factor never succeeded'
             assert matching('POST', '/common/SAS/ProcessAuth', (302,)), 'MFA did not finish through ProcessAuth'
 
 
@@ -45,8 +50,13 @@ def assert_rejection_witnesses(records, stage, method=None):
     posts = [r for r in records if r['method'] == 'POST']
     if stage == 'password':
         assert any(r['status'] == 400 and
-                   (r['path'] == '/common/login' or r['path'].endswith('/token'))
+                   (r['path'] == '/common/login' or (r['path'].endswith('/token') and r.get('grant_type') == 'password'))
                    for r in posts), 'bad password has no server rejection witness'
+    elif stage == 'prt':
+        assert any(r['status'] == 400 and r['path'].endswith('/token') and
+                   r.get('grant_type') == 'urn:ietf:params:oauth:grant-type:jwt-bearer' and
+                   r.get('signed_grant') == 'refresh_token' and r.get('prt_protocol_version') == '3.0'
+                   for r in posts), 'PRT rejection has no failed v3 exchange witness'
     elif stage == 'broker-password':
         assert any(r['status'] == 400 and r['path'].endswith('/token') and
                    r.get('grant_type') == 'urn:ietf:params:oauth:grant-type:jwt-bearer' and
@@ -63,3 +73,10 @@ def assert_rejection_witnesses(records, stage, method=None):
         assert any(r['path'] == '/common/SAS/EndAuth' and r['status'] == 200 and
                    r.get('auth_method') == method and r.get('auth_success') is False
                    for r in posts), 'bad code has no negative EndAuth response witness'
+
+
+def assert_authorization_callback(location, callback):
+    actual, expected = urlsplit(location), urlsplit(callback)
+    query = parse_qs(actual.query, keep_blank_values=True)
+    assert (actual.scheme, actual.netloc, actual.path) == (expected.scheme, expected.netloc, expected.path), 'unexpected OAuth callback'
+    assert not actual.fragment and 'error' not in query and len(query.get('code', [])) == 1 and query['code'][0], 'authorization code missing or OAuth error returned'

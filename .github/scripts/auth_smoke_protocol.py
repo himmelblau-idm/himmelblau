@@ -15,6 +15,11 @@ import time
 
 PASSWORD = 'Smoke-test-password-42!'
 TOTP_SECRET = b'12345678901234567890'
+# unix_user_online_auth_step defaults to 180 polls when the SDK advertises
+# no limit. Mittelblau SAS advertises 60. Exceed both, and require the daemon's
+# explicit timeout diagnostic so a changed limit cannot silently pass.
+VOICE_TIMEOUT_POLL = 180 + 1
+MAX_DAEMON_RESPONSE = 1024 * 1024
 
 
 def url64(value):
@@ -80,17 +85,21 @@ class Daemon:
     def request(self, request):
         self.stream.sendall(json.dumps(request).encode())
         response = b''
-        while len(response) < 1024 * 1024:
+        while True:
             chunk = self.stream.recv(4096)
             assert chunk, 'daemon closed without a complete response'
             response += chunk
+            assert len(response) <= MAX_DAEMON_RESPONSE, 'daemon response exceeds size limit'
             try:
                 decoded = json.loads(response)
+            except UnicodeDecodeError as error:
+                if error.reason == 'unexpected end of data' and error.end == len(response):
+                    continue
+                raise AssertionError('invalid UTF-8 in daemon response') from error
             except json.JSONDecodeError:
                 continue
             assert isinstance(decoded, dict) and 'PamAuthenticateStepResponse' in decoded, 'unexpected daemon response'
             return decoded['PamAuthenticateStepResponse']
-        raise AssertionError('daemon response exceeds size limit')
 
     def step(self, kind, **values):
         return self.request({'PamAuthenticateStep': {kind: values} if values else kind})
@@ -149,7 +158,7 @@ def daemon_login(user, scenario, pin, invalid=False):
                 response = daemon.step('Input', cred=fixture['tap'] + 'x')
             elif kind == 'MFAPoll':
                 assert scenario.get('poll_timeout'), 'unexpected polling challenge'
-                response = daemon.step('MFAPoll', poll_attempt=181)
+                response = daemon.step('MFAPoll', poll_attempt=VOICE_TIMEOUT_POLL)
             elif kind == 'SetupPin':
                 assert not invalid and not scenario.get('denied'), 'failed factor reached PIN provisioning'
                 response = daemon.step('SetupPin', pin=pin)

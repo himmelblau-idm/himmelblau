@@ -1794,8 +1794,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libhimmelblau"
-version = "0.8.47"
-source = "git+https://github.com/himmelblau-idm/libhimmelblau.git?rev=8117fde78835a88a8359325bf58d7abda76ef126#8117fde78835a88a8359325bf58d7abda76ef126"
+version = "0.8.48"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16b693788a545bb340d3cb9e4bbcf2b85ab8cd61f3148b556b3bb47a55271e69"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",

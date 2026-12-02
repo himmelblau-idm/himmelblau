@@ -106,7 +106,10 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
         };
         Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + offset)
     })?;
-    if matches!(name, "normal" | "fallback" | "tap-legacy-wrong-length") {
+    if matches!(
+        name,
+        "normal" | "fallback" | "fallback-consent" | "tap-legacy-wrong-length"
+    ) {
         return Ok(server);
     }
     let method = scenario["method"].as_str().unwrap_or("");
@@ -189,6 +192,8 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
         policy.tap_passwordless = true;
     }
     if name == "broker" {
+        policy.password = Some(Password::new(PASSWORD)?);
+        policy.totp = Some(Totp::new(TOTP_SECRET)?);
         policy.tap = Some(TemporaryAccessPass::new(fixtures::TAP, 1, u64::MAX, false)?);
     }
     server.set_authentication(policy)?;

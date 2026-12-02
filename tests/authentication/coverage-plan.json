@@ -326,7 +326,9 @@
     ],
     "driver": "libhimmelblau",
     "fields": {
-      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer"
+      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      "request_client": "azure-cli",
+      "signed_grant": "refresh_token"
     },
     "note": "Public SSH exchange attempts this unsupported grant; certificate continuation is probed separately."
   },
@@ -343,17 +345,19 @@
     }
   },
   "auth::exchange_prt_for_access_token_jwt_bearer:POST:1": {
-    "scenario": "broker",
+    "scenario": "rejections",
     "method": "POST",
     "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
     "statuses": [
       400
     ],
-    "driver": "libhimmelblau",
+    "driver": "probe",
     "fields": {
-      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer"
+      "grant_type": "refresh_token",
+      "token_type": "pop",
+      "request_client": "broker"
     },
-    "note": "Public PoP exchange attempts its unsupported JWT-bearer variant."
+    "note": "The public PoP exchange is blocked by its preceding broker refresh exchange. Probe the downstream private PoP request explicitly; the SDK broker test separately requires its real prerequisite request."
   },
   "auth::exchange_prt_for_prt:POST:1": {
     "scenario": "broker",

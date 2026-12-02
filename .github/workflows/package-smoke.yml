@@ -50,9 +50,9 @@ jobs:
           done
           exit "$failed"
       - name: Require every inventoried client request witness
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.podman.outcome == 'success' }}
         run: |
-          python3 tests/authentication/inventory.py \
+          sudo python3 tests/authentication/inventory.py \
             --source-inventory smoke-artifacts/client-source-inventory.json \
             --reports smoke-diagnostics
       - name: Remove test container

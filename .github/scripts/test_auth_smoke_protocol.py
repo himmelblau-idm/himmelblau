@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from auth_smoke_matrix import SCENARIOS
-from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses
+from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
 from auth_smoke_protocol import Daemon, assertion, totp_code
 
 
@@ -48,10 +48,14 @@ class ProtocolTests(unittest.TestCase):
                         self.assertEqual(parsed['origin'], 'https://login.microsoftonline.com')
                         self.assertEqual(auth[32], 5)
                         self.assertEqual(auth[:32], hashlib.sha256(b'login.microsoftonline.com').digest())
-                    # Every fault changes a security field or the signature, while
-                    # other faults retain valid signatures to reach server checks.
-                    else:
-                        self.assertNotEqual(data, json.loads(assertion('actual-daemon-challenge', key, count=42)))
+                    parsed = json.loads(client)
+                    self.assertEqual(decode(parsed['challenge']), b'unrelated-challenge' if fault == 'challenge' else b'actual-daemon-challenge')
+                    self.assertEqual(parsed['origin'], 'https://attacker.example.test' if fault == 'origin' else 'https://login.microsoftonline.com')
+                    self.assertEqual(parsed['type'], 'webauthn.create' if fault == 'type' else 'webauthn.get')
+                    self.assertEqual(parsed['crossOrigin'], fault == 'cross-origin')
+                    self.assertEqual(auth[32], {'presence': 4, 'verification': 1, 'backup': 21}.get(fault, 5))
+                    self.assertEqual(auth[:32], hashlib.sha256(b'wrong.example.test' if fault == 'rp' else b'login.microsoftonline.com').digest())
+                    self.assertEqual(decode(data['id']), b'unknown' if fault == 'credential' else b'smoke-security-key')
 
     def test_daemon_handles_fragmentation_and_rejects_truncation_or_other_replies(self):
         response = b'{"PamAuthenticateStepResponse":{"Password":{}}}'
@@ -73,12 +77,15 @@ class ProtocolTests(unittest.TestCase):
         begin = dict(method='POST', path='/common/SAS/BeginAuth', status=200, auth_method='PhoneAppOTP')
         finish = dict(method='POST', path='/common/SAS/ProcessAuth', status=302)
         profile = dict(method='PhoneAppOTP')
-        assert_factor_witnesses([begin, finish], profile)
+        end = dict(method='POST', path='/common/SAS/EndAuth', status=200, auth_method='PhoneAppOTP', auth_success=True)
+        assert_factor_witnesses([begin, end, finish], profile)
+        with self.assertRaises(AssertionError):
+            assert_factor_witnesses([begin, end, finish, finish], profile, attempt_start=3)
         for records in ([], [begin], [finish], [dict(begin, auth_method='OneWaySMS'), finish]):
             with self.assertRaises(AssertionError):
                 assert_factor_witnesses(records, profile)
         voice = dict(method='TwoWayVoiceOffice')
-        poll = dict(method='GET', path='/common/SAS/EndAuth', status=200)
+        poll = dict(method='GET', path='/common/SAS/EndAuth', status=200, auth_method='TwoWayVoiceOffice', auth_success=True)
         beginning = dict(begin, auth_method='TwoWayVoiceOffice')
         with self.assertRaises(AssertionError):
             assert_factor_witnesses([beginning, poll, finish], voice)
@@ -108,6 +115,16 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 assert_rejection_witnesses([row], 'code', 'EmailOTP')
 
+    def test_prt_denial_requires_a_rejected_v3_exchange(self):
+        denial = dict(method='POST', path='/tenant/oauth2/v2.0/token', status=400,
+                      grant_type='urn:ietf:params:oauth:grant-type:jwt-bearer',
+                      signed_grant='refresh_token', prt_protocol_version='3.0')
+        assert_rejection_witnesses([denial], 'prt')
+        for row in (dict(denial, status=503), dict(denial, prt_protocol_version=None),
+                    dict(denial, signed_grant='password'), dict(denial, method='GET')):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses([row], 'prt')
+
     def test_voice_pending_is_not_a_denial_witness(self):
         denial = dict(method='GET', path='/common/SAS/EndAuth', status=200,
                       auth_method='TwoWayVoiceOffice', auth_success=False,
@@ -119,6 +136,57 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 assert_rejection_witnesses([row], 'voice', 'TwoWayVoiceOffice')
 
+    def test_daemon_utf8_and_exact_size_boundary(self):
+        raw = json.dumps({'PamAuthenticateStepResponse': {'Input': 'é'}}, ensure_ascii=False).encode()
+        split = raw.index('é'.encode()) + 1
+        boundary = json.dumps({'PamAuthenticateStepResponse': 'x' * (1024 * 1024 - len(b'{"PamAuthenticateStepResponse": ""}'))}).encode()
+        self.assertEqual(len(boundary), 1024 * 1024)
+        cases = [([boundary], len(boundary), True), ([boundary + b' '], len(boundary), False),
+                 ([raw[:split], raw[split:]], len(raw), True),
+                 ([raw], len(raw), True), ([raw], len(raw) - 1, False),
+                 ([raw[:split], b''], len(raw), False),
+                 ([raw.replace('é'.encode(), b'\xff')], len(raw) + 10, False)]
+        for chunks, limit, valid in cases:
+            with self.subTest(limit=limit, valid=valid), patch.object(socket, 'socket') as factory, patch('auth_smoke_protocol.MAX_DAEMON_RESPONSE', limit):
+                factory.return_value.recv.side_effect = chunks
+                with Daemon() as daemon:
+                    if valid:
+                        self.assertEqual(daemon.start('tux@example.test'), json.loads(b''.join(chunks))['PamAuthenticateStepResponse'])
+                    else:
+                        with self.assertRaises(AssertionError):
+                            daemon.start('tux@example.test')
+
+    def test_callback_requires_exact_destination_and_real_code(self):
+        callback = 'https://example.test/callback'
+        assert_authorization_callback(callback + '?code=real', callback)
+        for suffix in ('?error=access_denied&error_description=no_code=issued', '?code=', '?code=real&error=denied', '?code=a&code=b', '#code=real'):
+            with self.assertRaises(AssertionError):
+                assert_authorization_callback(callback + suffix, callback)
+        with self.assertRaises(AssertionError):
+            assert_authorization_callback('https://attacker.test/callback?code=real', callback)
+
+    def test_delivery_failure_binds_method_and_status_on_same_row(self):
+        profile = dict(method='EmailOTP', delivery_failure=True, denied=True)
+        begin = dict(method='POST', path='/common/SAS/BeginAuth', auth_method='EmailOTP', status=400)
+        assert_factor_witnesses([begin], profile)
+        with self.assertRaises(AssertionError):
+            assert_factor_witnesses([dict(begin, status=200), dict(begin, auth_method='OneWaySMS')], profile)
+
+    def test_password_rejection_requires_password_grant(self):
+        row = dict(method='POST', path='/common/oauth2/token', status=400, grant_type='password')
+        assert_rejection_witnesses([row], 'password')
+        with self.assertRaises(AssertionError):
+            assert_rejection_witnesses([dict(row, grant_type='refresh_token')], 'password')
+
+    def test_password_only_profile_rejects_any_mfa_attempt(self):
+        assert_factor_witnesses([], dict(console_password_only=True, require_mfa=False))
+        with self.assertRaises(AssertionError):
+            assert_factor_witnesses([dict(path='/common/SAS/BeginAuth')], dict(console_password_only=True, require_mfa=False))
+
+    def test_sdk_email_is_present_independently_of_installed_profiles(self):
+        self.assertEqual(SCENARIOS['sdk-email']['driver'], 'sdk')
+        self.assertEqual(SCENARIOS['sdk-email']['method'], 'EmailOTP')
+
     def test_protocol_client_matches_the_production_locked_client(self):
         root = Path(__file__).resolve().parents[2]
         def client(lock):
@@ -127,11 +195,11 @@ class ProtocolTests(unittest.TestCase):
             return package['version'], package['source'], package.get('checksum')
         production = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['dependencies']['libhimmelblau']
         harness = tomllib.loads((root / 'tests/blaud/Cargo.toml').read_text())['dependencies']['libhimmelblau']
-        self.assertEqual(production['git'], harness['git'])
-        self.assertEqual(production['rev'], harness['rev'])
-        self.assertRegex(production['rev'], r'^[0-9a-f]{40}$')
-        self.assertTrue(client(root / 'Cargo.lock')[1].endswith('#' + production['rev']))
-        self.assertEqual(client(root / 'Cargo.lock'), client(root / 'tests/blaud/Cargo.lock'))
+        self.assertEqual(production['version'], harness['version'])
+        resolved = client(root / 'Cargo.lock')
+        self.assertEqual(resolved[0], production['version'])
+        self.assertTrue(resolved[1].startswith('registry+'))
+        self.assertEqual(resolved, client(root / 'tests/blaud/Cargo.lock'))
 
     def test_inventory_keeps_every_supported_factor_and_configuration_in_ci(self):
         methods = {'PhoneAppOTP', 'OneWaySMS', 'ConsolidatedTelephony', 'EmailOTP',

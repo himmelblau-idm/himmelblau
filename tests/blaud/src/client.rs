@@ -15,6 +15,12 @@ use std::{
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+pub fn request_rows(directory: &Path) -> Result<Vec<Value>> {
+    fs::read_to_string(directory.join("requests.jsonl"))?
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(Into::into))
+        .collect()
+}
 pub const GRAPH: &str = "https://graph.microsoft.com";
 pub fn authority() -> String {
     format!("https://login.microsoftonline.com/{TENANT}")
@@ -73,7 +79,7 @@ pub async fn run(directory: &Path, scenario: &str) -> Result<()> {
     }
     let app = app()?;
     if scenario == "password" {
-        return password_and_pkce(&app).await;
+        return password_and_pkce(&app, directory).await;
     }
     if scenario == "device" {
         return device(&app).await;
@@ -177,19 +183,32 @@ pub async fn run(directory: &Path, scenario: &str) -> Result<()> {
         "refresh lost MFA assurance"
     );
     if scenario == "tap" {
+        let mark = request_rows(directory)?.len();
         ensure!(
-            app.initiate_acquire_token_by_mfa_flow(
-                USER,
-                None,
-                vec![],
-                None,
-                &[AuthOption::NoDAGFallback],
-                None,
-                None
-            )
-            .await
-            .is_err(),
-            "single-use TAP remained available"
+            matches!(
+                app.initiate_acquire_token_by_mfa_flow(
+                    USER,
+                    None,
+                    vec![],
+                    None,
+                    &[AuthOption::NoDAGFallback],
+                    None,
+                    None
+                )
+                .await,
+                // Consumed TAP disappears from credential discovery. With no other
+                // passwordless method, native authentication disables fallback.
+                Err(MsalError::MFADAGFallbackDisabled)
+            ),
+            "consumed TAP did not become unavailable"
+        );
+        ensure!(
+            request_rows(directory)?[mark..]
+                .iter()
+                .any(|r| r["path"] == "/common/GetCredentialType"
+                    && r["status"] == 200
+                    && r["tap_available"] == false),
+            "TAP availability was not checked by the server"
         );
     }
     if scenario == "fido" {
@@ -218,16 +237,22 @@ pub async fn run(directory: &Path, scenario: &str) -> Result<()> {
     }
     Ok(())
 }
-async fn password_and_pkce(app: &PublicClientApplication) -> Result<()> {
+async fn password_and_pkce(app: &PublicClientApplication, directory: &Path) -> Result<()> {
+    let mark = request_rows(directory)?.len();
     ensure!(
-        app.acquire_token_by_username_password(
+        matches!(app.acquire_token_by_username_password(
             USER,
             "wrong",
             vec!["https://graph.microsoft.com/User.Read"]
         )
-        .await
-        .is_err(),
-        "wrong password accepted"
+        .await, Err(MsalError::AcquireTokenFailed(ref error)) if error.error == "invalid_grant"),
+        "wrong password did not produce invalid_grant"
+    );
+    ensure!(
+        request_rows(directory)?[mark..]
+            .iter()
+            .any(|r| r["method"] == "POST" && r["status"] == 400 && r["grant_type"] == "password"),
+        "no new password-grant rejection"
     );
     let token = app
         .acquire_token_by_username_password(

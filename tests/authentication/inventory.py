@@ -1,5 +1,5 @@
-# Adapted from Mittelblau 9804a7e tests/interop (GPL-3.0-or-later).
 #!/usr/bin/env python3
+# Adapted from Mittelblau 9804a7e tests/interop (GPL-3.0-or-later).
 """Freeze libhimmelblau HTTP call sites and check their CI request-shape witnesses.
 
 This is an inventory/shape coverage gate, not a Rust code-coverage instrument.
@@ -52,6 +52,12 @@ def inventory(source):
             offset += len(line)
     return result
 
+def witness_matches(record, case):
+    return (record['scenario'] == case['scenario'] and record['method'] == case['method']
+            and re.fullmatch(case['path'], record['path']) and record['driver'] == case['driver']
+            and all(record.get(k) == v for k, v in case.get('fields', {}).items())
+            and record['status'] in case['statuses'])
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path)
@@ -94,19 +100,14 @@ def main():
     captures = []
     for path in args.reports.rglob('auth-requests.jsonl'):
         captures.extend(json.loads(line) for line in path.read_text().splitlines() if line)
-    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success", "auth_result"}
+    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "request_client", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success", "tap_available", "auth_result"}
     for record in captures:
-        if record.get('auth_result') not in (None, 'Success', 'AuthenticationPending', 'AuthenticationFailed') or (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
+        if (record.get('tap_available') is not None and not isinstance(record['tap_available'], bool)) or record.get('request_client') not in (None, 'azure-cli', 'broker') or record.get('auth_result') not in (None, 'Success', 'AuthenticationPending', 'AuthenticationFailed') or (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
             raise SystemExit("Unsafe diagnostic field/path in request report")
     failures = []
     coverage = []
     for key, case in plan.items():
-        matches = [r for r in captures if r['scenario'] == case['scenario']
-                   and r['method'] == case['method']
-                   and re.fullmatch(case['path'], r['path'])
-                   and r['driver'] == case['driver']
-                   and all(r.get(k) == v for k, v in case.get('fields', {}).items())
-                   and r['status'] in case['statuses']]
+        matches = [r for r in captures if witness_matches(r, case)]
         if not matches:
             failures.append(key)
         coverage.append({"id": key, **case, "matched_requests": len(matches)})

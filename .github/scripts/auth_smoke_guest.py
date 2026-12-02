@@ -25,7 +25,7 @@ _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
-from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses
+from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
 from auth_smoke_matrix import SCENARIOS
 from auth_smoke_protocol import PASSWORD, totp, daemon_login
 
@@ -49,7 +49,7 @@ def events():
 
 def requests():
     path = Path('/run/fake-entra/requests.jsonl')
-    return [json.loads(line) for line in path.read_text().split('\n')[:-1]] if path.exists() else []
+    return [json.loads(line) for line in path.read_text().splitlines() if line] if path.exists() else []
 
 
 def pam(responses, success=True, account=USER, rejection=None, setup_fault=None):
@@ -289,7 +289,8 @@ def verify_cookie(cookie):
     try:
         opener.open(request, timeout=10)
     except urllib.error.HTTPError as response:
-        assert response.code == 302 and 'code=' in response.headers.get('Location', ''), 'PRT cookie rejected'
+        assert response.code == 302, 'PRT cookie rejected'
+        assert_authorization_callback(response.headers.get('Location', ''), 'https://example.test/callback')
     else:
         raise AssertionError('PRT proof did not authorize')
     # The same nonce-bound proof must not authorize a second time.
@@ -316,14 +317,18 @@ def authenticate_profile(profile, negatives=True):
             daemon_login(USER, profile, PIN, invalid=True)
             assert_rejection_witnesses(requests()[mark:], 'fido')
             assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'fido_authenticated'}
+        mark = len(requests())
         daemon_login(USER, profile, PIN)
+        assert_factor_witnesses(requests(), profile, attempt_start=mark)
         if profile.get('post_success_fault'):
             before = events()
             mark = len(requests())
             daemon_login(USER, dict(profile, fido_fault=profile['post_success_fault']), PIN, invalid=True)
             assert_rejection_witnesses(requests()[mark:], 'fido')
             assert events() == before, 'stale FIDO assertion issued tokens or changed enrollment'
+            mark = len(requests())
             daemon_login(USER, profile, PIN)
+            assert_factor_witnesses(requests(), profile, attempt_start=mark)
             assert events().count('hello_registered') == 0
         return
     factor = (totp if method == 'PhoneAppOTP' else
@@ -339,10 +344,16 @@ def authenticate_profile(profile, negatives=True):
         prompts += [('Code:', factor)]
     if profile.get('hello', True) and not profile.get('denied'):
         prompts += [('New PIN', PIN), ('Confirm PIN', PIN)]
+    mark = len(requests())
     pam(prompts, success=not profile.get('denied'),
         rejection=('voice', method) if profile.get('denied') and method.startswith('TwoWayVoice') else None)
+    assert_factor_witnesses(requests(), profile, attempt_start=mark)
     if profile.get('denied'):
         assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}, 'denied call reached enrollment'
+
+
+def audit_events():
+    assert not any(e["event"] == "unexpected_request" for e in control("/__events")), "unexpected fake Entra request"
 
 
 def main():
@@ -352,6 +363,8 @@ def main():
     scenario = sys.argv[2] if len(sys.argv) > 2 else "fallback"
     assert scenario in SCENARIOS, "unknown authentication scenario"
     profile = SCENARIOS[scenario]
+    is_fallback = profile.get("failure") in ("post-provision", "post-provision-consent")
+    legacy_lifecycle = scenario == "normal" or is_fallback
     os.environ["LC_ALL"] = "C"
     signal.alarm(600)
     if profile.get('driver') == 'sdk':
@@ -360,13 +373,14 @@ def main():
         return
     config = Path("/etc/himmelblau/himmelblau.conf")
     config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
-                      f"enable_passwordless = {'true' if scenario in ('normal', 'fallback') or profile.get('primary') == 'tap' else 'false'}\n"
+                      f"enable_passwordless = {'true' if legacy_lifecycle or profile.get('primary') == 'tap' else 'false'}\n"
                       f"enable_hello = {str(profile.get('hello', True)).lower()}\n"
                       f"enable_passwordless_security_key = {str(profile.get('primary') == 'fido' and not profile.get('experimental_fido')).lower()}\n"
                       f"allow_console_password_only = {str(profile.get('console_password_only', False)).lower()}\n"
                       f"enable_experimental_passwordless_fido = {str(profile.get('experimental_fido', False)).lower()}\n"
                       "apply_policy = false\ncn_name_mapping = false\n"
-                      f"pam_allow_groups = {GROUP}\n"
+                      + ("connection_timeout = 5\n" if is_fallback else "")
+                      + f"pam_allow_groups = {GROUP}\n"
                       + (f"mfa_method = {profile.get('requested_method', profile['method'])}\n" if profile.get('method') else ""))
     service = "himmelblau-ci"
     # PAM passes the configured service name to the daemon; sshd is explicitly
@@ -378,17 +392,20 @@ def main():
     PAM_SERVICE = service
     command("systemctl", "restart", "himmelblaud", "himmelblaud-tasks", timeout=120)
     wait_for(ready)
-    if scenario in ("normal", "fallback"):
+    if legacy_lifecycle:
         pam([("Temporary Access Pass", "X" * len(TAP))], success=False, rejection=("tap",))
         assert "tap_rejected" in events() and "device_joined" not in events()
         pam([("Temporary Access Pass", TAP), ("New PIN", "12"),
              ("New PIN", PIN), ("Confirm PIN", "mismatch"),
              ("New PIN", PIN), ("Confirm PIN", PIN)],
-            setup_fault="post-provision" if scenario == "fallback" else None)
+            success=not is_fallback,
+            rejection=("prt",) if is_fallback else None,
+            setup_fault=profile.get("failure") if is_fallback else None)
         control("/__control", {"failure": None})
+        if is_fallback:
+            pam([("PIN", PIN)])
     else:
         authenticate_profile(profile)
-        assert_factor_witnesses(requests(), profile)
         if profile.get('denied'):
             if profile.get('legacy_tap_wrong_length'):
                 assert 'tap_rejected' in events(), 'legacy TAP was not checked by the server'
@@ -400,11 +417,13 @@ def main():
                                   ['tap_accepted', 'device_joined', 'prt_issued', 'groups_read'])
                 assert pwd.getpwnam(USER).pw_uid > 0
                 sso()
+                audit_events()
                 print(scenario + ': malformed TAP rejected; subsequent PAM login and SSO passed')
                 return
             if profile.get('delivery_failure'):
                 assert 'mfa_delivery_failed' in events()
                 assert not Path('/run/fake-entra/delivered-code').exists()
+            audit_events()
             print(scenario + ': explicit authentication denial; no enrollment or PRT')
             return
     # Subsequent PIN/lifecycle checks use a local PAM service. Remote initial
@@ -415,14 +434,14 @@ def main():
     initial = events()
     expected_cloud_keys = 0
     required = ["device_joined", "prt_issued", "groups_read"]
-    if scenario in ('normal', 'fallback') or profile.get('primary') == 'tap':
+    if legacy_lifecycle or profile.get('primary') == 'tap':
         required.append('tap_accepted')
     elif profile['method'] == 'FidoKey':
         required.append('fido_authenticated')
     elif profile.get('method') and profile['method'] != 'AccessPass':
         required.append('mfa_authenticated')
-    if scenario == "fallback":
-        required += ["post_provision_prt_rejected"]
+    if is_fallback:
+        required += ["post_provision_consent_rejected" if scenario == "fallback-consent" else "post_provision_prt_rejected"]
     else:
         assert "post_provision_prt_rejected" not in initial
     assert_new_events([], initial, required)
@@ -446,11 +465,13 @@ def main():
             assert_rejection_witnesses(requests()[mark:], 'broker-password')
             assert not (Counter(events()) - Counter(before_rejection)).keys() & {
                 'device_joined', 'prt_issued', 'mfa_authenticated', 'hello_registered'}
+            audit_events()
             print(scenario + ': initial password-only SSO passed; unsupported device password grant rejected after restart')
             return
         authenticate_profile(profile, negatives=False)
         assert events().count('device_joined') == 1
         sso()
+        audit_events()
         print(scenario + ': fresh password/MFA after restart, NSS and SSO passed')
         return
     before = events()
@@ -459,7 +480,7 @@ def main():
     pam([("PIN", PIN)])
     assert events().count("hello_registered") == expected_cloud_keys
     assert events().count("device_joined") == 1
-    assert events().count("tap_accepted") == (1 if scenario in ("normal", "fallback") or profile.get("primary") == "tap" else 0)
+    assert events().count("tap_accepted") == (1 if legacy_lifecycle or profile.get("primary") == "tap" else 0)
     # Exercise the daemon's restart path, including its systemd FD store.
     command("systemctl", "restart", "himmelblaud", timeout=120)
     wait_for(ready)

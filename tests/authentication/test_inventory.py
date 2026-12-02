@@ -1,7 +1,8 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from inventory import MODULES, inventory
+from inventory import MODULES, inventory, witness_matches
 
 class InventoryTests(unittest.TestCase):
     def scan(self, text):
@@ -12,7 +13,21 @@ class InventoryTests(unittest.TestCase):
             root.mkdir()
             for module in MODULES:
                 (root / f'{module}.rs').write_text(text if module == 'auth' else '')
-            return inventory(root)['requests']
+            result = inventory(root)
+            self.assertEqual(result['version'], '0.0.0')
+            return result['requests']
+
+    def test_broker_shapes_cannot_share_one_rejection(self):
+        plan = json.loads(Path(__file__).with_name('coverage-plan.json').read_text())
+        ssh = plan['auth::exchange_prt_for_refresh_token_jwt_bearer:POST:1']
+        pop = plan['auth::exchange_prt_for_access_token_jwt_bearer:POST:1']
+        row = dict(scenario='broker', method='POST', path='/tenant/oauth2/token', driver='libhimmelblau', status=400, **ssh['fields'])
+        self.assertTrue(witness_matches(row, ssh))
+        self.assertFalse(witness_matches(row, pop))
+        probe = dict(row, scenario='rejections', driver='probe', **pop['fields'])
+        self.assertTrue(witness_matches(probe, pop))
+        self.assertFalse(witness_matches(dict(probe, token_type='ssh-cert'), pop))
+        self.assertFalse(witness_matches(dict(row, signed_grant='device_auth'), ssh))
 
     def test_content_type_semicolon_does_not_hide_a_request(self):
         rows = self.scan('fn sign_in() { client.post(url).header("Content-Type", "application/json; charset=utf-8").send().await; }')

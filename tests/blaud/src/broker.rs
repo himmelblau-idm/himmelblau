@@ -20,7 +20,7 @@ use kanidm_hsm_crypto::{
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-pub async fn run(_directory: &Path) -> Result<()> {
+pub async fn run(directory: &Path) -> Result<()> {
     let mut tpm = BoxedDynTpm::new(SoftTpm::new());
     let auth = AuthValue::generate().map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let auth: AuthValue = auth.parse().map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -35,7 +35,7 @@ pub async fn run(_directory: &Path) -> Result<()> {
     let mut flow = app
         .initiate_acquire_token_by_mfa_flow_for_device_enrollment(
             USER,
-            None,
+            Some(PASSWORD),
             &[AuthOption::NoDAGFallback, AuthOption::ForceMFA],
             None,
             Some("AccessPass"),
@@ -220,13 +220,42 @@ pub async fn run(_directory: &Path) -> Result<()> {
             .is_err(),
         "unsupported P2P user certificate succeeded"
     );
-    // This request is authenticated with the enrolled device, and must not
-    // bypass required MFA through the legacy username/password PRT grant.
+    // Positive control: the same password works with required TOTP MFA.
+    let mut password_flow = app
+        .initiate_acquire_token_by_mfa_flow_for_device_enrollment(
+            USER,
+            Some(PASSWORD),
+            &[AuthOption::NoDAGFallback, AuthOption::ForceMFA],
+            None,
+            Some("PhoneAppOTP"),
+        )
+        .await
+        .map_err(client_error)?;
+    let control = app
+        .acquire_token_by_mfa_flow(
+            USER,
+            Some(&crate::client::totp()?),
+            None,
+            &mut password_flow,
+        )
+        .await
+        .map_err(client_error)?;
     ensure!(
-        app.acquire_user_prt_by_username_password(USER, "unsupported-password", &mut tpm, &storage)
-            .await
-            .is_err(),
-        "unsupported password PRT path succeeded"
+        control.amr_mfa().map_err(client_error)?,
+        "password+TOTP control lost MFA"
+    );
+    let mark = crate::client::request_rows(directory)?.len();
+    // The fake server does not implement this signed grant. This proves an
+    // explicit unsupported rejection with valid credentials, not MFA policy.
+    ensure!(
+        matches!(app.acquire_user_prt_by_username_password(USER, PASSWORD, &mut tpm, &storage).await, Err(himmelblau::error::MsalError::AcquireTokenFailed(ref e)) if e.error == "invalid_request"),
+        "unsupported password PRT path did not return invalid_request"
+    );
+    ensure!(
+        crate::client::request_rows(directory)?[mark..]
+            .iter()
+            .any(|r| r["status"] == 400 && r["signed_grant"] == "password"),
+        "no new signed-password rejection"
     );
     let rsa = openssl::rsa::Rsa::generate(2048)?;
     let mut wire = vec![];
@@ -245,8 +274,9 @@ pub async fn run(_directory: &Path) -> Result<()> {
             .is_err(),
         "unsupported SSH certificate exchange succeeded"
     );
-    // Exercise PoP/OBO request variants and demand explicit failure, since their
-    // downstream authorization/proof binding is not implemented yet.
+    // PoP is blocked at its broker-refresh prerequisite. Require that real
+    // operation's request; its unreachable private POST is a labelled probe.
+    let pop_mark = crate::client::request_rows(directory)?.len();
     ensure!(
         app.exchange_prt_for_access_token(
             &hello_prt,
@@ -261,6 +291,14 @@ pub async fn run(_directory: &Path) -> Result<()> {
         .await
         .is_err(),
         "unsupported PoP unexpectedly succeeded"
+    );
+    ensure!(
+        crate::client::request_rows(directory)?[pop_mark..]
+            .iter()
+            .any(|r| r["status"] == 400
+                && r["request_client"] == "broker"
+                && r["signed_grant"] == "refresh_token"),
+        "PoP prerequisite has no new broker refresh rejection"
     );
     let graph_token = app
         .exchange_prt_for_access_token(
@@ -518,7 +556,8 @@ pub async fn rejections() -> Result<()> {
         }
         let response = request.send().await?;
         ensure!(
-            !response.status().is_success(),
+            response.status().as_u16()
+                == probe["status"].as_u64().context("probe status missing")? as u16,
             "rejection probe unexpectedly succeeded: {}",
             probe["path"]
         );

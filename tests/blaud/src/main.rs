@@ -75,9 +75,20 @@ fn main() -> Result<()> {
                     serde_json::from_slice(&request.body).unwrap_or_default();
                 let reply_data: serde_json::Value =
                     serde_json::from_slice(&reply.body).unwrap_or_default();
+                let query: HashMap<String, String> = url::form_urlencoded::parse(
+                    request
+                        .target
+                        .split_once('?')
+                        .map(|(_, q)| q)
+                        .unwrap_or("")
+                        .as_bytes(),
+                )
+                .into_owned()
+                .collect();
                 let selected = data["AuthMethodId"]
                     .as_str()
                     .or_else(|| reply_data["AuthMethodId"].as_str())
+                    .or_else(|| query.get("authMethodId").map(String::as_str))
                     .filter(|m| {
                         matches!(
                             *m,
@@ -105,6 +116,24 @@ fn main() -> Result<()> {
                             | "urn:ietf:params:oauth:grant-type:jwt-bearer"
                     )
                 });
+                let signed_payload = form
+                    .get("request")
+                    .and_then(|s| inspect_jwt(s).ok())
+                    .map(|(_, p)| p);
+                let request_client = form
+                    .get("client_id")
+                    .map(String::as_str)
+                    .or_else(|| {
+                        signed_payload
+                            .as_ref()
+                            .and_then(|p| p["client_id"].as_str())
+                    })
+                    .and_then(|id| match id {
+                        "04b07795-8ddb-461a-bbee-02f9e1bf7b46" => Some("azure-cli"),
+                        "29d9ed98-a469-4536-ade2-f981bc1d605e"
+                        | "b743a22d-6705-4147-8670-d92fa515ee2b" => Some("broker"),
+                        _ => None,
+                    });
                 let signed = form
                     .get("request")
                     .and_then(|s| inspect_jwt(s).ok())
@@ -133,7 +162,7 @@ fn main() -> Result<()> {
                 writeln!(
                     capture,
                     "{}",
-                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"token_type":token_type,"prt_protocol_version":version})
+                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"tap_available":reply_data["Credentials"]["HasAccessPass"].as_bool(),"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"request_client":request_client,"token_type":token_type,"prt_protocol_version":version})
                 )?;
                 capture.flush()?;
                 let mut response =

@@ -9,7 +9,7 @@ Entra hostnames resolve to loopback; ordinary TLS
 validation uses a newly generated guest-only CA. Startup waits for a real HTTPS
 response before the daemon begins authenticating.
 
-The inventory currently contains **111 scenarios**. The complete executable inventory is
+The inventory currently contains **112 scenarios**. The complete executable inventory is
 [auth_smoke_scenarios.json](../../.github/scripts/auth_smoke_scenarios.json).
 Both CI and local orchestration read that inventory, and reject unknown scenarios.
 A failed scenario does not prevent later scenarios from running; any failure
@@ -48,7 +48,7 @@ use the installed stack. Negative policy and explicit timeout cases also use the
 daemon protocol so they require an explicit terminal verdict.
 
 Scenarios marked `driver: sdk` use the separate `auth-client` executable linked
-to the same Git-pinned libhimmelblau revision as the production lockfile. They cover
+to the same published libhimmelblau version as the production lockfile. They cover
 operations with no PAM conversation. They are reported separately from installed
 PAM/daemon tests. Source is adapted, with attribution, from Mittelblau PR #2's
 published-client interoperability suite. Known issue #2077 is handled narrowly:
@@ -62,22 +62,17 @@ SSO and offline unlock. The separate SDK broker case explicitly registers a clou
 Hello key and verifies that its resulting token carries `ngcmfa`; ordinary MFA is
 never relabelled as Hello assurance to satisfy the installed tests.
 
-## EmailOTP integration and client pin
+## EmailOTP integration and published client
 
-Both production and test workspaces pin
-[`8117fde78835a88a8359325bf58d7abda76ef126`](https://github.com/himmelblau-idm/libhimmelblau/commit/8117fde78835a88a8359325bf58d7abda76ef126)
-from [libhimmelblau #111](https://github.com/himmelblau-idm/libhimmelblau/pull/111).
-That branch combines the existing published 0.8.47 baseline with native EmailOTP
-selection, prompting and code submission. Using GitHub's older 0.8.46 `main`
-would remove the existing scoped PRT v3 path, so the validation pin retains 0.8.47.
+Both production and test workspaces use published libhimmelblau **0.8.48**,
+which includes [libhimmelblau #111](https://github.com/himmelblau-idm/libhimmelblau/pull/111)
+and the existing scoped PRT v3 support. Himmelblau dispatches EmailOTP to code
+input, including when selected over another default method. `sdk-email` exercises
+the standalone client independently of installed PAM profiles. A lockfile check
+requires the same registry source, version and checksum in both workspaces;
+the source scanner inventories the actual downloaded crate during the build.
 
-Himmelblau also classifies EmailOTP as code input rather than polling. The
-installed EmailOTP cases and the separate `sdk-email` case exercise both sides;
-wrong password/code and delivery failures remain real negative tests. The
-client-source gate and a lockfile/source/revision equality check prevent the
-protocol driver from quietly testing a different dependency than the packages.
-
-## TAP regression and remaining failure
+## TAP and post-PIN rejection regressions
 
 Mittelblau 0.2.0's legacy TAP verifier panics when the supplied TAP has a
 different byte length. The fix is isolated in [Mittelblau #4](https://github.com/himmelblau-idm/mittelblau/pull/4),
@@ -87,10 +82,17 @@ and the fixture pins that commit for validation before a release. The dedicated
 The baseline TAP cases also reject a same-length incorrect code before checking
 their independent PIN lifecycle.
 
-The `fallback` case currently retains a separate failure: rejecting PRT v3 after
-final PIN confirmation leaves the PAM client waiting until its socket timeout.
-The expected recovery and a product fix are being discussed; a timeout is never
-accepted as an authentication denial.
+The `fallback` and `fallback-consent` cases inject generic grant and consent
+rejections at final PIN confirmation. Both require an actual rejection and bound
+the PAM socket wait to ten seconds; a timeout cannot satisfy the negative test.
+After clearing the fault, the existing PIN must restore authentication and online
+SSO, including after restart and FD-store clearing. After the fixture stops,
+the guest checks offline PIN authentication; it does not check offline SSO.
+
+These cases exposed a broker-lock deadlock in the lookup performed by PAM's
+automatic retry. [Himmelblau #2082](https://github.com/himmelblau-idm/himmelblau/pull/2082)
+contains the isolated fix, which is merged into main. This branch is rebased
+on that fix.
 
 ## Request inventory gate
 
@@ -99,15 +101,15 @@ match `request-inventory.json`: hashes of six modules and all **60 HTTP call
 sites**. `coverage-plan.json` maps every site to its scenario, method/path,
 purpose, driver and allowed status. After all guests finish, CI requires every
 runtime witness and writes `request-coverage.json`; missing/stale call sites or
-missing requests fail. This accounts for **50 real-client request shapes and 10
+missing requests fail. This accounts for **49 real-client request shapes and 11
 explicit probes** of private continuations blocked by unsupported prerequisites.
 It is request-shape accountability, not Rust line/branch coverage. Probe attempts
 must never be described as execution of those private client continuations.
 
 The source scanner and plan are adapted from Mittelblau's 0.8.47 inventory and
-reviewed against the Git-pinned checkout.
+reviewed against the published 0.8.48 crate.
 Client upgrades require review of both inventories and policies. The tooling
-also verifies that the standalone protocol client's locked Git source and revision
+also verifies that the standalone protocol client's locked registry source, version and checksum
 match the production client. Backports to branches with a different client or
 daemon socket protocol require an appropriate inventory and driver update.
 
@@ -121,8 +123,9 @@ removed fixture credentials/controls from the shared library. The test-only
 adapter and identity/PKI generation are adapted from the merged Mittelblau
 `9804a7ec8bc65f30ec7becdea3847608b95cce20` test-server/support code. Authentication
 policies use only the public `EntraServer`, `AuthenticationPolicy`, delivery and
-security-key APIs. The production authentication changes are the explicit EmailOTP client pin and
-consumer code-input dispatch; fixture controls never bypass authentication.
+security-key APIs. The production authentication change is EmailOTP code-input dispatch. The broker-lock
+fix from #2082 is already in main. Fixture controls
+never bypass authentication.
 
 Delivery codes and authenticator private keys remain in the disposable guest.
 The server captures HTTP method, query-free path, status, the boolean SAS success outcome,
@@ -156,7 +159,7 @@ variants above. In particular:
 * Native messaging is covered; launching a browser extension is not.
 
 Additional product failures discovered by these tests should be discussed before
-fixing production code. The EmailOTP changes above were explicitly authorized.
+fixing production code. The EmailOTP and broker-lock changes above were explicitly authorized.
 Do not turn an unsupported protocol into a successful stub or add blanket expected
 failures to make CI green.
 
@@ -172,14 +175,44 @@ python3 .github/scripts/test_auth_smoke_protocol.py
 On a disposable x86_64 Linux host with Docker, rootful Podman and cgroup v2:
 
 ```sh
-python3 .github/scripts/package_smoke.py build ubuntu26.04 --authentication
+python3 .github/scripts/package_smoke.py build ubuntu26.04 --authentication || exit $?
+failed=0
 for scenario in $(python3 .github/scripts/auth_smoke_matrix.py); do
   sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04 \
-    --authentication --authentication-scenario "$scenario"
+    --authentication --authentication-scenario "$scenario" || failed=1
 done
+exit "$failed"
 ```
 
 Use `fedora44` for the RPM target. Package builds can take several hours; use a
 fresh checkout for each target. Packages and the CI-only executables are in
 `smoke-artifacts/`; reports are in `smoke-diagnostics/<scenario>/`. Guest scripts
 change system configuration and must never be run directly on a workstation.
+
+## CI duration and dependency landing order
+
+The December 2 hosted run [46956559058](https://github.com/himmelblau-idm/himmelblau/actions/runs/46956559058)
+completed builds and all 112 scenarios on both targets: approximately 106 minutes
+on Ubuntu 26.04 and 129 minutes on Fedora 44, including 17/14 minutes building.
+That leaves more than 230 minutes within the 360-minute job budget. Its final
+witness step failed solely because the runner could not write to root-owned
+reports; the gate now runs with the same privilege as the smoke commands and
+requires a successful build and Podman setup. Cancelled jobs skip the gate.
+These are observed durations, not a guarantee that all independent operation
+timeouts can be exhausted within one job.
+
+Fresh guests intentionally isolate each case, including SDK cases: account
+state, consumed TAPs, delivered factors, injected clocks, TPM material and TLS
+trust must not leak between scenarios. The SDK client uses the same published
+libhimmelblau 0.8.48 registry source/checksum as production. The test-only
+Mittelblau pin still depends on [Mittelblau #4](https://github.com/himmelblau-idm/mittelblau/pull/4);
+merge/release that fix and replace the pin with its published version before
+landing this PR. No released version containing that fix exists yet.
+
+The broker signed-password test uses a working password, verifies password plus
+TOTP with required MFA, then checks the explicit rejection of the unsupported
+signed password grant. Since Mittelblau does not implement that grant, this is
+not evidence of MFA-policy enforcement inside the grant. MFA session-expiry
+cases submit a factor valid at the advanced server time, require a new HTTP 400
+EndAuth rejection and its exact SDK error, and verify a fresh session succeeds
+at that same server time. HTTP 200 invalid-code responses cannot satisfy expiry.
