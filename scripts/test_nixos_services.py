@@ -929,6 +929,16 @@ class NixosServiceTests(unittest.TestCase):
         self.assertEqual(daemon["Service"]["SupplementaryGroups"], "custom-tss")
         self.assertEqual(daemon["Service"]["DeviceAllow"], "char-tpm rw")
 
+    def test_disabled_login_keeps_broker_but_omits_all_pam_and_nss_rules(self):
+        self.assertEqual(self.evaluated["loginIntegration"]["nss"], ["himmelblau"])
+        evaluated = evaluate(loginIntegration="disabled", tryUnseal=True)
+        self.assertEqual(evaluated["loginIntegration"]["nss"], [])
+        for service in evaluated["loginIntegration"]["pam"].values():
+            for rules in service.values():
+                self.assertFalse(any(name.startswith("himmelblau") for name in rules))
+        self.assertIn("himmelblaud.service", evaluated["units"])
+        self.assertIn("himmelblau-broker.service", evaluated["userUnits"])
+
     def test_try_unseal_rule_uses_the_pam_module(self):
         self.assertNotIn("himmelblau-unseal", self.evaluated["pamLoginAuthModules"])
         modules = evaluate(tryUnseal=True)["pamLoginAuthModules"]

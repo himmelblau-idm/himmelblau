@@ -41,7 +41,9 @@ use himmelblau::{ConfidentialClientApplication, UserToken};
 use himmelblau_unix_common::auth::{authenticate_async, SimpleMessagePrinter};
 use himmelblau_unix_common::auth_handle_mfa_resp;
 use himmelblau_unix_common::client::call_daemon;
-use himmelblau_unix_common::config::{parse_ttl_to_seconds, split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{
+    parse_ttl_to_seconds, split_username, HimmelblauConfig, LoginIntegration,
+};
 use himmelblau_unix_common::constants::{
     CONFIDENTIAL_CLIENT_CERT_KEY_TAG, CONFIDENTIAL_CLIENT_CERT_TAG, CONFIDENTIAL_CLIENT_SECRET_TAG,
     DEFAULT_APP_ID, DEFAULT_CONFIG_PATH, DEFAULT_HSM_PIN_PATH_ENC, DEFAULT_ODC_PROVIDER,
@@ -2068,6 +2070,17 @@ async fn main() -> ExitCode {
             try_unseal,
         } => {
             trace!("Configuring pam_himmelblau ...");
+            let cfg = match HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    error!("Failed to read configuration: {}", err);
+                    return ExitCode::FAILURE;
+                }
+            };
+            if cfg.get_login_integration() == LoginIntegration::Disabled {
+                error!("PAM configuration refused: login_integration = disabled");
+                return ExitCode::FAILURE;
+            }
             if really && unsafe { libc::geteuid() } != 0 {
                 error!("This command must be run as root.");
                 return ExitCode::FAILURE;
@@ -2505,6 +2518,7 @@ async fn main() -> ExitCode {
                 }
             };
 
+            println!("login integration: {:?}", cfg.get_login_integration());
             let req = ClientRequest::Status;
 
             let spath = PathBuf::from(cfg.get_socket_path());

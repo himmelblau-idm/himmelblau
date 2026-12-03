@@ -68,6 +68,12 @@ pub enum JoinType {
     Register,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum LoginIntegration {
+    Integrated,
+    Disabled,
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum IpVersionSelection {
     Both,
@@ -1452,6 +1458,25 @@ mod tests {
         let temp_file = create_temp_config(invalid);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
         assert_eq!(config.get_initgroups_mode(), InitgroupsMode::Named);
+    }
+
+    #[test]
+    fn test_get_login_integration() {
+        for (value, expected) in [
+            ("integrated", LoginIntegration::Integrated),
+            ("disabled", LoginIntegration::Disabled),
+            ("DISABLED", LoginIntegration::Disabled),
+            ("invalid", LoginIntegration::Integrated),
+        ] {
+            let path = create_temp_config(&format!("[global]\nlogin_integration = {value}\n"));
+            let cfg = HimmelblauConfig::new(Some(&path)).unwrap();
+            assert_eq!(cfg.get_login_integration(), expected);
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(
+            create_empty_config().get_login_integration(),
+            LoginIntegration::Integrated
+        );
     }
 
     #[test]

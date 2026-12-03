@@ -64,7 +64,7 @@ use himmelblau::error::MsalError;
 use himmelblau::{AuthOption, PublicClientApplication};
 use himmelblau_unix_common::auth_handle_mfa_resp;
 use himmelblau_unix_common::client_sync::{should_skip_daemon_call, DaemonClientBlocking};
-use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{split_username, HimmelblauConfig, LoginIntegration};
 use himmelblau_unix_common::constants::BROKER_APP_ID;
 use himmelblau_unix_common::constants::DEFAULT_CONFIG_PATH;
 use himmelblau_unix_common::hello_pin_complexity::is_simple_pin;
@@ -100,7 +100,16 @@ use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 
 pub fn get_cfg() -> Result<HimmelblauConfig, PamResultCode> {
-    HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)).map_err(|_| PamResultCode::PAM_SERVICE_ERR)
+    let cfg = HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH))
+        .map_err(|_| PamResultCode::PAM_SERVICE_ERR)?;
+    login_config(cfg)
+}
+
+fn login_config(cfg: HimmelblauConfig) -> Result<HimmelblauConfig, PamResultCode> {
+    if cfg.get_login_integration() == LoginIntegration::Disabled {
+        return Err(PamResultCode::PAM_IGNORE);
+    }
+    Ok(cfg)
 }
 
 /// Checks if the given host string represents a loopback address.
@@ -1295,6 +1304,19 @@ impl PamHooks for PamKanidm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_login_ignores_pam_without_contacting_the_daemon() -> Result<(), String> {
+        let path = std::env::temp_dir().join(format!("himmelblau-no-login-{}", std::process::id()));
+        let mut cfg = HimmelblauConfig::new(path.to_str())?;
+        cfg.set("global", "login_integration", "disabled");
+        cfg.set("global", "socket_path", "/nonexistent/himmelblau/socket");
+        assert_eq!(login_config(cfg).err(), Some(PamResultCode::PAM_IGNORE));
+        let mut cfg = HimmelblauConfig::new(path.to_str())?;
+        cfg.set("global", "login_integration", "integrated");
+        assert!(login_config(cfg).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn test_should_capture_keyring_secret_pin_prompts() {

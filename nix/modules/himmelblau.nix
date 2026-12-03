@@ -6,6 +6,7 @@
 }:
 let
   cfg = config.services.himmelblau;
+  loginEnabled = cfg.settings.login_integration != "disabled";
   mayUseLocalTpmDevice = (
       cfg.settings.tpm_tcti_name == null
       || cfg.settings.tpm_tcti_name == "device"
@@ -241,13 +242,13 @@ in
     services.dbus.packages = [ cfg.brokerPackage ];
 
     # Add himmelblau to the list of name services to lookup users/groups
-    system.nssModules = [ cfg.nssPackage ];
-    system.nssDatabases.passwd = lib.mkOrder 1501 [ "himmelblau" ]; # will be merged with entries from other modules
-    system.nssDatabases.group = lib.mkOrder 1501 [ "himmelblau" ]; # will be merged with entries from other modules
-    system.nssDatabases.shadow = lib.mkOrder 1501 [ "himmelblau" ]; # will be merged with entries from other modules
+    system.nssModules = lib.mkIf loginEnabled [ cfg.nssPackage ];
+    system.nssDatabases.passwd = lib.mkIf loginEnabled (lib.mkOrder 1501 [ "himmelblau" ]); # will be merged with entries from other modules
+    system.nssDatabases.group = lib.mkIf loginEnabled (lib.mkOrder 1501 [ "himmelblau" ]); # will be merged with entries from other modules
+    system.nssDatabases.shadow = lib.mkIf loginEnabled (lib.mkOrder 1501 [ "himmelblau" ]); # will be merged with entries from other modules
 
     # Add entries for authenticating users via pam
-    security.pam.services =
+    security.pam.services = lib.mkIf loginEnabled (
       let
         genServiceCfg = service: {
           rules =
@@ -304,7 +305,8 @@ in
           ++ lib.optional config.security.polkit.enable "polkit-1"
           ++ lib.optional config.services.sshd.enable "sshd";
       in
-      lib.genAttrs services genServiceCfg;
+      lib.genAttrs services genServiceCfg
+    );
 
     systemd.user.services.himmelblau-broker = {
       description = "Himmelblau Authentication Broker";

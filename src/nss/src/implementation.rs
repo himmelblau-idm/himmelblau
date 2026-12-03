@@ -10,7 +10,7 @@
 use himmelblau_unix_common::client_sync::{
     should_skip_daemon_call as daemon_is_starting, DaemonClientBlocking,
 };
-use himmelblau_unix_common::config::HimmelblauConfig;
+use himmelblau_unix_common::config::{HimmelblauConfig, LoginIntegration};
 use himmelblau_unix_common::constants::{DEFAULT_CONFIG_PATH, NSS_CACHE};
 use himmelblau_unix_common::idprovider::interface::Id;
 use himmelblau_unix_common::nss_cache::{Mode, NssCache};
@@ -130,6 +130,9 @@ impl PasswdHooks for HimmelblauPasswd {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::Success(Vec::new());
+        }
         let req = ClientRequest::NssAccounts;
 
         let nss_cache = try_nss_cache!();
@@ -182,6 +185,9 @@ impl PasswdHooks for HimmelblauPasswd {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::NotFound;
+        }
         let req = ClientRequest::NssAccountByUid(uid);
 
         let nss_cache = try_nss_cache!();
@@ -223,6 +229,9 @@ impl PasswdHooks for HimmelblauPasswd {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::NotFound;
+        }
 
         // Check if this is a mapped local user or a UPN mapped to a local user.
         // We still need to handle these lookups (not return NotFound), but we
@@ -309,6 +318,9 @@ impl GroupHooks for HimmelblauGroup {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::Success(Vec::new());
+        }
         let req = ClientRequest::NssGroups;
         let mut daemon_client = match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
             Ok(dc) => dc,
@@ -349,6 +361,9 @@ impl GroupHooks for HimmelblauGroup {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::NotFound;
+        }
         let req = ClientRequest::NssGroupByGid(gid);
         let mut daemon_client = match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
             Ok(dc) => dc,
@@ -387,6 +402,9 @@ impl GroupHooks for HimmelblauGroup {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::NotFound;
+        }
         // Don't let fake primary groups shadow local groups
         if is_local_group(&cfg.map_upn_to_name(&name)) {
             return Response::NotFound;
@@ -679,6 +697,9 @@ pub unsafe extern "C" fn _nss_himmelblau_initgroups_dyn(
         Ok(c) => c,
         Err(_) => return NSS_STATUS_UNAVAIL,
     };
+    if cfg.get_login_integration() == LoginIntegration::Disabled {
+        return NSS_STATUS_NOTFOUND;
+    }
 
     let user_map = UserMap::new(&cfg.get_user_map_file());
     let account_id = match user_map.get_upn_from_local(c_user) {
@@ -753,6 +774,9 @@ impl ShadowHooks for HimmelblauShadow {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::Success(Vec::new());
+        }
         let req = ClientRequest::NssAccounts;
 
         let nss_cache = try_nss_cache!();
@@ -851,6 +875,9 @@ impl ShadowHooks for HimmelblauShadow {
                 return Response::Unavail;
             }
         };
+        if cfg.get_login_integration() == LoginIntegration::Disabled {
+            return Response::NotFound;
+        }
 
         // Handle user mapping just like passwd lookup
         let user_map = UserMap::new(&cfg.get_user_map_file());
