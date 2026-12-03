@@ -167,8 +167,8 @@ async fn request_federation_provider(
 ) -> Result<(String, String, String), MsalError> {
     let request_timeout = Duration::from_secs(request_timeout_secs);
     let connect_timeout = std::cmp::min(request_timeout / 2, Duration::from_secs(3));
-    let client = reqwest::Client::builder()
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
+    let client = himmelblau_http::client_builder()
+        .map_err(|e| MsalError::RequestFailed(e.to_string()))?
         .connect_timeout(connect_timeout)
         .timeout(request_timeout)
         .build()

@@ -18,6 +18,7 @@ name = "aad-tool"
 path = "src/main.rs"
 
 [dependencies]
+himmelblau-http.workspace = true
 himmelblau_unix_common = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

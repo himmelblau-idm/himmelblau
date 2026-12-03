@@ -1,0 +1,19 @@
+[package]
+name = "himmelblau-http"
+description = "Post-quantum HTTPS transport policy for Himmelblau"
+version.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls-platform-verifier = ">=0.6, <0.8"
+
+[dev-dependencies]
+openssl = "0.10.75"
+rustls = { version = "0.23.46", default-features = false, features = ["tls12"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

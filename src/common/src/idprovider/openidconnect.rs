@@ -1987,7 +1987,11 @@ impl OidcApplication {
             };
 
             let request_timeout = config.lock().await.get_request_timeout();
-            let http_client = reqwest::ClientBuilder::new()
+            let http_client = himmelblau_http::client_builder()
+                .map_err(|e| {
+                    error!(?e, "Failed to configure post-quantum TLS for OIDC");
+                    IdpError::BadRequest
+                })?
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(request_timeout / 2))
                 .timeout(std::time::Duration::from_secs(request_timeout))

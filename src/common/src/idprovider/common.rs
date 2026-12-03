@@ -54,15 +54,14 @@ pub(crate) fn oidc_issuer_matches(configured: &str, reported: Option<&str>) -> b
 pub(crate) fn build_online_probe_client(
     request_timeout_secs: u64,
     redirect_policy: reqwest::redirect::Policy,
-) -> Result<reqwest::Client, reqwest::Error> {
+) -> anyhow::Result<reqwest::Client> {
     let request_timeout = Duration::from_secs(request_timeout_secs);
     let connect_timeout = std::cmp::min(request_timeout / 2, Duration::from_secs(3));
-    reqwest::Client::builder()
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
+    Ok(himmelblau_http::client_builder()?
         .redirect(redirect_policy)
         .connect_timeout(connect_timeout)
         .timeout(request_timeout)
-        .build()
+        .build()?)
 }
 
 pub fn flip_displayname_comma(name: &str) -> String {

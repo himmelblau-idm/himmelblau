@@ -9,6 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+himmelblau-http.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 axum = { version = "0.8.6", features = ["ws"] }

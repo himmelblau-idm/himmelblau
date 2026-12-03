@@ -159,7 +159,11 @@ impl OidcRouter {
         let configured_device_endpoint = cfg.get_oidc_device_authorization_endpoint();
         let request_timeout = Duration::from_secs(cfg.get_request_timeout());
         drop(cfg);
-        let client = match reqwest::Client::builder()
+        let Ok(builder) = himmelblau_http::client_builder() else {
+            *selection = Selection::Failed;
+            return;
+        };
+        let client = match builder
             .redirect(reqwest::redirect::Policy::none())
             .timeout(request_timeout)
             .connect_timeout(request_timeout.min(Duration::from_secs(3)))

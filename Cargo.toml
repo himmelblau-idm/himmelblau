@@ -1,5 +1,6 @@
 [workspace]
 members = [
+	"src/http",
 	"src/daemon",
 	"src/cli",
 	"src/common",
@@ -23,6 +24,7 @@ members = [
 	"src/overrides/chrono/0.4.45",
 ]
 default-members = [
+	"src/http",
 	"src/daemon",
 	"src/cli",
 	"src/common",
@@ -146,6 +148,7 @@ homepage = "https://github.com/himmelblau-idm/himmelblau"
 repository = "https://github.com/himmelblau-idm/himmelblau"
 
 [workspace.dependencies]
+himmelblau-http = { path = "src/http" }
 libc = "^0.2.186"
 pkg-config = "^0.3.33"
 lazy_static = "^1.4.0"
@@ -156,7 +159,7 @@ tracing = "^0.1.37"
 himmelblau_unix_common = { path = "src/common" }
 libhimmelblau = { version = "0.8.47", features = ["broker", "changepassword", "on_behalf_of", "mfa_method_selection", "optional_mfa", "intune_portal_vers_selection", "redirect_uri", "pop_support", "ipvers", "set_timeout"] }
 clap = { version = "^4.6", features = ["derive", "env"] }
-reqwest = { version = "^0.13.1", features = ["json"] }
+reqwest = { version = "^0.13.1", features = ["json", "rustls"] }
 okta = { package = "okta-auth-rs", version = "8.0.1003" }
 anyhow = "^1.0.102"
 tokio = { version = "^1.52.2", features = ["rt", "macros", "sync", "time", "net", "io-util", "signal", "rt-multi-thread"] }
