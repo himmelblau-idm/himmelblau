@@ -215,11 +215,13 @@ mod tests {
         let resolver = setup_resolver().await;
         resolver
             .reload_nxset(
-                [("local-user".to_string(), 2100)].into_iter(),
+                [("local-user".to_string(), 1000)].into_iter(),
                 [("local-group".to_string(), 2200)].into_iter(),
             )
             .await;
         let mut token = test_token();
+        token.groups[0].gidnumber = 1000;
+        token.groups[0].uuid = uuid::uuid!("178d0231-deef-4e04-b04c-e259985db84d");
         let mut blocked = token.groups[0].clone();
         blocked.name = "another-entra-group".to_string();
         blocked.spn = blocked.name.clone();
@@ -230,9 +232,9 @@ mod tests {
             .set_cache_usertoken(&mut token, false)
             .await
             .unwrap();
-        assert!(resolver.get_nssgroup_gid(2100).await.unwrap().is_some());
+        assert!(resolver.get_nssgroup_gid(1000).await.unwrap().is_some());
         assert!(resolver.get_nssgroup_gid(2200).await.unwrap().is_none());
-        assert!(resolver.check_nxset(None, Some(2100)).await);
+        assert!(resolver.check_nxset(None, Some(1000)).await);
         assert!(resolver.check_nxset(None, Some(2200)).await);
         let nxset = resolver.nxset.lock().await;
         assert!(Resolver::<OfflineFallbackProvider>::excluded(
