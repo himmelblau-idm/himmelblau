@@ -149,6 +149,7 @@ impl Graph {
     pub fn new() -> Result<Self> {
         Ok(Self {
             http: Client::builder()
+                .min_tls_version(reqwest::tls::Version::TLS_1_3)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(300))
                 .build()?,

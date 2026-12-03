@@ -518,3 +518,21 @@ please see [`DEVELOPER-BUILDS.md`](./DEVELOPER-BUILDS.md) in this repository.
 
 > 🚨 **Note:** Developer builds enable sensitive authentication traffic to be proxied for debugging.
 > They are **never** intended for production environments.
+
+## TLS requirements
+
+HTTPS connections made by the Entra discovery, online probe, and Microsoft
+Graph HTTP clients constructed in this repository require TLS 1.3 or newer.
+Servers and TLS-inspecting proxies that support only TLS 1.2 or older will fail to connect; upgrade them
+before deploying this change. Certificate verification remains enabled in normal
+builds.
+
+TLS 1.3 is a migration baseline, not a guarantee of post-quantum protection.
+Hybrid post-quantum key exchange additionally requires support in the client's
+TLS backend and the contacted endpoint, and must be verified separately.
+
+Authentication, discovery, Graph, and Intune connections created by libhimmelblau
+also require a libhimmelblau release that enforces this baseline.
+
+This requirement does not configure external browsers or other applications
+using the broker.

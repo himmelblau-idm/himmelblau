@@ -80,7 +80,9 @@ pub(crate) struct CliGraph {
 impl CliGraph {
     pub(crate) async fn new(graph: &Graph) -> Result<CliGraph> {
         Ok(CliGraph {
-            client: Client::new(),
+            client: Client::builder()
+                .min_tls_version(reqwest::tls::Version::TLS_1_3)
+                .build()?,
             graph_url: graph.graph_url().await.map_err(|e| anyhow!(e))?,
         })
     }
