@@ -10,7 +10,7 @@ import tempfile
 import uuid
 import hashlib
 
-# Security maintenance sets these before any untrusted code runs.
+# Optional container execution for the standalone review CLI.
 CONTAINER_IMAGE = None
 PROVIDER_ENV = None
 CONTAINER_RUNTIME = "docker"

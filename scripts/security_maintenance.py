@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare private security fixes locally; release only after explicit approval.
 
-Run from a dedicated, confidential VM. Never use a public CI runner.
+Run locally on your laptop or workstation. Never use a public CI runner.
 The workspace and provider logs contain unpublished vulnerabilities.
 """
 import argparse
@@ -13,8 +13,6 @@ import subprocess
 import sys
 import time
 import fcntl
-
-import ai_review
 
 from ai_review import agent, clean, commit, git, review, run_tests
 
@@ -629,9 +627,6 @@ def main():
     p.add_argument("--review-cli")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--ci", action="append", help="Local CI command, repeatable")
-    p.add_argument("--agent-image", help="Prebuilt confidential tooling container image (required for prepare)")
-    p.add_argument("--provider-env", type=Path, help="Private env file containing only provider credentials")
-    p.add_argument("--container-runtime", choices=["docker", "podman"], default="docker")
     p.add_argument("--ci-plan", type=Path, help="JSON object mapping each branch to its complete local CI command list")
     p.add_argument("--host", help="Hosting advisory GHSA ID")
     p.add_argument("--advisory", action="append",
@@ -666,15 +661,6 @@ def main():
     journal = root / "batch.json"
     state = json.loads(journal.read_text()) if journal.exists() else {}
     if a.action == "prepare":
-        if not a.agent_image:
-            p.error("prepare requires --agent-image; agents and tests must run in containers")
-        ai_review.CONTAINER_IMAGE = a.agent_image
-        ai_review.CONTAINER_RUNTIME = a.container_runtime
-        if a.provider_env:
-            a.provider_env = a.provider_env.expanduser().resolve()
-            if a.provider_env.stat().st_mode & 0o077:
-                raise RuntimeError("Provider env file must be private (chmod 600)")
-        ai_review.PROVIDER_ENV = a.provider_env
         if "release" in state:
             raise RuntimeError("Disclosure started; do not modify this batch")
         if not a.ci:
@@ -682,7 +668,7 @@ def main():
                     "cargo clippy --all-features", "cargo test",
                     "make test-hsm-pin-init", "make test-build-options",
                     "cargo deny --all-features check licenses", "cargo vet --locked"]
-        print("Use a confidential provider and isolated environment. Default CI is a subset;")
+        print("Use a confidential provider. Default CI is a subset;")
         print("supply the complete branch-specific local CI commands via --ci.")
         prepare(a, root, state, journal)
     elif a.action == "status":

@@ -6,58 +6,50 @@ synthetic advisories, fake providers and local bare Git repositories.
 
 ## Environment
 
-Use a dedicated confidential Linux machine with Python 3, Git, GitHub CLI and
-Docker or Podman. Authenticate `gh` on the orchestrator only. The account needs
-repository security advisory write access and permission to create temporary
-forks. Git HTTPS authentication must also work for cloning and private pushes.
-Never put the workspace inside a public checkout or upload `batch.json`.
+Run in your existing laptop, workstation or development container environment
+with Python 3, Git, GitHub CLI, Codex (or OpenCode), Rust, the project's native
+build dependencies and the tools required by your CI commands installed.
+Authenticate `gh` and the selected AI CLI normally in that environment. The
+GitHub account needs repository security advisory write access and permission
+to create temporary forks. Git HTTPS authentication must also work for cloning
+and private pushes.
 
-Preparation requires `--agent-image IMAGE`. Build and inspect a trusted Linux
-image containing Git, the selected Codex/OpenCode CLI, Rust, the project's native
-build dependencies and every local test tool. Pull/build this image beforehand:
-the runtime uses `--pull=never`. Configure writable Cargo/Rust caches in `/tmp`,
-or include pre-populated caches and offline dependencies in the image. `/tmp`
-is mounted `exec` (along with `nosuid` and `nodev`) because those caches and
-provider helpers run from there. Test containers have no network; install/fetch
-dependencies in advance. Container HOME is `/tmp/home`, created at start on
-that tmpfs; image binaries must be accessible to the host user's UID.
-Do not bake GitHub credentials, release keys or personal home directories into
-this image. Provider CLI paths passed with `--ai-cli`/`--review-cli` refer to paths
-inside the image.
+Agents and test commands run directly in this environment; the workflow does
+not launch additional containers or require an image or credential file.
+The AI CLI uses its existing login/configuration (`HOME` and `CODEX_HOME` are
+preserved). Provider environment variables are passed through, while GitHub,
+AWS, SSH and other unrelated secrets are filtered from the agent environment.
+Tests use the current environment and can access the network and installed
+dependencies. Codex retains its own workspace sandbox.
 
-Supply provider-only credentials in a chmod 600 env file with `--provider-env`.
-It is passed only to agent containers. Use a provider configuration that works
-noninteractively from environment variables; do not mount your personal home.
-Agent containers can contact the configured AI service, so use an approved
-confidential provider. Network access is not restricted to a provider allowlist;
-configure an external egress policy if required by your environment.
-
-Containers mount only the branch checkout and a temporary response directory.
-A mount path containing a comma is rejected. Git metadata is read-only,
-capabilities are dropped, privilege escalation is disabled, and the image
-filesystem is read-only. Inside this container, Codex is started with
-`--dangerously-bypass-approvals-and-sandbox` because it cannot build its own
-sandbox after the capability drop; that does not relax the container limits.
-Tests receive neither provider credentials nor network access. The Docker
-socket, orchestrator home, batch journal and other branch checkouts are not
-mounted. The container runtime and image are trusted; this is not protection
-against a container runtime escape.
-
-`ai_review.py` uses the same container options. Without `--agent-image` it runs
-on the host, and the agent process receives only an allowlisted environment:
-`PATH`, `HOME`, locale, CA certificate paths, and the provider variables the
-CLIs read. GitHub tokens, `AWS_*`, `NPM_TOKEN`, `CARGO_REGISTRY_TOKEN`, and
-`SSH_*` are not passed through.
+The workspace contains unpublished vulnerabilities. Keep it outside public
+checkouts and do not upload `batch.json`.
 
 ## Prepare and inspect
 
+To prepare all open advisories as one batch, run from the repository root:
+
+```sh
+make security-maintenance
+```
+
+This uses `~/security-batch` and your installed, authenticated Codex CLI. It
+prompts you to confirm the complete advisory set before processing both
+branches. Rerun the same command to resume the batch. To change the workspace:
+
+```sh
+make security-maintenance SECURITY_WORKSPACE=/path/to/security-batch
+```
+
+The target runs preparation only; release and publication are separate steps.
+For a selected batch, a different provider or a custom CI plan, invoke the
+script directly:
+
 ```sh
 python3 scripts/security_maintenance.py prepare \
-  --workspace ~/private/security-batch \
-  --agent-image security-tooling:local \
-  --provider-env ~/private/provider.env \
+  --workspace ~/security-batch \
   --advisory GHSA-xxxx-xxxx-xxxx \
-  --ci-plan ~/private/security-ci.json
+  --ci-plan ~/security-ci.json
 ```
 
 The optional JSON CI plan maps **both** branch names to nonempty arrays of
@@ -176,9 +168,9 @@ python3 scripts/ai_review.py --base main --tool codex --test 'cargo test'
 ```
 
 This runs locally and commits corrections without pushing. Use a dedicated
-checkout. The same optional `--agent-image`, `--provider-env` and
-`--container-runtime` options enable container execution. The round limit must
-be positive; exhaustion leaves corrections for inspection and returns failure.
+checkout. The standalone review CLI also supports optional container execution
+with `--agent-image`, `--provider-env` and `--container-runtime`. The round
+limit must be positive; exhaustion leaves corrections for inspection and returns failure.
 
 ## Automated validation
 
@@ -188,8 +180,8 @@ SECURITY_CONTAINER_TEST_IMAGE=your-python3-image \
   PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_security_maintenance.py
 ```
 
-The second command also executes the container boundary test against a real
-local image containing Python 3. Neither command accesses real advisories or
+The second command also checks the standalone review CLI's optional container
+execution against a real local image containing Python 3. Neither command accesses real advisories or
 calls a live AI service. Tests cover the complete synthetic lifecycle, actual
 local pushes, retries, partial failure, blocked checkpoints, review convergence,
 provider protocols and container arguments. Manual validation must still cover

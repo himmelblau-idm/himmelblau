@@ -315,11 +315,42 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Another process', result.stderr)
 
-    def test_cli_requires_container_and_valid_plan(self):
+    def test_cli_prepares_all_advisories_in_current_environment(self):
+        self.add_report(OTHER)
+        cli = self.root / 'fake-ai'
+        cli.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+assert os.environ['HOME'] == os.environ['CODEX_HOME']
+assert pathlib.Path(os.environ['CODEX_HOME'], 'auth.json').read_text() == 'existing login'
+prompt = sys.stdin.read()
+result = ({'status': 'unaffected', 'explanation': 'synthetic evidence'}
+          if 'Report data:' in prompt else {'remaining': []})
+pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(result))
+''')
+        cli.chmod(0o700)
+        auth = self.root / 'existing-codex-home'
+        auth.mkdir()
+        (auth / 'auth.json').write_text('existing login')
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        with patch.object(sys, 'argv', ['security_maintenance.py', 'prepare',
+                '--workspace', str(self.root), '--ai-cli', str(cli),
+                '--review-cli', str(cli), '--ci', 'true']), \
+             patch.object(sys.stdin, 'isatty', return_value=True), \
+             patch('builtins.input', return_value='PREPARE ' + ' '.join(sorted(self.current))), \
+             patch.dict(os.environ, {'HOME': str(auth), 'CODEX_HOME': str(auth)}), \
+             patch.object(sm, 'checkout', side_effect=lambda root, branch: root / branch):
+            sm.main()
+        state = json.loads(self.journal.read_text())
+        self.assertEqual(set(state['reports']), {KEY, OTHER})
+        for branch in sm.BRANCHES:
+            job = state['branches'][branch]
+            self.assertEqual(set(job['results']), {KEY, OTHER})
+            self.assertTrue(all(r['status'] == 'unaffected' for r in job['results'].values()))
+            self.assertEqual(job['tested'], ar.git(self.root / branch, 'rev-parse', 'HEAD'))
+
+    def test_cli_requires_valid_plan(self):
         command = [sys.executable, str(Path(sm.__file__)), '--workspace', str(self.root)]
-        result = subprocess.run(command, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('requires --agent-image', result.stderr)
         plan = self.root / 'plan.json'
         plan.write_text('{"main": []}')
         result = subprocess.run(command + ['--ci-plan', str(plan)], capture_output=True, text=True)

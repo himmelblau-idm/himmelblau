@@ -96,6 +96,13 @@ test-cargo-vet-review: ## Run offline cargo-vet review assistant regressions
 test-build-options: ## Run isolated package and configuration generator regressions
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_daemon_packaging.py scripts/test_gen_dockerfiles.py scripts/test_gen_dockerfiles_orchestrator.py scripts/test_orchestrator_config_options.py
 
+SECURITY_WORKSPACE ?= $(HOME)/security-batch
+
+.PHONY: security-maintenance
+security-maintenance: ## Prepare fixes for all open security advisories on both branches
+	python3 scripts/security_maintenance.py prepare \
+		--workspace "$(SECURITY_WORKSPACE)"
+
 test-selinux: ## Test the SELinux policy to ensure it builds
 	./scripts/test_selinux_policy.py --fix -v --distros rocky8,rocky9,rocky10,fedora43,fedora44,fedora45,tumbleweed,sle16
 
