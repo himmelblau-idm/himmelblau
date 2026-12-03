@@ -349,6 +349,8 @@ def authenticate_profile(profile, negatives=True):
         rejection=('voice', method) if profile.get('denied') and method.startswith('TwoWayVoice') else None)
     assert_factor_witnesses(requests(), profile, attempt_start=mark)
     if profile.get('denied'):
+        if method.startswith('TwoWayVoice'):
+            assert_rejection_witnesses(requests()[mark:], 'voice', method)
         assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}, 'denied call reached enrollment'
 
 

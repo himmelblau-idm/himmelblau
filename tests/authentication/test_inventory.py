@@ -44,5 +44,19 @@ class InventoryTests(unittest.TestCase):
         rows = self.scan('fn f() { map.get(key); client.get(url).send(); }\n#[cfg(test)]\nmod tests { fn t(){client.post(url).send();} }')
         self.assertEqual([row['id'] for row in rows], ['auth::f:GET:1'])
 
+    def test_split_request_builder_is_counted_once_at_its_http_method(self):
+        rows = self.scan('''fn authorize() {
+            let mut req = self.client().get(url).header("User-Agent", "");
+            if signed { req = req.header("credential", value); }
+            let response = req.send().await?;
+        }''')
+        self.assertEqual([row['id'] for row in rows], ['auth::authorize:GET:1'])
+
+    def test_unrelated_or_other_function_send_does_not_turn_lookup_into_http(self):
+        self.assertEqual(self.scan('''fn f() {
+            let req = map.get(key); other.send().await;
+        }
+        fn g() { req.send().await; }'''), [])
+
 if __name__ == '__main__':
     unittest.main()

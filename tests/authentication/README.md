@@ -98,14 +98,16 @@ on that fix.
 ## Request inventory gate
 
 The build scans the actual downloaded libhimmelblau source and requires it to
-match `request-inventory.json`: hashes of six modules and all **60 HTTP call
+match `request-inventory.json`: hashes of six modules and all **61 HTTP call
 sites**. `coverage-plan.json` maps every site to its scenario, method/path,
 purpose, driver and allowed status. After all guests finish, CI requires every
 runtime witness and writes `request-coverage.json`; missing/stale call sites or
-missing requests fail. This accounts for **49 real-client request shapes and 11
+missing requests fail. This accounts for **50 real-client request shapes and 11
 explicit probes** of private continuations blocked by unsupported prerequisites.
 It is request-shape accountability, not Rust line/branch coverage. Probe attempts
 must never be described as execution of those private client continuations.
+
+The scanner includes builders stored in a local variable and sent in a later statement, including conditional credential headers on broker authorization.
 
 The source scanner and plan are adapted from Mittelblau's 0.8.47 inventory and
 reviewed against the published 0.8.48 crate.

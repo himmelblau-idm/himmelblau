@@ -20,6 +20,25 @@ use kanidm_hsm_crypto::{
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+fn authorization_code(location: &str) -> Result<String> {
+    let callback = url::Url::parse(location)?;
+    ensure!(
+        callback.origin().ascii_serialization() == "https://example.test"
+            && callback.path() == "/callback"
+            && callback.fragment().is_none()
+            && callback.username().is_empty()
+            && callback.password().is_none(),
+        "unexpected cookie callback"
+    );
+    let pairs: Vec<_> = callback.query_pairs().collect();
+    let codes: Vec<_> = pairs.iter().filter(|(key, _)| key == "code").collect();
+    ensure!(
+        !pairs.iter().any(|(key, _)| key == "error") && codes.len() == 1 && !codes[0].1.is_empty(),
+        "cookie callback missing unique code or returned OAuth error"
+    );
+    Ok(codes[0].1.to_string())
+}
+
 pub async fn run(directory: &Path) -> Result<()> {
     let mut tpm = BoxedDynTpm::new(SoftTpm::new());
     let auth = AuthValue::generate().map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -143,9 +162,16 @@ pub async fn run(directory: &Path) -> Result<()> {
         .send()
         .await?;
     ensure!(
-        response.status().is_redirection(),
+        response.status() == reqwest::StatusCode::FOUND,
         "browser cookie proof rejected"
     );
+    authorization_code(
+        response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .context("missing cookie callback")?
+            .to_str()?,
+    )?;
     let drs = himmelblau::discovery::Services::new(
         enrollment
             .access_token
@@ -337,10 +363,11 @@ async fn graph(token: &himmelblau::auth::UserToken) -> Result<()> {
             == OID,
         "wrong Graph user"
     );
-    graph
-        .request_user_exact(bearer, OID)
-        .await
-        .map_err(client_error)?;
+    ensure!(
+        matches!(graph.request_user_exact(bearer, OID).await.map_err(client_error)?,
+        himmelblau::graph::ExactUserLookup::Found(user) if user.id == OID),
+        "exact Graph lookup lost the known user"
+    );
     ensure!(
         matches!(
             graph
@@ -352,17 +379,23 @@ async fn graph(token: &himmelblau::auth::UserToken) -> Result<()> {
         "unknown user was fabricated"
     );
     ensure!(
-        !graph
+        graph
             .request_user_groups(bearer)
             .await
             .map_err(client_error)?
-            .is_empty(),
-        "paginated membership empty"
+            .iter()
+            .any(|group| group.id == GROUP),
+        "paginated membership lost allowed group"
     );
-    graph
-        .request_user_groups_by_user_id(bearer, OID)
-        .await
-        .map_err(client_error)?;
+    ensure!(
+        graph
+            .request_user_groups_by_user_id(bearer, OID)
+            .await
+            .map_err(client_error)?
+            .iter()
+            .any(|group| group.id == GROUP),
+        "by-ID paginated membership lost allowed group"
+    );
     // The published helper is unused by Himmelblau's normal membership path.
     // Tolerate only its reported collection-decoding defect; still validate the
     // real collection below and reject every other client failure.
@@ -563,4 +596,29 @@ pub async fn rejections() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cookie_callback_requires_the_exact_destination_and_one_real_code() -> Result<()> {
+        assert_eq!(
+            authorization_code("https://example.test/callback?code=accepted&state=ci")?,
+            "accepted"
+        );
+        for location in [
+            "https://example.test/callback?error=access_denied",
+            "https://example.test/callback?code=valid&error=access_denied",
+            "https://example.test/callback?code=",
+            "https://example.test/callback?code=one&code=two",
+            "https://example.test/other?code=valid",
+            "https://attacker.test/callback?code=valid",
+            "https://example.test/callback?code=valid#fragment",
+            "https://user@example.test/callback?code=valid",
+        ] {
+            assert!(authorization_code(location).is_err(), "accepted {location}");
+        }
+        Ok(())
+    }
 }

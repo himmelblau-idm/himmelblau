@@ -37,12 +37,26 @@ def inventory(source):
             if found:
                 function = found[1]
             for match in re.finditer(r'\.(get|post|put|patch|delete|request)\s*\(', line):
-                tail = masked[offset + match.start():].split(';', 1)[0]
+                position = offset + match.start()
+                tail = masked[position:].split(';', 1)[0]
                 helper = module == "intune" and function in {
                     "details_request", "status_request", "policies_request", "device_state_request"
                 }
                 helper = helper or (module == "intune" and function == "enroll" and match[1] == "post")
-                if ".send()" not in tail and not helper:
+                sent = re.search(r'\.\s*send\s*\(\s*\)', tail)
+                if not sent:
+                    # RequestBuilder may be stored, conditionally extended and
+                    # sent in a later statement. Stay within this function and
+                    # follow only the variable assigned this builder, so map
+                    # lookups and another function's same-name local don't count.
+                    start = max(masked.rfind(';', 0, position), masked.rfind('{', 0, position)) + 1
+                    binding = re.search(r'\blet\s+(?:mut\s+)?(\w+)\s*=[^;]*$', masked[start:position])
+                    if binding:
+                        rest = re.split(r'\bfn\s+\w+', masked[position + len(tail):], maxsplit=1)[0]
+                        receiver = re.escape(binding[1])
+                        sent = re.search(r'\b' + receiver + r'\s*\.[^;]*\.\s*send\s*\(\s*\)', rest)
+                        sent = sent or re.search(r'\b' + receiver + r'\s*\.\s*send\s*\(\s*\)', rest)
+                if not sent and not helper:
                     continue
                 method = match[1].upper()
                 prefix = f"{module}::{function}:{method}"

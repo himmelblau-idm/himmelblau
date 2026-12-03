@@ -36,13 +36,25 @@ def assert_factor_witnesses(records, profile, *, attempt_start=0):
         if profile.get('delivery_failure'):
             assert any(r['status'] == 400 and r.get('auth_method') == method for r in begins), 'delivery failure never reached BeginAuth'
         elif method.startswith('TwoWayVoice') and not profile.get('poll_timeout'):
-            assert len(matching('GET', '/common/SAS/EndAuth', (200,))) >= 2, 'voice approval/denial skipped pending poll'
+            polls = [r for r in matching('GET', '/common/SAS/EndAuth', (200,)) if r.get('auth_method') == method]
+            assert any(p.get('auth_result') == 'AuthenticationPending' and p.get('auth_success') is False and
+                       any(t.get('auth_result') in ('Success', 'AuthenticationFailed') for t in polls[i + 1:])
+                       for i, p in enumerate(polls)), 'voice approval/denial skipped pending poll'
     if not profile.get('denied'):
         if method in ('FidoKey', 'AccessPass'):
             assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
         else:
-            assert any(r['path'] == '/common/SAS/EndAuth' and r.get('auth_method') == method and r['status'] == 200 and r.get('auth_success') is True for r in records), 'declared MFA factor never succeeded'
-            assert matching('POST', '/common/SAS/ProcessAuth', (302,)), 'MFA did not finish through ProcessAuth'
+            began = completed = False
+            for r in records:
+                if r['method'] == 'POST' and r['path'] == '/common/SAS/BeginAuth':
+                    began = r['status'] == 200 and r.get('auth_method') == method
+                    completed = False
+                elif began and r['method'] == ('GET' if method.startswith('TwoWayVoice') else 'POST') and r['path'] == '/common/SAS/EndAuth' and r.get('auth_method') == method and r['status'] == 200 and r.get('auth_success') is True:
+                    completed = True
+                elif completed and r['method'] == 'POST' and r['path'] == '/common/SAS/ProcessAuth' and r['status'] == 302:
+                    break
+            else:
+                raise AssertionError('declared MFA factor did not complete before ProcessAuth')
 
 
 def assert_rejection_witnesses(records, stage, method=None):

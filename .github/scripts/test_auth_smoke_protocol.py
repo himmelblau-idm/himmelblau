@@ -81,15 +81,23 @@ class ProtocolTests(unittest.TestCase):
         assert_factor_witnesses([begin, end, finish], profile)
         with self.assertRaises(AssertionError):
             assert_factor_witnesses([begin, end, finish, finish], profile, attempt_start=3)
-        for records in ([], [begin], [finish], [dict(begin, auth_method='OneWaySMS'), finish]):
+        for records in ([], [begin], [finish], [dict(begin, auth_method='OneWaySMS'), finish],
+                        [begin, finish, end], [end, begin, finish],
+                        [begin, end, dict(begin, auth_method='OneWaySMS'), finish]):
             with self.assertRaises(AssertionError):
                 assert_factor_witnesses(records, profile)
         voice = dict(method='TwoWayVoiceOffice')
-        poll = dict(method='GET', path='/common/SAS/EndAuth', status=200, auth_method='TwoWayVoiceOffice', auth_success=True)
+        poll = dict(method='GET', path='/common/SAS/EndAuth', status=200, auth_method='TwoWayVoiceOffice', auth_success=True, auth_result='Success')
+        pending = dict(poll, auth_success=False, auth_result='AuthenticationPending')
         beginning = dict(begin, auth_method='TwoWayVoiceOffice')
         with self.assertRaises(AssertionError):
             assert_factor_witnesses([beginning, poll, finish], voice)
-        assert_factor_witnesses([beginning, poll, poll, finish], voice)
+        assert_factor_witnesses([beginning, pending, poll, finish], voice)
+        for polls in ([poll, poll], [poll, pending],
+                      [dict(pending, auth_method='TwoWayVoiceMobile'), poll]):
+            with self.assertRaises(AssertionError):
+                assert_factor_witnesses([beginning, *polls, finish], voice)
+        assert_factor_witnesses([beginning, pending], dict(voice, denied=True, poll_timeout=True))
 
     def test_bad_password_requires_an_actual_authentication_endpoint_rejection(self):
         denial = dict(method='POST', path='/common/login', status=400)

@@ -1,7 +1,7 @@
 // Adapted from Mittelblau 9804a7e tests/test-server/src/lib.rs (GPL-3.0-or-later).
 //! Explicitly test-only consumer of Mittelblau's public protocol API.
 //! Fixture credentials, control routes and failure injection live in this crate.
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use mittelblau::server::{EntraServer, Reply, Request};
 use serde_json::{Value, json};
 use std::{
@@ -56,15 +56,21 @@ impl TestServer {
     pub fn dispatch(&mut self, request: &Request) -> Result<Reply> {
         let path = request.target.split('?').next().unwrap_or("");
         if request.method == "POST" && path == "/__control" {
-            let data: Value = serde_json::from_slice(&request.body)?;
-            let failure = data.get("failure").and_then(Value::as_str);
-            ensure!(
-                matches!(
-                    failure,
-                    None | Some("token" | "key" | "post-provision" | "post-provision-consent")
-                ),
-                "unknown test failure"
-            );
+            let Ok(data) = serde_json::from_slice::<Value>(&request.body) else {
+                return json_reply(400, json!({"error":"invalid control"}));
+            };
+            let failure = match data.get("failure") {
+                Some(Value::Null) => None,
+                Some(Value::String(value))
+                    if matches!(
+                        value.as_str(),
+                        "token" | "key" | "post-provision" | "post-provision-consent"
+                    ) =>
+                {
+                    Some(value.as_str())
+                }
+                _ => return json_reply(400, json!({"error":"invalid control"})),
+            };
             self.failure = failure.map(str::to_owned);
             return json_reply(200, json!({}));
         }
@@ -162,6 +168,41 @@ mod tests {
                 .iter()
                 .any(|e| e["event"] == "token_rejected")
         );
+        for invalid in [
+            b"not json".as_slice(),
+            b"{}",
+            b"[]",
+            b"null",
+            br#"{"failure":"unknown"}"#,
+            br#"{"failure":false}"#,
+            br#"{"failure":1}"#,
+            br#"{"failure":[]}"#,
+            br#"{"failure":{}}"#,
+        ] {
+            let mut control = request("POST", "/__control", Value::Null);
+            control.body = invalid.to_vec();
+            assert_eq!(fixture.dispatch(&control)?.status, 400);
+            // Invalid controls neither terminate dispatch nor reset the fault.
+            let reply = fixture.dispatch(&token)?;
+            assert_eq!(reply.status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&reply.body)?["error_codes"][0],
+                50173
+            );
+            assert_eq!(
+                fixture
+                    .dispatch(&request("GET", "/__events", Value::Null))?
+                    .status,
+                200
+            );
+        }
+        assert_eq!(
+            fixture
+                .dispatch(&request("POST", "/__control", json!({"failure":null})))?
+                .status,
+            200
+        );
+        assert!(fixture.failure.is_none());
         fixture.dispatch(&request(
             "POST",
             "/__control",
