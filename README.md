@@ -521,10 +521,11 @@ please see [`DEVELOPER-BUILDS.md`](./DEVELOPER-BUILDS.md) in this repository.
 
 ## TLS requirements
 
-HTTPS connections made by the HTTP clients constructed in this repository
-require TLS 1.3 and the hybrid post-quantum key exchange group
+The Entra federation discovery, online probe, CLI/Collabora Graph, and OIDC
+clients require HTTPS, TLS 1.3, and the hybrid post-quantum key exchange group
 `X25519MLKEM768`. There is no fallback to classical-only key exchange or older
-TLS versions. Endpoints, federation servers, and TLS-inspecting proxies that
+TLS versions; plain HTTP URLs and redirects are rejected. Endpoints,
+federation servers, and TLS-inspecting proxies that
 cannot negotiate this group will fail to connect and must be upgraded before
 deployment. This includes OIDC discovery, authentication, and online probes.
 

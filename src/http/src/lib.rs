@@ -25,13 +25,15 @@ fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
     Ok(config)
 }
 
-/// Construct an HTTP client builder whose HTTPS connections require hybrid PQ
+/// Construct an HTTPS-only client builder whose connections require hybrid PQ
 /// key exchange. Servers without X25519MLKEM768 support fail the handshake.
 ///
 /// The system certificate verifier remains enabled. TLS settings on reqwest's
 /// builder do not override this preconfigured TLS backend.
 pub fn client_builder() -> Result<reqwest::ClientBuilder, rustls::Error> {
-    Ok(reqwest::Client::builder().tls_backend_preconfigured(tls_config()?))
+    Ok(reqwest::Client::builder()
+        .https_only(true)
+        .tls_backend_preconfigured(tls_config()?))
 }
 
 #[cfg(test)]
@@ -129,11 +131,7 @@ mod tests {
                     return None;
                 }
             }
-            let group = stream
-                .conn
-                .negotiated_key_exchange_group()
-                .unwrap()
-                .name();
+            let group = stream.conn.negotiated_key_exchange_group().unwrap().name();
             let mut request = [0; 4096];
             assert!(stream.read(&mut request).unwrap() > 0);
             stream
@@ -180,6 +178,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_plain_http_before_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = client_builder().unwrap().no_proxy().build().unwrap();
+        assert!(client
+            .get(format!("http://{}/", listener.local_addr().unwrap()))
+            .send()
+            .await
+            .is_err());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+        );
+    }
+
+    #[tokio::test]
     async fn rejects_tls_1_2() {
         assert_eq!(
             handshake(
@@ -194,10 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_classical_tls_1_3() {
-        for group in [
-            aws_lc_rs::kx_group::X25519,
-            aws_lc_rs::kx_group::SECP256R1,
-        ] {
+        for group in [aws_lc_rs::kx_group::X25519, aws_lc_rs::kx_group::SECP256R1] {
             assert_eq!(
                 handshake(&rustls::version::TLS13, vec![group], true).await,
                 (false, None),

@@ -317,6 +317,14 @@ async fn probe_entra_authority(
             return CacheState::OfflineNextCheck(now + OFFLINE_NEXT_CHECK);
         }
     };
+    probe_entra_authority_with_client(&client, authority_url, now).await
+}
+
+async fn probe_entra_authority_with_client(
+    client: &reqwest::Client,
+    authority_url: &str,
+    now: SystemTime,
+) -> CacheState {
     match client.get(authority_url).send().await {
         Ok(_) => {
             debug!("provider is now online");
@@ -5280,9 +5288,15 @@ mod tests {
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
             });
-            let state = super::probe_entra_authority(
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let state = super::probe_entra_authority_with_client(
+                &client,
                 &format!("http://{address}/"),
-                5,
                 std::time::SystemTime::now(),
             )
             .await;
@@ -5297,7 +5311,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let now = std::time::SystemTime::now();
-        let state = super::probe_entra_authority(&format!("http://{address}/"), 5, now).await;
+        let state = super::probe_entra_authority(&format!("https://{address}/"), 5, now).await;
         match state {
             super::CacheState::OfflineNextCheck(deadline) => {
                 assert_eq!(deadline, now + super::OFFLINE_NEXT_CHECK);

@@ -163,6 +163,14 @@ impl Graph {
     #[cfg(test)]
     pub fn mock(endpoint: Url) -> Self {
         let mut graph = Self::new().unwrap();
+        graph.http = himmelblau_http::client_builder()
+            .unwrap()
+            .https_only(false)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(300))
+            .build()
+            .unwrap();
         graph.test_endpoint = Some(endpoint);
         graph
     }
