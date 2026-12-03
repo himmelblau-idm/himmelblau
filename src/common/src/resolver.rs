@@ -152,7 +152,7 @@ where
     gid_attr_map: UidAttr,
     initgroups_mode: InitgroupsMode,
     allow_id_overrides: HashSet<Id>,
-    nxset: Mutex<HashSet<Id>>,
+    nxset: Mutex<(HashSet<Id>, HashSet<Id>)>,
     nxcache: Mutex<LruCache<Id, SystemTime>>,
     password_generation: AtomicU64,
     // Keep committed identity observations and password invalidations while older sessions exist.
@@ -209,6 +209,38 @@ mod tests {
     use std::sync::RwLock;
     use std::time::{Duration, SystemTime};
     use tokio::sync::{broadcast, Notify};
+
+    #[tokio::test]
+    async fn local_uid_does_not_exclude_enrolled_group() {
+        let resolver = setup_resolver().await;
+        resolver
+            .reload_nxset(
+                [("local-user".to_string(), 2100)].into_iter(),
+                [("local-group".to_string(), 2200)].into_iter(),
+            )
+            .await;
+        let mut token = test_token();
+        let mut blocked = token.groups[0].clone();
+        blocked.name = "another-entra-group".to_string();
+        blocked.spn = blocked.name.clone();
+        blocked.uuid = uuid::uuid!("b7c2b94e-7de9-475a-856e-553a8d7a4410");
+        blocked.gidnumber = 2200;
+        token.groups.push(blocked);
+        resolver
+            .set_cache_usertoken(&mut token, false)
+            .await
+            .unwrap();
+        assert!(resolver.get_nssgroup_gid(2100).await.unwrap().is_some());
+        assert!(resolver.get_nssgroup_gid(2200).await.unwrap().is_none());
+        assert!(resolver.check_nxset(None, Some(2100)).await);
+        assert!(resolver.check_nxset(None, Some(2200)).await);
+        let nxset = resolver.nxset.lock().await;
+        assert!(Resolver::<OfflineFallbackProvider>::excluded(
+            &nxset.1,
+            Some("local-user"),
+            None
+        ));
+    }
 
     struct OfflineFallbackProvider {
         cache_state: RwLock<CacheState>,
@@ -2869,7 +2901,7 @@ where
             gid_attr_map,
             initgroups_mode,
             allow_id_overrides: allow_id_overrides.into_iter().map(Id::Name).collect(),
-            nxset: Mutex::new(HashSet::new()),
+            nxset: Mutex::new((HashSet::new(), HashSet::new())),
             nxcache: Mutex::new(LruCache::new(NXCACHE_SIZE)),
             password_generation: AtomicU64::new(0),
             password_cache_generations: Mutex::new(HashMap::new()),
@@ -3078,36 +3110,52 @@ where
         nxcache_txn.get(id).copied()
     }
 
-    pub async fn reload_nxset(&self, iter: impl Iterator<Item = (String, u32)>) {
-        let mut nxset_txn = self.nxset.lock().await;
-        nxset_txn.clear();
-        for (name, gid) in iter {
-            let name = Id::Name(name);
-            let gid = Id::Gid(gid);
-
-            // Skip anything that the admin opted in to
-            if !(self.allow_id_overrides.contains(&gid) || self.allow_id_overrides.contains(&name))
+    pub async fn reload_nxset(
+        &self,
+        users: impl Iterator<Item = (String, u32)>,
+        groups: impl Iterator<Item = (String, u32)>,
+    ) {
+        let mut nxset = self.nxset.lock().await;
+        nxset.0.clear();
+        nxset.1.clear();
+        for (name, number) in users {
+            // Keep the existing shared name protection, but do not treat a
+            // local UID as a local GID when filtering cloud groups.
+            if !self.allow_id_overrides.contains(&Id::Name(name.clone()))
+                && !self.allow_id_overrides.contains(&Id::Gid(number))
             {
-                trace!("Adding {:?}:{:?} to resolver exclusion set", name, gid);
-                nxset_txn.insert(name);
-                nxset_txn.insert(gid);
+                nxset.1.insert(Id::Name(name.clone()));
             }
+            Self::insert_exclusion(&mut nxset.0, &self.allow_id_overrides, name, number);
+        }
+        for (name, number) in groups {
+            Self::insert_exclusion(&mut nxset.0, &self.allow_id_overrides, name.clone(), number);
+            Self::insert_exclusion(&mut nxset.1, &self.allow_id_overrides, name, number);
         }
     }
 
-    pub async fn check_nxset(&self, name: Option<&str>, idnumber: Option<u32>) -> bool {
-        let nxset_txn = self.nxset.lock().await;
-        if let Some(name) = name {
-            if nxset_txn.contains(&Id::Name(name.to_string())) {
-                return true;
-            }
+    fn insert_exclusion(
+        entries: &mut HashSet<Id>,
+        overrides: &HashSet<Id>,
+        name: String,
+        number: u32,
+    ) {
+        let name = Id::Name(name);
+        let number = Id::Gid(number);
+        if !(overrides.contains(&number) || overrides.contains(&name)) {
+            entries.insert(name);
+            entries.insert(number);
         }
-        if let Some(idnumber) = idnumber {
-            if nxset_txn.contains(&Id::Gid(idnumber)) {
-                return true;
-            }
-        }
-        false
+    }
+
+    async fn check_nxset(&self, name: Option<&str>, idnumber: Option<u32>) -> bool {
+        let nxset = self.nxset.lock().await;
+        Self::excluded(&nxset.0, name, idnumber)
+    }
+
+    fn excluded(entries: &HashSet<Id>, name: Option<&str>, idnumber: Option<u32>) -> bool {
+        name.is_some_and(|name| entries.contains(&Id::Name(name.to_string())))
+            || idnumber.is_some_and(|number| entries.contains(&Id::Gid(number)))
     }
 
     async fn get_cached_usertoken(
@@ -3369,8 +3417,8 @@ where
         {
             let nxset_txn = self.nxset.lock().await;
             token.groups.retain(|g| {
-                !(nxset_txn.contains(&Id::Gid(g.gidnumber))
-                    || nxset_txn.contains(&Id::Name(g.name.clone())))
+                !(nxset_txn.1.contains(&Id::Gid(g.gidnumber))
+                    || nxset_txn.1.contains(&Id::Name(g.name.clone())))
             });
         }
 
@@ -3545,10 +3593,11 @@ where
 
         match group_get_result {
             Ok(n_tok) => {
-                if self
-                    .check_nxset(Some(&n_tok.name), Some(n_tok.gidnumber))
-                    .await
-                {
+                if Self::excluded(
+                    &self.nxset.lock().await.1,
+                    Some(&n_tok.name),
+                    Some(n_tok.gidnumber),
+                ) {
                     // Refuse to release the token, it's in the denied set.
                     self.delete_cache_grouptoken(n_tok.uuid).await?;
                     Ok(None)
