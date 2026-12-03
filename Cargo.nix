@@ -113,6 +113,16 @@ rec {
       # File a bug if you depend on any for non-debug work!
       debug = internal.debugCrate { inherit packageId; };
     };
+    "himmelblau-http" = rec {
+      packageId = "himmelblau-http";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "himmelblau-http";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
     "himmelblau-orchestrator" = rec {
       packageId = "himmelblau-orchestrator";
       build = internal.buildRustCrateWithFeatures {
@@ -311,6 +321,10 @@ rec {
             features = [ "derive" "env" "derive" ];
           }
           {
+            name = "himmelblau-http";
+            packageId = "himmelblau-http";
+          }
+          {
             name = "himmelblau_unix_common";
             packageId = "himmelblau_unix_common";
           }
@@ -330,7 +344,7 @@ rec {
           {
             name = "reqwest";
             packageId = "reqwest 0.13.5";
-            features = [ "json" ];
+            features = [ "json" "rustls" ];
           }
           {
             name = "rpassword";
@@ -7795,9 +7809,13 @@ rec {
             packageId = "futures-util";
           }
           {
+            name = "himmelblau-http";
+            packageId = "himmelblau-http";
+          }
+          {
             name = "reqwest";
             packageId = "reqwest 0.13.5";
-            features = [ "json" ];
+            features = [ "json" "rustls" ];
           }
           {
             name = "rusty-leveldb";
@@ -7892,6 +7910,51 @@ rec {
           {
             name = "uuid";
             packageId = "uuid";
+          }
+        ];
+
+      };
+      "himmelblau-http" = rec {
+        crateName = "himmelblau-http";
+        version = "5.0.0";
+        edition = "2021";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/http; };
+        libName = "himmelblau_http";
+        authors = [
+          "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "reqwest";
+            packageId = "reqwest 0.13.5";
+            features = [ "json" "rustls" ];
+          }
+          {
+            name = "rustls";
+            packageId = "rustls";
+            usesDefaultFeatures = false;
+            features = [ "std" "aws_lc_rs" ];
+          }
+          {
+            name = "rustls-platform-verifier";
+            packageId = "rustls-platform-verifier";
+          }
+        ];
+        devDependencies = [
+          {
+            name = "openssl";
+            packageId = "openssl";
+          }
+          {
+            name = "rustls";
+            packageId = "rustls";
+            usesDefaultFeatures = false;
+            features = [ "tls12" ];
+          }
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [ "rt" "macros" "sync" "time" "net" "io-util" "signal" "rt-multi-thread" "rt-multi-thread" "macros" ];
           }
         ];
 
@@ -8103,6 +8166,10 @@ rec {
             features = [ "serde" "inline-more" ];
           }
           {
+            name = "himmelblau-http";
+            packageId = "himmelblau-http";
+          }
+          {
             name = "hostname";
             packageId = "hostname";
           }
@@ -8178,7 +8245,7 @@ rec {
           {
             name = "reqwest";
             packageId = "reqwest 0.13.5";
-            features = [ "json" ];
+            features = [ "json" "rustls" ];
           }
           {
             name = "rpassword";
