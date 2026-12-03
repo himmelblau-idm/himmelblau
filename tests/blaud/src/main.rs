@@ -89,10 +89,20 @@ fn main() -> Result<()> {
                     .as_str()
                     .or_else(|| reply_data["AuthMethodId"].as_str())
                     .or_else(|| query.get("authMethodId").map(String::as_str))
+                    .or_else(|| {
+                        if (path == "/common/GetOneTimeCode" && data["Channel"] == "Authenticator")
+                            || path == "/common/GetSessionState"
+                        {
+                            Some("PhoneAppNotification")
+                        } else {
+                            None
+                        }
+                    })
                     .filter(|m| {
                         matches!(
                             *m,
                             "PhoneAppOTP"
+                                | "PhoneAppNotification"
                                 | "OneWaySMS"
                                 | "ConsolidatedTelephony"
                                 | "EmailOTP"
@@ -162,7 +172,7 @@ fn main() -> Result<()> {
                 writeln!(
                     capture,
                     "{}",
-                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"tap_available":reply_data["Credentials"]["HasAccessPass"].as_bool(),"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"request_client":request_client,"token_type":token_type,"prt_protocol_version":version})
+                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"authorization_state":reply_data["AuthorizationState"].as_u64().filter(|n| *n <= 2),"tap_available":reply_data["Credentials"]["HasAccessPass"].as_bool(),"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"request_client":request_client,"token_type":token_type,"prt_protocol_version":version})
                 )?;
                 capture.flush()?;
                 let mut response =

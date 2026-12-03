@@ -1,4 +1,6 @@
 //! Additional pinned-client protocol checks inside the isolated guest.
+#[path = "../authenticator.rs"]
+mod authenticator;
 #[path = "../broker.rs"]
 mod broker;
 #[path = "../client.rs"]

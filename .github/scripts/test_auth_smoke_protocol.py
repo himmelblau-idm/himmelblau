@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from auth_smoke_matrix import SCENARIOS
 from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
-from auth_smoke_protocol import Daemon, assertion, totp_code
+from auth_smoke_protocol import Daemon, assertion, totp_code, notification_reply
 
 
 class ProtocolTests(unittest.TestCase):
@@ -195,6 +195,44 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(SCENARIOS['sdk-email']['driver'], 'sdk')
         self.assertEqual(SCENARIOS['sdk-email']['method'], 'EmailOTP')
 
+    def test_authenticator_approval_requires_the_displayed_phone_number(self):
+        delivery = dict(transaction='session-a', number='42')
+        message = "Open your Authenticator app, and enter the number '42' to sign in."
+        self.assertEqual(notification_reply(message, delivery), dict(transaction='session-a', number='42', decision='approve'))
+        self.assertIsNone(notification_reply(message, delivery, 'pending'))
+        for number in ('10', '99'):
+            bounded = dict(delivery, number=number)
+            text = f"Authenticator number '{number}'"
+            self.assertEqual(notification_reply(text, bounded)['number'], number)
+            self.assertNotEqual(notification_reply(text, bounded, 'wrong-number')['number'], number)
+        self.assertEqual(notification_reply(message, delivery, 'deny')['decision'], 'deny')
+        self.assertNotEqual(notification_reply(message, delivery, 'wrong-number')['number'], '42')
+        for bad in ("number '41'", "number '0'", "no matching number"):
+            with self.assertRaises(AssertionError):
+                notification_reply(bad, delivery)
+
+    def test_passwordless_authenticator_requires_pending_approval_and_completion(self):
+        profile = dict(method='PhoneAppNotification', primary='authenticator')
+        start = dict(method='POST', path='/common/GetOneTimeCode', status=200)
+        pending = dict(method='POST', path='/common/GetSessionState', status=200, authorization_state=0)
+        approved = dict(pending, authorization_state=2)
+        finish = dict(method='POST', path='/common/login', status=302)
+        assert_factor_witnesses([start, pending, approved, finish], profile)
+        for rows in ([start, approved, finish], [start, pending, finish], [pending, approved, finish], [start, pending, approved]):
+            with self.assertRaises(AssertionError):
+                assert_factor_witnesses(rows, profile)
+        with self.assertRaises(AssertionError):
+            assert_rejection_witnesses([pending], 'notification', 'PhoneAppNotification')
+        assert_rejection_witnesses([dict(pending, authorization_state=1)], 'notification', 'PhoneAppNotification')
+
+    def test_delivery_denial_requires_a_new_method_bound_server_rejection(self):
+        row = dict(method='POST', path='/common/SAS/BeginAuth', status=400, auth_method='PhoneAppNotification')
+        assert_rejection_witnesses([row], 'delivery', 'PhoneAppNotification')
+        assert_rejection_witnesses([dict(row, path='/common/GetOneTimeCode')], 'delivery', 'PhoneAppNotification')
+        for change in (dict(status=503), dict(auth_method='OneWaySMS'), dict(path='/common/login'), dict(method='GET')):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses([dict(row, **change)], 'delivery', 'PhoneAppNotification')
+
     def test_protocol_client_matches_the_production_locked_client(self):
         root = Path(__file__).resolve().parents[2]
         def client(lock):
@@ -210,7 +248,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(resolved, client(root / 'tests/blaud/Cargo.lock'))
 
     def test_inventory_keeps_every_supported_factor_and_configuration_in_ci(self):
-        methods = {'PhoneAppOTP', 'OneWaySMS', 'ConsolidatedTelephony', 'EmailOTP',
+        methods = {'PhoneAppNotification', 'PhoneAppOTP', 'OneWaySMS', 'ConsolidatedTelephony', 'EmailOTP',
                    'TwoWayVoiceOffice', 'TwoWayVoiceMobile', 'TwoWayVoiceAlternateMobile',
                    'AccessPass', 'FidoKey'}
         for method in methods:

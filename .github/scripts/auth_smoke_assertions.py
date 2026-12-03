@@ -30,16 +30,36 @@ def assert_factor_witnesses(records, profile, *, attempt_start=0):
         return
     def matching(verb, path, statuses):
         return [r for r in records if r['method'] == verb and r['path'] == path and r['status'] in statuses]
+    if method == 'PhoneAppNotification' and profile.get('primary') == 'authenticator':
+        starts = matching('POST', '/common/GetOneTimeCode', (200, 400))
+        assert starts, 'passwordless Authenticator was not attempted'
+        if profile.get('delivery_failure'):
+            assert any(r['status'] == 400 for r in starts), 'notification delivery did not fail'
+            return
+        polls = matching('POST', '/common/GetSessionState', (200,))
+        if profile.get('immediate_approval'):
+            assert len(polls) == 1 and polls[0].get('authorization_state') == 2, 'instant approval did not finish on first poll'
+        else:
+            assert any(r.get('authorization_state') == 0 for r in polls), 'Authenticator skipped pending approval'
+        if not profile.get('denied'):
+            assert any(r.get('authorization_state') == 2 for r in polls), 'Authenticator was not approved'
+            assert matching('POST', '/common/login', (302,)), 'passwordless Authenticator did not complete'
+        elif not profile.get('poll_timeout'):
+            assert any(r.get('authorization_state') == 1 for r in polls), 'Authenticator denial was not terminal'
+        return
     if method not in ('AccessPass', 'FidoKey'):
         begins = matching('POST', '/common/SAS/BeginAuth', (200, 400))
         assert any(r.get('auth_method') == method for r in begins), 'declared MFA method was not attempted'
         if profile.get('delivery_failure'):
             assert any(r['status'] == 400 and r.get('auth_method') == method for r in begins), 'delivery failure never reached BeginAuth'
-        elif method.startswith('TwoWayVoice') and not profile.get('poll_timeout'):
+        elif (method.startswith('TwoWayVoice') or method == 'PhoneAppNotification') and not profile.get('poll_timeout'):
             polls = [r for r in matching('GET', '/common/SAS/EndAuth', (200,)) if r.get('auth_method') == method]
-            assert any(p.get('auth_result') == 'AuthenticationPending' and p.get('auth_success') is False and
-                       any(t.get('auth_result') in ('Success', 'AuthenticationFailed') for t in polls[i + 1:])
-                       for i, p in enumerate(polls)), 'voice approval/denial skipped pending poll'
+            if profile.get('immediate_approval'):
+                assert len(polls) == 1 and polls[0].get('auth_success') is True, 'instant approval did not finish on first poll'
+            else:
+                assert any(p.get('auth_result') == 'AuthenticationPending' and p.get('auth_success') is False and
+                           any(t.get('auth_result') in ('Success', 'AuthenticationFailed') for t in polls[i + 1:])
+                           for i, p in enumerate(polls)), 'voice/notification skipped pending poll'
     if not profile.get('denied'):
         if method in ('FidoKey', 'AccessPass'):
             assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
@@ -49,7 +69,7 @@ def assert_factor_witnesses(records, profile, *, attempt_start=0):
                 if r['method'] == 'POST' and r['path'] == '/common/SAS/BeginAuth':
                     began = r['status'] == 200 and r.get('auth_method') == method
                     completed = False
-                elif began and r['method'] == ('GET' if method.startswith('TwoWayVoice') else 'POST') and r['path'] == '/common/SAS/EndAuth' and r.get('auth_method') == method and r['status'] == 200 and r.get('auth_success') is True:
+                elif began and r['method'] == ('GET' if method.startswith('TwoWayVoice') or method == 'PhoneAppNotification' else 'POST') and r['path'] == '/common/SAS/EndAuth' and r.get('auth_method') == method and r['status'] == 200 and r.get('auth_success') is True:
                     completed = True
                 elif completed and r['method'] == 'POST' and r['path'] == '/common/SAS/ProcessAuth' and r['status'] == 302:
                     break
@@ -73,6 +93,10 @@ def assert_rejection_witnesses(records, stage, method=None):
         assert any(r['status'] == 400 and r['path'].endswith('/token') and
                    r.get('grant_type') == 'urn:ietf:params:oauth:grant-type:jwt-bearer' and
                    r.get('signed_grant') == 'password' for r in posts), 'unsupported device password grant has no rejection witness'
+    elif stage == 'delivery':
+        assert any(r['method'] == 'POST' and r['path'] in ('/common/SAS/BeginAuth', '/common/GetOneTimeCode') and r['status'] == 400 and r.get('auth_method') == method for r in records), 'delivery failure has no method-bound rejection'
+    elif stage == 'notification':
+        assert any((r['path'] == '/common/GetSessionState' and r['method'] == 'POST' and r['status'] == 200 and r.get('authorization_state') == 1) or (r['path'] == '/common/SAS/EndAuth' and r['method'] == 'GET' and r['status'] == 200 and r.get('auth_method') == method and r.get('auth_success') is False and r.get('auth_result') == 'AuthenticationFailed') for r in records), 'notification has no terminal denial witness'
     elif stage == 'voice':
         assert any(r['method'] == 'GET' and r['path'] == '/common/SAS/EndAuth' and
                    r['status'] == 200 and r.get('auth_method') == method and

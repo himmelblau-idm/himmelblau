@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 from pathlib import Path
 import socket
 import struct
@@ -72,6 +73,31 @@ def assertion(challenge, key, fault=None, count=1):
                            signature=url64(signature)))
 
 
+def notification_reply(message, delivery, action='approve'):
+    match = re.search(r"number '([1-9][0-9])'", message)
+    assert match, 'Authenticator number was not displayed'
+    number = match[1]
+    assert number == delivery['number'], 'displayed Authenticator number differs from phone delivery'
+    assert action in ('approve', 'deny', 'wrong-number', 'pending')
+    if action == 'pending':
+        return None
+    if action == 'wrong-number':
+        number = str(10 + (int(number) - 9) % 90)
+    return dict(transaction=delivery['transaction'], number=number,
+                decision='deny' if action == 'deny' else 'approve')
+
+
+def acknowledge_notification(message, profile, directory=Path('/run/fake-entra')):
+    if 'Authenticator' not in message or 'number' not in message:
+        return
+    delivery = json.loads((directory / 'authenticator-delivery.json').read_text())
+    action = notification_reply(message, delivery, profile.get('authenticator_action', 'approve'))
+    if action is not None:
+        path = directory / 'authenticator-action.json'
+        path.touch(mode=0o600, exist_ok=True)
+        path.write_text(json.dumps(action))
+
+
 class Daemon:
     def __enter__(self):
         self.stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -121,6 +147,9 @@ def daemon_login(user, scenario, pin, invalid=False):
         factor_seen = False
         for _ in range(65):
             if isinstance(response, str):
+                if response == 'MFAPollWait' and scenario.get('poll_timeout'):
+                    response = daemon.step('MFAPoll', poll_attempt=VOICE_TIMEOUT_POLL)
+                    continue
                 assert response == 'Success' and not invalid and not scenario.get('denied'), 'unexpected terminal auth result'
                 assert factor_seen, 'FIDO authentication bypassed the authenticator'
                 return
@@ -158,7 +187,8 @@ def daemon_login(user, scenario, pin, invalid=False):
                 response = daemon.step('Input', cred=fixture['tap'] + 'x')
             elif kind == 'MFAPoll':
                 assert scenario.get('poll_timeout'), 'unexpected polling challenge'
-                response = daemon.step('MFAPoll', poll_attempt=VOICE_TIMEOUT_POLL)
+                acknowledge_notification(value.get('msg', ''), scenario)
+                response = daemon.step('MFAPoll', poll_attempt=1)
             elif kind == 'SetupPin':
                 assert not invalid and not scenario.get('denied'), 'failed factor reached PIN provisioning'
                 response = daemon.step('SetupPin', pin=pin)

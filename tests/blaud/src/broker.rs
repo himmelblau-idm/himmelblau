@@ -49,8 +49,14 @@ pub async fn run(directory: &Path) -> Result<()> {
     let storage = tpm
         .root_storage_key_load(&auth, &machine)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let mut app =
-        BrokerClientApplication::new(Some(&authority()), None, None, None).map_err(client_error)?;
+    let mut app = BrokerClientApplication::new(
+        Some(&authority()),
+        None,
+        None,
+        None,
+        crate::client::CLIENT_TIMEOUT,
+    )
+    .map_err(client_error)?;
     let mut flow = app
         .initiate_acquire_token_by_mfa_flow_for_device_enrollment(
             USER,
@@ -178,6 +184,7 @@ pub async fn run(directory: &Path) -> Result<()> {
             .as_ref()
             .context("missing DRS bearer")?,
         DOMAIN,
+        crate::client::CLIENT_TIMEOUT,
     )
     .await
     .map_err(client_error)?;
@@ -343,9 +350,16 @@ pub async fn run(directory: &Path) -> Result<()> {
     Ok(())
 }
 async fn graph(token: &himmelblau::auth::UserToken) -> Result<()> {
-    let graph = Graph::new("odc.officeapps.live.com", DOMAIN, None, None, None)
-        .await
-        .map_err(client_error)?;
+    let graph = Graph::new(
+        "odc.officeapps.live.com",
+        DOMAIN,
+        None,
+        None,
+        None,
+        crate::client::CLIENT_TIMEOUT,
+    )
+    .await
+    .map_err(client_error)?;
     ensure!(
         graph.tenant_id().await.map_err(client_error)? == TENANT,
         "wrong federation discovery"
@@ -484,6 +498,7 @@ pub async fn rejections() -> Result<()> {
         "ci",
         Some(&authority()),
         ClientCredential::from_secret("interop-confidential-secret".into()),
+        crate::client::CLIENT_TIMEOUT,
     )
     .map_err(client_error)?;
     confidential
@@ -513,7 +528,8 @@ pub async fn rejections() -> Result<()> {
         .is_err(),
         "unimplemented portal index succeeded"
     );
-    let intune = IntuneForLinux::new(endpoints, None).map_err(client_error)?;
+    let intune = IntuneForLinux::new(endpoints, None, crate::client::CLIENT_TIMEOUT)
+        .map_err(client_error)?;
     let attrs = EnrollAttrs::new(
         DOMAIN.into(),
         Some("interop-linux".into()),
