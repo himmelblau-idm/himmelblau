@@ -1,0 +1,166 @@
+[
+  {
+    "method": "POST",
+    "path": "/common/GetOneTimeCode",
+    "json": {
+      "FlowToken": "invalid",
+      "OldDeviceCode": "invalid",
+      "OriginalRequest": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/common/DeviceCodeStatus",
+    "json": {
+      "DeviceCode": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/common/resume?skipmfaregistration=1",
+    "form": {
+      "flowtoken": "invalid",
+      "ctx": "invalid",
+      "canary": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/adfs/ls/",
+    "form": {
+      "UserName": "tux@example.test",
+      "Password": "invalid",
+      "AuthMethod": "FormsAuthentication"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/login.srf",
+    "form": {
+      "wa": "wsignin1.0",
+      "wctx": "invalid",
+      "wresult": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/consumers/oauth2/v2.0/devicecode",
+    "form": {
+      "client_id": "29d9ed98-a469-4536-ade2-f981bc1d605e"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/consumers/oauth2/v2.0/token",
+    "form": {
+      "grant_type": "device_code",
+      "client_id": "29d9ed98-a469-4536-ade2-f981bc1d605e",
+      "device_code": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/common/oauth2/v2.0/token",
+    "form": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:saml2-bearer",
+      "client_id": "29d9ed98-a469-4536-ade2-f981bc1d605e",
+      "assertion": "invalid"
+    },
+    "status": 400
+  },
+  {
+    "method": "POST",
+    "path": "/common/oauth2/v2.0/token",
+    "form": {
+      "grant_type": "client_credentials",
+      "client_id": "ci",
+      "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      "client_assertion": "invalid"
+    },
+    "status": 400
+  },
+  {
+    "method": "POST",
+    "path": "/EnrollmentServer/attestation/",
+    "json": {
+      "attestation": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/kerberos/",
+    "json": {
+      "request": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/intune/unregister",
+    "json": {
+      "deviceId": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "GET",
+    "path": "/adfs/ls/",
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/common/continue",
+    "form": {
+      "flowToken": "invalid",
+      "canary": "invalid",
+      "ctx": "invalid"
+    },
+    "status": 404
+  },
+  {
+    "method": "POST",
+    "path": "/common/login",
+    "form": {
+      "code": "invalid",
+      "psRNGCSLK": "invalid",
+      "psRNGCEntropy": "0",
+      "login": "tux@example.test",
+      "flowToken": "invalid",
+      "ctx": "invalid",
+      "canary": "invalid"
+    },
+    "status": 400
+  },
+  {
+    "method": "POST",
+    "path": "/common/oauth2/v2.0/token",
+    "form": {
+      "grant_type": "refresh_token",
+      "client_id": "29d9ed98-a469-4536-ade2-f981bc1d605e",
+      "refresh_token": "invalid",
+      "token_type": "ssh-cert",
+      "req_cnf": "{}"
+    },
+    "status": 400
+  },
+  {
+    "method": "POST",
+    "path": "/common/oauth2/v2.0/token",
+    "form": {
+      "grant_type": "refresh_token",
+      "client_id": "29d9ed98-a469-4536-ade2-f981bc1d605e",
+      "refresh_token": "invalid",
+      "token_type": "pop",
+      "req_cnf": "{}"
+    },
+    "status": 400
+  }
+]

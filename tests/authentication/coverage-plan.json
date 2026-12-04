@@ -1,0 +1,620 @@
+{
+  "auth::acquire_token_by_username_password:POST:1": {
+    "scenario": "password",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "password"
+    }
+  },
+  "auth::acquire_token_by_refresh_token:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "refresh_token"
+    }
+  },
+  "auth::acquire_token_by_authorization_code_pkce_flow:POST:1": {
+    "scenario": "password",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "authorization_code"
+    }
+  },
+  "auth::initiate_device_flow:POST:1": {
+    "scenario": "device",
+    "method": "POST",
+    "path": "/[^/]+/oauth2/v2\\.0/devicecode",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::initiate_personal_device_flow:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/consumers/oauth2/v2.0/devicecode",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "Personal-account prerequisites are not advertised; locally probe the excluded request shape."
+  },
+  "auth::acquire_token_by_device_flow:POST:1": {
+    "scenario": "device",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+    }
+  },
+  "auth::acquire_token_by_personal_device_flow:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/consumers/oauth2/v2.0/token",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "Blocked by personal-account device initialization; explicit local rejection probe."
+  },
+  "auth::handle_password_change:POST:1": {
+    "scenario": "password-change",
+    "method": "POST",
+    "path": "/common/sspr/begin",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::handle_password_change:POST:2": {
+    "scenario": "password-change",
+    "method": "POST",
+    "path": "/common/sspr/poll",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::handle_password_change:POST:3": {
+    "scenario": "password-change",
+    "method": "POST",
+    "path": "/common/sspr/confirm",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::handle_auth_config_fido_get:POST:1": {
+    "scenario": "fido",
+    "method": "POST",
+    "path": "/common/fido",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::handle_auth_config_req_internal:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/common/login",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::request_adfs_form_internal:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/adfs/ls/",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "AD FS is not configured. Probe both initial POST and GET fallback; do not fabricate upstream sign-in."
+  },
+  "auth::request_adfs_form_internal:GET:1": {
+    "scenario": "rejections",
+    "method": "GET",
+    "path": "/adfs/ls/",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "AD FS is not configured. Probe both initial POST and GET fallback; do not fabricate upstream sign-in."
+  },
+  "auth::submit_ws_fed_form_internal:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/login.srf",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "No signed AD FS trust backend configured; probe the private continuation, without claiming client execution."
+  },
+  "auth::get_one_time_code:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/common/GetOneTimeCode",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "Remote NGC excluded by request; never advertised."
+  },
+  "auth::get_cred_type:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/common/GetCredentialType",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::request_auth_config_internal:GET:1": {
+    "scenario": "totp",
+    "method": "GET",
+    "path": "/[^/]+/oauth2/authorize",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::mfa_begin_auth_internal:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/common/SAS/BeginAuth",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::await_working:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/common/continue",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "Server returns direct completions; no auto-submit wrapper is advertised. Probe the blocked continuation shape."
+  },
+  "auth::auth_code_intercept_internal:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/common/SAS/ProcessAuth",
+    "statuses": [
+      302
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::request_authorization_passwordless_internal:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/common/login",
+    "statuses": [
+      400
+    ],
+    "driver": "probe",
+    "note": "NGC is not advertised; probe its blocked login completion shape."
+  },
+  "auth::exchange_authorization_code_for_access_token_internal:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "authorization_code"
+    }
+  },
+  "auth::exchange_fido_assertion_for_auth_code_internal:POST:1": {
+    "scenario": "fido",
+    "method": "POST",
+    "path": "/common/login",
+    "statuses": [
+      302
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::acquire_token_by_mfa_flow:POST:1": {
+    "scenario": "totp",
+    "method": "POST",
+    "path": "/common/SAS/EndAuth",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::acquire_token_by_mfa_flow:GET:1": {
+    "scenario": "voice",
+    "method": "GET",
+    "path": "/common/SAS/EndAuth",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "auth::acquire_token_by_mfa_flow:POST:2": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/common/DeviceCodeStatus",
+    "statuses": [
+      404
+    ],
+    "driver": "probe",
+    "note": "Remote NGC polling excluded; explicitly probe its unsupported request shape."
+  },
+  "auth::request_nonce_from_endpoint:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "srv_challenge"
+    }
+  },
+  "auth::post_p2p_certificate_request:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      400
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      "signed_grant": "device_auth"
+    }
+  },
+  "auth::acquire_user_prt_jwt:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer"
+    }
+  },
+  "auth::acquire_ssh_certificate_with_refresh_token:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      400
+    ],
+    "driver": "probe",
+    "fields": {
+      "grant_type": "refresh_token",
+      "token_type": "ssh-cert"
+    },
+    "note": "SSH first requests an unsupported broker refresh grant; probe the downstream certificate request explicitly."
+  },
+  "auth::exchange_prt_for_refresh_token_jwt_bearer:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      400
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      "request_client": "azure-cli",
+      "signed_grant": "refresh_token"
+    },
+    "note": "Public SSH exchange attempts this unsupported grant; certificate continuation is probed separately."
+  },
+  "auth::exchange_prt_for_access_token_v3:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "prt_protocol_version": "3.0"
+    }
+  },
+  "auth::exchange_prt_for_access_token_jwt_bearer:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      400
+    ],
+    "driver": "probe",
+    "fields": {
+      "grant_type": "refresh_token",
+      "token_type": "pop",
+      "request_client": "broker"
+    },
+    "note": "The public PoP exchange is blocked by its preceding broker refresh exchange. Probe the downstream private PoP request explicitly; the SDK broker test separately requires its real prerequisite request."
+  },
+  "auth::exchange_prt_for_prt:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      "signed_grant": "refresh_token",
+      "prt_protocol_version": null
+    }
+  },
+  "auth::exchange_auth_code_for_access_token_internal:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "authorization_code"
+    }
+  },
+  "auth::resolve_nametosid:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/[^/]+/sidtoname",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "discovery::new_with_discovery_url:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/[^/]+/Discover",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "discovery::request_nonce:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/EnrollmentServer/nonce/[^/]+/",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "discovery::enroll_device:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/EnrollmentServer/device/",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "discovery::provision_key:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/EnrollmentServer/key/",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::request_federation_provider:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/odc/v2.1/federationProvider",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::request_user:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/v1.0/users/[^/]+",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::request_user_exact:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/v1.0/users/[^/]+",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::assign_device_to_user:POST:1": {
+    "scenario": "broker",
+    "method": "POST",
+    "path": "/v1.0/devices/[^/]+/registeredOwners/\\$ref",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::request_group:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/v1.0/groups",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "note": "The correct server collection response is witnessed here. A libhimmelblau decode failure is propagated after remaining requests, making the broker scenario and CI fail. Tracked as LH-GRAPH-COLLECTION."
+  },
+  "graph::fetch_user_profile_photo:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/v1.0/me/photo/\\$value",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::fetch_user_extension_attributes:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/beta/me",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::fetch_user_extension_attributes_by_user_id:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/beta/users/[^/]+",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::fetch_group_extension_attributes:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/beta/groups/[^/]+",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::intune_service_endpoints:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/v1.0/servicePrincipals/[^/]+/endpoints",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "graph::fetch_with_retry:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/v1.0/me/memberOf",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau"
+  },
+  "intune::fetch_intune_portal_versions:GET:1": {
+    "scenario": "rejections",
+    "method": "GET",
+    "path": "/unsupported-portal-index",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "intune::details_request:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/intune/details",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "intune::status_request:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/intune/status",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "intune::policies_request:GET:1": {
+    "scenario": "rejections",
+    "method": "GET",
+    "path": "/intune/policies/[^/]+",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "intune::device_state_request:GET:1": {
+    "scenario": "rejections",
+    "method": "GET",
+    "path": "/intune/Devices\\(guid'[^']+'\\)",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "intune::enroll:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/intune/enroll",
+    "statuses": [
+      404
+    ],
+    "driver": "libhimmelblau"
+  },
+  "confidential_client::acquire_token_silent:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      200
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "client_credentials"
+    }
+  },
+  "confidential_client::acquire_token_on_behalf_of:POST:1": {
+    "scenario": "rejections",
+    "method": "POST",
+    "path": "/[^/]+/oauth2(?:/v2\\.0)?/token",
+    "statuses": [
+      400
+    ],
+    "driver": "libhimmelblau",
+    "fields": {
+      "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer"
+    }
+  },
+  "auth::exchange_prt_for_auth_code_internal:GET:1": {
+    "scenario": "broker",
+    "method": "GET",
+    "path": "/[^/]+/oAuth2/v2\\.0/authorize",
+    "driver": "libhimmelblau",
+    "statuses": [
+      302
+    ]
+  }
+}

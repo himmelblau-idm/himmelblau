@@ -16,7 +16,7 @@ jobs:
   smoke:
     name: Package smoke (${{ matrix.target }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -26,20 +26,35 @@ jobs:
         with:
           persist-credentials: false
       - name: Test smoke tooling
-        run: python3 .github/scripts/test_package_smoke.py
+        run: |
+          python3 .github/scripts/test_package_smoke.py
+          python3 .github/scripts/test_auth_smoke_protocol.py
+          python3 -m unittest discover -s tests/authentication -p test_inventory.py
       - name: Build candidate packages
+        id: build
         run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --authentication
       - name: Install Podman
+        id: podman
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
       - name: Install packages and test services and NSS
         run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}'
       - name: Test installed authentication stack
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.podman.outcome == 'success' }}
         run: |
-          for scenario in normal fallback; do
-            sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication --authentication-scenario "$scenario"
+          failed=0
+          scenarios=$(python3 .github/scripts/auth_smoke_matrix.py)
+          for scenario in $scenarios; do
+            sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication --authentication-scenario "$scenario" || failed=1
           done
+          exit "$failed"
+      - name: Require every inventoried client request witness
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.podman.outcome == 'success' }}
+        run: |
+          sudo python3 tests/authentication/inventory.py \
+            --source-inventory smoke-artifacts/client-source-inventory.json \
+            --reports smoke-diagnostics
       - name: Remove test container
         if: always()
         env:

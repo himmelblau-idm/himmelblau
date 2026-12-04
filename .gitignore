@@ -58,3 +58,9 @@ platform/arch/*.pkg.tar.*
 /.cargo-vet-review-*.review/
 
 crate-hashes.json
+
+# Disposable package/authentication smoke outputs.
+/smoke-artifacts/
+/smoke-diagnostics/
+/.github/scripts/__pycache__/
+/tests/authentication/__pycache__/

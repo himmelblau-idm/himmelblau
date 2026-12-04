@@ -1,0 +1,258 @@
+{
+  "crate": "libhimmelblau",
+  "version": "0.8.48",
+  "modules": {
+    "auth": "cb1e69d192aded34ad75385b5fc1528950257840ce32c1d38a43f84159aadf61",
+    "discovery": "82fa3b3c33b9fd96224a5cc436971e2b94cd3a61de594e30b195dd3bd05a11aa",
+    "graph": "6b5a6d8e3d57560df8111e558dee48dcd13b4c777c8dff1ac0536ef1168d1420",
+    "intune": "dc169d388bb6e230d26c00f68731d31c268298333647eccb5c9dd32fec8659bc",
+    "confidential_client": "3b6213e05cd112809f0c417a4b14a6c037317f3609cb3f9f19148124012b3606",
+    "ssh": "1b8fd315cb230789801a19134ebbe0ce19144b39bd3005131833c52867845136"
+  },
+  "requests": [
+    {
+      "id": "auth::acquire_token_by_username_password:POST:1",
+      "line": 2373
+    },
+    {
+      "id": "auth::acquire_token_by_refresh_token:POST:1",
+      "line": 2416
+    },
+    {
+      "id": "auth::acquire_token_by_authorization_code_pkce_flow:POST:1",
+      "line": 2803
+    },
+    {
+      "id": "auth::initiate_device_flow:POST:1",
+      "line": 2865
+    },
+    {
+      "id": "auth::initiate_personal_device_flow:POST:1",
+      "line": 2900
+    },
+    {
+      "id": "auth::acquire_token_by_device_flow:POST:1",
+      "line": 2946
+    },
+    {
+      "id": "auth::acquire_token_by_personal_device_flow:POST:1",
+      "line": 2982
+    },
+    {
+      "id": "auth::handle_password_change:POST:1",
+      "line": 3181
+    },
+    {
+      "id": "auth::handle_password_change:POST:2",
+      "line": 3221
+    },
+    {
+      "id": "auth::handle_password_change:POST:3",
+      "line": 3266
+    },
+    {
+      "id": "auth::handle_auth_config_fido_get:POST:1",
+      "line": 3381
+    },
+    {
+      "id": "auth::handle_auth_config_req_internal:POST:1",
+      "line": 3433
+    },
+    {
+      "id": "auth::request_adfs_form_internal:POST:1",
+      "line": 3544
+    },
+    {
+      "id": "auth::request_adfs_form_internal:GET:1",
+      "line": 3556
+    },
+    {
+      "id": "auth::submit_ws_fed_form_internal:POST:1",
+      "line": 3623
+    },
+    {
+      "id": "auth::get_one_time_code:POST:1",
+      "line": 4494
+    },
+    {
+      "id": "auth::get_cred_type:POST:1",
+      "line": 4554
+    },
+    {
+      "id": "auth::request_auth_config_internal:GET:1",
+      "line": 4632
+    },
+    {
+      "id": "auth::mfa_begin_auth_internal:POST:1",
+      "line": 4670
+    },
+    {
+      "id": "auth::await_working:POST:1",
+      "line": 4760
+    },
+    {
+      "id": "auth::auth_code_intercept_internal:POST:1",
+      "line": 4787
+    },
+    {
+      "id": "auth::request_authorization_passwordless_internal:POST:1",
+      "line": 4900
+    },
+    {
+      "id": "auth::exchange_authorization_code_for_access_token_internal:POST:1",
+      "line": 5004
+    },
+    {
+      "id": "auth::exchange_fido_assertion_for_auth_code_internal:POST:1",
+      "line": 5090
+    },
+    {
+      "id": "auth::acquire_token_by_mfa_flow:POST:1",
+      "line": 5421
+    },
+    {
+      "id": "auth::acquire_token_by_mfa_flow:GET:1",
+      "line": 5506
+    },
+    {
+      "id": "auth::acquire_token_by_mfa_flow:POST:2",
+      "line": 5523
+    },
+    {
+      "id": "auth::request_nonce_from_endpoint:POST:1",
+      "line": 6636
+    },
+    {
+      "id": "auth::post_p2p_certificate_request:POST:1",
+      "line": 7032
+    },
+    {
+      "id": "auth::acquire_user_prt_jwt:POST:1",
+      "line": 7346
+    },
+    {
+      "id": "auth::acquire_ssh_certificate_with_refresh_token:POST:1",
+      "line": 7435
+    },
+    {
+      "id": "auth::exchange_prt_for_refresh_token_jwt_bearer:POST:1",
+      "line": 7692
+    },
+    {
+      "id": "auth::exchange_prt_for_access_token_v3:POST:1",
+      "line": 7853
+    },
+    {
+      "id": "auth::exchange_prt_for_access_token_jwt_bearer:POST:1",
+      "line": 7973
+    },
+    {
+      "id": "auth::exchange_prt_for_prt:POST:1",
+      "line": 8075
+    },
+    {
+      "id": "auth::exchange_prt_for_auth_code_internal:GET:1",
+      "line": 8654
+    },
+    {
+      "id": "auth::exchange_auth_code_for_access_token_internal:POST:1",
+      "line": 9041
+    },
+    {
+      "id": "auth::resolve_nametosid:GET:1",
+      "line": 9774
+    },
+    {
+      "id": "discovery::new_with_discovery_url:GET:1",
+      "line": 475
+    },
+    {
+      "id": "discovery::request_nonce:GET:1",
+      "line": 529
+    },
+    {
+      "id": "discovery::enroll_device:POST:1",
+      "line": 601
+    },
+    {
+      "id": "discovery::provision_key:POST:1",
+      "line": 693
+    },
+    {
+      "id": "graph::request_federation_provider:GET:1",
+      "line": 204
+    },
+    {
+      "id": "graph::request_user:GET:1",
+      "line": 378
+    },
+    {
+      "id": "graph::request_user_exact:GET:1",
+      "line": 425
+    },
+    {
+      "id": "graph::assign_device_to_user:POST:1",
+      "line": 578
+    },
+    {
+      "id": "graph::request_group:GET:1",
+      "line": 605
+    },
+    {
+      "id": "graph::fetch_user_profile_photo:GET:1",
+      "line": 630
+    },
+    {
+      "id": "graph::fetch_user_extension_attributes:GET:1",
+      "line": 658
+    },
+    {
+      "id": "graph::fetch_user_extension_attributes_by_user_id:GET:1",
+      "line": 702
+    },
+    {
+      "id": "graph::fetch_group_extension_attributes:GET:1",
+      "line": 746
+    },
+    {
+      "id": "graph::intune_service_endpoints:GET:1",
+      "line": 791
+    },
+    {
+      "id": "graph::fetch_with_retry:GET:1",
+      "line": 820
+    },
+    {
+      "id": "intune::fetch_intune_portal_versions:GET:1",
+      "line": 461
+    },
+    {
+      "id": "intune::details_request:POST:1",
+      "line": 675
+    },
+    {
+      "id": "intune::status_request:POST:1",
+      "line": 695
+    },
+    {
+      "id": "intune::policies_request:GET:1",
+      "line": 714
+    },
+    {
+      "id": "intune::device_state_request:GET:1",
+      "line": 745
+    },
+    {
+      "id": "intune::enroll:POST:1",
+      "line": 1080
+    },
+    {
+      "id": "confidential_client::acquire_token_silent:POST:1",
+      "line": 418
+    },
+    {
+      "id": "confidential_client::acquire_token_on_behalf_of:POST:1",
+      "line": 526
+    }
+  ]
+}

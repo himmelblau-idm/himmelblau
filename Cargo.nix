@@ -10574,9 +10574,9 @@ rec {
       };
       "libhimmelblau" = rec {
         crateName = "libhimmelblau";
-        version = "0.8.47";
+        version = "0.8.48";
         edition = "2021";
-        sha256 = "1qkl6ic9g6gxjgn973098y6d5pnkg92dxnn366bj83iycr1m8w3w";
+        sha256 = "0s8y4xapmd1vddaqn57kc76vhnmqyay4p7nbsd0b6nsli9w97dhn";
         libName = "himmelblau";type = [ "rlib" "cdylib" ];
         authors = [
           "David Mulder <dmulder@suse.com>"

@@ -80,3 +80,7 @@ Use `fedora44` for the RPM target. Diagnostics are kept separately under
 still produces the two packages needed by the basic probe alone.
 
 
+
+The full authentication inventory now comes from `.github/scripts/auth_smoke_scenarios.json`.
+See [authentication coverage](../tests/authentication/README.md) for drivers,
+negative cases, protocol-only cases and fixture boundaries.

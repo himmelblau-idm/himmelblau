@@ -4,6 +4,10 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
+import time
+import urllib.request
+from auth_smoke_matrix import SCENARIOS
 
 
 def main():
@@ -15,9 +19,14 @@ def main():
     ipv6 = Path("/proc/net/ipv6_route").read_text().splitlines()
     assert not any(line.split()[0] == "0" * 32 and line.split()[1] == "00"
                    and line.split()[-1] != "lo" for line in ipv6), "guest still has an IPv6 default route"
+    scenario = sys.argv[1] if len(sys.argv) > 1 else "fallback"
+    assert scenario in SCENARIOS
     pki = Path("/run/fake-entra")
     subprocess.run(["/packages/blaud", "pki", str(pki)], check=True, timeout=120)
-    hosts_config = json.loads((pki / "fixture.json").read_text())["hosts"]
+    fixture = json.loads((pki / "fixture.json").read_text())
+    fixture['scenario'] = scenario
+    (pki / 'fixture.json').write_text(json.dumps(fixture))
+    hosts_config = fixture['hosts']
     if Path("/usr/sbin/update-ca-certificates").exists():
         anchor = Path("/usr/local/share/ca-certificates/himmelblau-ci.crt")
         update = "update-ca-certificates"
@@ -30,10 +39,21 @@ def main():
         hosts.write("\n127.0.0.1 " + " ".join(hosts_config) + "\n")
     Path("/etc/systemd/system/blaud.service").write_text(
         "[Unit]\nDescription=CI-only blaud\n[Service]\n"
-        "ExecStart=/packages/blaud serve /run/fake-entra\n")
+        f"ExecStart=/packages/blaud serve /run/fake-entra 443 {scenario}\n")
     Path("/etc/himmelblau").mkdir(exist_ok=True)
     subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
     subprocess.run(["systemctl", "start", "blaud"], check=True, timeout=30)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with opener.open("https://" + hosts_config[0] + "/__events", timeout=1) as response:
+                if response.status == 200:
+                    break
+        except (OSError, urllib.error.URLError):
+            time.sleep(.25)
+    else:
+        raise AssertionError("fake Entra did not become ready with trusted TLS")
 
 
 if __name__ == "__main__":
