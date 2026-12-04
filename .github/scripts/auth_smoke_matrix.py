@@ -8,5 +8,10 @@ assert len(_cases) == len(SCENARIOS), 'duplicate authentication scenario'
 assert {'normal', 'fallback'} <= SCENARIOS.keys(), 'baseline lifecycle scenarios missing'
 assert all(s.get('driver', 'pam') in ('pam', 'daemon', 'sdk') for s in _cases), 'unknown authentication driver'
 
+def failure_diagnostic(name):
+    issue = SCENARIOS.get(name, {}).get('tracking_issue')
+    return f"{name}: authentication smoke failed" + (f"; tracked product issue: {issue}" if issue else '')
+
+
 if __name__ == '__main__':
     print('\n'.join(SCENARIOS))

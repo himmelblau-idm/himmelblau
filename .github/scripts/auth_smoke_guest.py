@@ -26,8 +26,8 @@ DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
 from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
-from auth_smoke_matrix import SCENARIOS
-from auth_smoke_protocol import PASSWORD, totp, daemon_login
+from auth_smoke_matrix import SCENARIOS, failure_diagnostic
+from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification
 
 PIN = "58294716"
 PAM_SERVICE = "himmelblau-ci"
@@ -120,7 +120,9 @@ def pam(responses, success=True, account=USER, rejection=None, setup_fault=None)
                     output[i].text = libc.strdup((value() if callable(value) else value).encode())
                 else:
                     assert msg.style in (3, 4)
-                    notices.append(msg.text.decode())
+                    notice = msg.text.decode()
+                    notices.append(notice)
+                    acknowledge_notification(notice, SCENARIOS[_FIXTURE['scenario']])
             reply[0] = output
             return 0
         except Exception as error:
@@ -227,6 +229,10 @@ def sso_child(expect_failure=False):
         methods = claims.get('amr')
         assert isinstance(methods, list), 'SSO token has no authentication methods'
         assert bool(set(methods) & {'mfa', 'ngcmfa'}) == profile.get('require_mfa', True), 'SSO changed authentication assurance'
+        if profile.get('push_delivery_failure'):
+            assert 'ngcmfa' not in methods, 'failed push granted Authenticator assurance'
+        if profile.get('method') == 'PhoneAppNotification':
+            assert 'ngcmfa' in methods, 'Authenticator SSO lost ngcmfa assurance'
         timed = native(host, "acquirePrtSsoCookie", account=account, ssoUrl="https://" + HOSTS[0] + "/")
         payload = json.loads(base64.urlsafe_b64decode(timed['cookieContent'].split('.')[1] + '=='))
         assert isinstance(payload.get('iat'), int) and 'request_nonce' not in payload
@@ -310,7 +316,7 @@ def authenticate_profile(profile, negatives=True):
         pam([('Password', 'fake-password-that-must-fail')], success=False, rejection=('password',))
         assert_rejection_witnesses(requests()[mark:], 'password')
         assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated', 'fido_authenticated'}
-        assert not Path('/run/fake-entra/delivered-code').exists(), 'bad password triggered delivery'
+        assert not Path('/run/fake-entra/delivered-code').exists() and not Path('/run/fake-entra/authenticator-delivery.json').exists(), 'bad password triggered delivery'
     if profile.get('driver') == 'daemon':
         if negatives and profile.get('wrong_factor'):
             mark = len(requests())
@@ -334,8 +340,8 @@ def authenticate_profile(profile, negatives=True):
     factor = (totp if method == 'PhoneAppOTP' else
               TAP if method == 'AccessPass' else
               lambda: Path('/run/fake-entra/delivered-code').read_text())
-    prompts = [] if profile.get('primary') == 'tap' else [('Password', PASSWORD)]
-    if method and not method.startswith('TwoWayVoice'):
+    prompts = [] if profile.get('primary') in ('tap', 'authenticator') else [('Password', PASSWORD)]
+    if method and not method.startswith('TwoWayVoice') and method != 'PhoneAppNotification':
         if negatives and profile.get('wrong_factor'):
             mark = len(requests())
             pam(prompts + [('Code:', 'invalid-factor')], success=False, rejection=('code', method))
@@ -346,8 +352,13 @@ def authenticate_profile(profile, negatives=True):
         prompts += [('New PIN', PIN), ('Confirm PIN', PIN)]
     mark = len(requests())
     pam(prompts, success=not profile.get('denied'),
-        rejection=('voice', method) if profile.get('denied') and method.startswith('TwoWayVoice') else None)
+        rejection=('delivery', method) if profile.get('delivery_failure') else ('notification', method) if profile.get('denied') and method == 'PhoneAppNotification' and not profile.get('delivery_failure') else ('voice', method) if profile.get('denied') and method.startswith('TwoWayVoice') else None)
     assert_factor_witnesses(requests(), profile, attempt_start=mark)
+    if profile.get('push_delivery_failure'):
+        assert any(r['path'] == '/common/GetOneTimeCode' and r['status'] == 400 for r in requests()[mark:]), 'missing failed push before TOTP fallback'
+        assert 'mfa_delivery_failed' in events()
+    if profile.get('passwordless') and profile.get('method') == 'PhoneAppOTP' and not profile.get('remote_ngc'):
+        assert not any(r['path'] == '/common/GetOneTimeCode' for r in requests()[mark:]), 'unenrolled Authenticator was attempted'
     if profile.get('denied'):
         if method.startswith('TwoWayVoice'):
             assert_rejection_witnesses(requests()[mark:], 'voice', method)
@@ -375,7 +386,7 @@ def main():
         return
     config = Path("/etc/himmelblau/himmelblau.conf")
     config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
-                      f"enable_passwordless = {'true' if legacy_lifecycle or profile.get('primary') == 'tap' else 'false'}\n"
+                      f"enable_passwordless = {'true' if profile.get('passwordless', legacy_lifecycle or profile.get('primary') in ('tap', 'authenticator')) else 'false'}\n"
                       f"enable_hello = {str(profile.get('hello', True)).lower()}\n"
                       f"enable_passwordless_security_key = {str(profile.get('primary') == 'fido' and not profile.get('experimental_fido')).lower()}\n"
                       f"allow_console_password_only = {str(profile.get('console_password_only', False)).lower()}\n"
@@ -425,6 +436,7 @@ def main():
             if profile.get('delivery_failure'):
                 assert 'mfa_delivery_failed' in events()
                 assert not Path('/run/fake-entra/delivered-code').exists()
+                assert not Path('/run/fake-entra/authenticator-delivery.json').exists()
             audit_events()
             print(scenario + ': explicit authentication denial; no enrollment or PRT')
             return
@@ -434,13 +446,13 @@ def main():
         Path('/etc/pam.d/himmelblau-ci').write_text('auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n')
         PAM_SERVICE = 'himmelblau-ci'
     initial = events()
-    expected_cloud_keys = 0
+    expected_cloud_keys = 1 if profile.get("method") == "PhoneAppNotification" else 0
     required = ["device_joined", "prt_issued", "groups_read"]
     if legacy_lifecycle or profile.get('primary') == 'tap':
         required.append('tap_accepted')
     elif profile['method'] == 'FidoKey':
         required.append('fido_authenticated')
-    elif profile.get('method') and profile['method'] != 'AccessPass':
+    elif profile.get('method') and profile['method'] != 'AccessPass' and profile.get('primary') != 'authenticator':
         required.append('mfa_authenticated')
     if is_fallback:
         required += ["post_provision_consent_rejected" if scenario == "fallback-consent" else "post_provision_prt_rejected"]
@@ -524,5 +536,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        print(failure_diagnostic(sys.argv[2] if len(sys.argv)>2 else "fallback"), file=sys.stderr)
+        raise
 

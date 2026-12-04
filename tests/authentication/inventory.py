@@ -70,6 +70,7 @@ def witness_matches(record, case):
     return (record['scenario'] == case['scenario'] and record['method'] == case['method']
             and re.fullmatch(case['path'], record['path']) and record['driver'] == case['driver']
             and all(record.get(k) == v for k, v in case.get('fields', {}).items())
+            and (case.get('origin') is None or record.get('origin') == case['origin'])
             and record['status'] in case['statuses'])
 
 def main():
@@ -114,9 +115,9 @@ def main():
     captures = []
     for path in args.reports.rglob('auth-requests.jsonl'):
         captures.extend(json.loads(line) for line in path.read_text().splitlines() if line)
-    allowed_fields = {"scenario", "driver", "method", "path", "grant_type", "signed_grant", "request_client", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success", "tap_available", "auth_result"}
+    allowed_fields = {"scenario", "origin", "driver", "method", "path", "grant_type", "signed_grant", "request_client", "token_type", "prt_protocol_version", "status", "auth_method", "auth_success", "tap_available", "authorization_state", "auth_result"}
     for record in captures:
-        if (record.get('tap_available') is not None and not isinstance(record['tap_available'], bool)) or record.get('request_client') not in (None, 'azure-cli', 'broker') or record.get('auth_result') not in (None, 'Success', 'AuthenticationPending', 'AuthenticationFailed') or (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
+        if record.get('origin') not in (None, 'sdk', 'installed') or (record.get('authorization_state') is not None and (type(record['authorization_state']) is not int or record['authorization_state'] not in (0, 1, 2))) or (record.get('tap_available') is not None and not isinstance(record['tap_available'], bool)) or record.get('request_client') not in (None, 'azure-cli', 'broker') or record.get('auth_result') not in (None, 'Success', 'AuthenticationPending', 'AuthenticationFailed') or (record.get('auth_success') is not None and not isinstance(record['auth_success'], bool)) or set(record) - allowed_fields or '?' in record['path'] or any(len(segment)>256 or (segment.startswith('eyJ') and '.' in segment) for segment in record['path'].split('/')):
             raise SystemExit("Unsafe diagnostic field/path in request report")
     failures = []
     coverage = []

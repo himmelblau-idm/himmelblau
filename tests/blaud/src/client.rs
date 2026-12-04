@@ -21,16 +21,22 @@ pub fn request_rows(directory: &Path) -> Result<Vec<Value>> {
         .map(|line| serde_json::from_str(line).map_err(Into::into))
         .collect()
 }
+pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const GRAPH: &str = "https://graph.microsoft.com";
 pub fn authority() -> String {
     format!("https://login.microsoftonline.com/{TENANT}")
 }
 pub fn app() -> Result<PublicClientApplication> {
-    PublicClientApplication::new("29d9ed98-a469-4536-ade2-f981bc1d605e", Some(&authority()))
-        .map_err(client_error)
+    PublicClientApplication::new(
+        "29d9ed98-a469-4536-ade2-f981bc1d605e",
+        Some(&authority()),
+        CLIENT_TIMEOUT,
+    )
+    .map_err(client_error)
 }
 pub fn http() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
+        .timeout(CLIENT_TIMEOUT)
         .default_headers(reqwest::header::HeaderMap::from_iter([(
             reqwest::header::HeaderName::from_static("x-mittelblau-driver"),
             reqwest::header::HeaderValue::from_static("fixture"),
@@ -71,6 +77,9 @@ pub fn fido_assertion(directory: &Path, flow: &MFAAuthContinue, count: u32) -> R
     Ok(json!({"id":url64(b"smoke-security-key"),"clientDataJSON":url64(&client),"authenticatorData":url64(&auth),"signature":url64(&signer.sign_to_vec()?)}).to_string())
 }
 pub async fn run(directory: &Path, scenario: &str) -> Result<()> {
+    if scenario.starts_with("authenticator-") {
+        return crate::authenticator::run(directory, scenario).await;
+    }
     if scenario == "broker" {
         return crate::broker::run(directory).await;
     }
@@ -135,13 +144,24 @@ pub async fn run(directory: &Path, scenario: &str) -> Result<()> {
             "first voice poll must remain pending"
         );
         tokio::time::sleep(Duration::from_secs(5)).await;
+        let denial_mark = request_rows(directory)?.len();
         let result = app
             .acquire_token_by_mfa_flow(USER, None, Some(2), &mut flow)
             .await;
         if scenario == "voice-denied" {
             ensure!(
-                result.is_err() && !matches!(result, Err(MsalError::MFAPollContinue)),
-                "denial was treated as pending/success"
+                matches!(result, Err(MsalError::AuthorizationDenied)),
+                "voice denial did not return AuthorizationDenied"
+            );
+            ensure!(
+                request_rows(directory)?[denial_mark..]
+                    .iter()
+                    .any(|row| row["path"] == "/common/SAS/EndAuth"
+                        && row["status"] == 200
+                        && row["auth_method"] == "TwoWayVoiceOffice"
+                        && row["auth_success"] == false
+                        && row["auth_result"] == "AuthenticationFailed"),
+                "voice denial has no new terminal server rejection"
             );
             return Ok(());
         }
@@ -328,6 +348,7 @@ async fn password_and_pkce(app: &PublicClientApplication, directory: &Path) -> R
     ensure!(response.status().is_redirection(), "PKCE login failed");
     let redirect = response.headers()["location"].to_str()?;
     // Rejected redirects must not redeem or consume the still-valid code.
+    let malformed_mark = request_rows(directory)?.len();
     for mutation in ["missing-state", "wrong-state", "missing-code"] {
         let mut altered = url::Url::parse(redirect)?;
         let mut pairs: Vec<(String, String)> = altered.query_pairs().into_owned().collect();
@@ -360,6 +381,16 @@ async fn password_and_pkce(app: &PublicClientApplication, directory: &Path) -> R
         "https://example.test/callback?error=access_denied").await,
         Err(MsalError::AcquireTokenFailed(ref e)) if e.error == "access_denied"),
         "OAuth authorization denial was not surfaced"
+    );
+    ensure!(
+        !request_rows(directory)?[malformed_mark..]
+            .iter()
+            .any(|row| row["method"] == "POST"
+                && row["grant_type"] == "authorization_code"
+                && row["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("/token"))),
+        "malformed callback sent a token request"
     );
     let token = app
         .acquire_token_by_authorization_code_pkce_flow(&flow, redirect)

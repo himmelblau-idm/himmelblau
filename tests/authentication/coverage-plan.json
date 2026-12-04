@@ -152,14 +152,15 @@
     "note": "No signed AD FS trust backend configured; probe the private continuation, without claiming client execution."
   },
   "auth::get_one_time_code:POST:1": {
-    "scenario": "rejections",
+    "scenario": "authenticator-ngc",
     "method": "POST",
     "path": "/common/GetOneTimeCode",
     "statuses": [
-      404
+      200
     ],
-    "driver": "probe",
-    "note": "Remote NGC excluded by request; never advertised."
+    "driver": "libhimmelblau",
+    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness.",
+    "origin": "sdk"
   },
   "auth::get_cred_type:POST:1": {
     "scenario": "totp",
@@ -208,14 +209,15 @@
     "driver": "libhimmelblau"
   },
   "auth::request_authorization_passwordless_internal:POST:1": {
-    "scenario": "rejections",
+    "scenario": "authenticator-ngc",
     "method": "POST",
     "path": "/common/login",
     "statuses": [
-      400
+      302
     ],
-    "driver": "probe",
-    "note": "NGC is not advertised; probe its blocked login completion shape."
+    "driver": "libhimmelblau",
+    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness.",
+    "origin": "sdk"
   },
   "auth::exchange_authorization_code_for_access_token_internal:POST:1": {
     "scenario": "totp",
@@ -257,14 +259,15 @@
     "driver": "libhimmelblau"
   },
   "auth::acquire_token_by_mfa_flow:POST:2": {
-    "scenario": "rejections",
+    "scenario": "authenticator-ngc",
     "method": "POST",
-    "path": "/common/DeviceCodeStatus",
+    "path": "/common/GetSessionState",
     "statuses": [
-      404
+      200
     ],
-    "driver": "probe",
-    "note": "Remote NGC polling excluded; explicitly probe its unsupported request shape."
+    "driver": "libhimmelblau",
+    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness.",
+    "origin": "sdk"
   },
   "auth::request_nonce_from_endpoint:POST:1": {
     "scenario": "broker",
