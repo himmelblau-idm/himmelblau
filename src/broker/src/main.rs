@@ -20,7 +20,7 @@ use himmelblau_unix_common::config::HimmelblauConfig;
 use himmelblau_unix_common::i18n::{tr, translate_external_message};
 use himmelblau_unix_common::pam::{Options, PamResultCode};
 use identity_dbus_broker::{session_broker_serve, LogLevelCallbacks, SessionBroker};
-use pinentry::PassphraseInput;
+use pinentry::{unix, PassphraseInput};
 use sd_notify::NotifyState;
 use secrecy::ExposeSecret;
 use std::fmt;
@@ -147,6 +147,22 @@ fn interactive_session_available() -> bool {
         return false;
     }
     true
+}
+
+/// Return a valid terminal type for pinentry's Assuan options.
+///
+/// Some graphical session managers export `TERM=`. pinentry-rs only applies
+/// its fallback when the variable is absent, and an empty `ttytype` option is
+/// rejected by pinentry before a graphical dialog can be shown.
+fn pinentry_tty_type(term: Option<&str>) -> &str {
+    term.filter(|value| !value.is_empty())
+        .unwrap_or("xterm-256color")
+}
+
+fn pinentry_unix_options(term: Option<&str>) -> unix::Options<'_> {
+    unix::Options::builder()
+        .tty_type(pinentry_tty_type(term))
+        .build()
 }
 
 /// True when a broker SSO cookie response carries a usable cookie.
@@ -281,8 +297,18 @@ fn show_pinentry_message(msg: &str) {
         error!("No pinentry binary found for authentication message");
         return;
     };
-    if let Err(e) = dialog.with_ok(ok_label).show_message(&msg) {
-        error!("pinentry message failed: {:?}", e);
+    // A non-UTF-8 TERM fails `var` and is treated as unset.
+    let term = std::env::var("TERM").ok();
+    dialog.with_unix_options(pinentry_unix_options(term.as_deref()));
+    // Pinentry-rs panics on oversized Assuan lines; never let that
+    // unwind through the D-Bus handler.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dialog.with_ok(ok_label).show_message(&msg)
+    })) {
+        Ok(Ok(())) => {}
+        Ok(Err(pinentry::Error::Cancelled)) => {}
+        Ok(Err(e)) => error!("pinentry message failed: {:?}", e),
+        Err(_) => error!("pinentry message panicked"),
     }
 }
 
@@ -462,14 +488,21 @@ impl MessagePrinter for PinentryMessagePrinter {
     fn prompt_echo_off(&self, prompt: &str) -> Option<String> {
         let mut input = PassphraseInput::with_default_binary()?;
         let (prompt, description) = pinentry_prompt_fields(prompt, self.take_pending_message());
+        // A non-UTF-8 TERM fails `var` and is treated as unset.
+        let term = std::env::var("TERM").ok();
         input
             .with_title(PINENTRY_TITLE)
             .with_description(description.as_str())
-            .with_prompt(prompt.as_str());
-        match input.interact() {
-            Ok(secret) => Some(secret.expose_secret().to_string()),
-            Err(e) => {
+            .with_prompt(prompt.as_str())
+            .with_unix_options(pinentry_unix_options(term.as_deref()));
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| input.interact())) {
+            Ok(Ok(secret)) => Some(secret.expose_secret().to_string()),
+            Ok(Err(e)) => {
                 debug!("pinentry interaction failed: {:?}", e);
+                None
+            }
+            Err(_) => {
+                error!("pinentry interaction panicked");
                 None
             }
         }
@@ -921,6 +954,16 @@ mod tests {
             escaped.push_str("%5C");
         }
         format!("{command} {escaped}\n").len()
+    }
+
+    #[test]
+    fn pinentry_tty_type_replaces_missing_or_empty_values() {
+        assert_eq!(pinentry_tty_type(None), "xterm-256color");
+        assert_eq!(pinentry_tty_type(Some("")), "xterm-256color");
+        assert_eq!(
+            pinentry_tty_type(Some("screen-256color")),
+            "screen-256color"
+        );
     }
 
     #[test]
