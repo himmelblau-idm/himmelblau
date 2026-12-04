@@ -190,6 +190,18 @@ impl IdProviderProxy {
 
         Ok(proxy)
     }
+
+    pub(crate) async fn local_join_status<D: KeyStoreTxn + Send>(
+        &self,
+        account: &str,
+        keystore: &mut D,
+    ) -> Option<(bool, bool)> {
+        match self.provider.as_ref() {
+            Providers::Himmelblau(provider) => provider.local_join_status(account, keystore).await,
+            Providers::Oidc(_) => None,
+        }
+    }
+
     async fn find_provider(&self, domain: Option<&str>) -> Result<&Providers, IdpError> {
         let provider = self.provider.as_ref();
         let found = match (domain, provider) {

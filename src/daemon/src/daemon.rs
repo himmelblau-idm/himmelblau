@@ -47,7 +47,7 @@ use himmelblau_unix_common::resolver::{AuthSession, OnExpiry, Resolver};
 use himmelblau_unix_common::unix_config::UidAttr;
 use himmelblau_unix_common::unix_passwd::{parse_etc_group, parse_etc_passwd};
 use himmelblau_unix_common::unix_proto::{
-    ClientRequest, ClientResponse, PamAuthResponse, TaskRequest, TaskResponse,
+    ClientRequest, ClientResponse, PamAuthResponse, TaskRequest, TaskResponse, ENTRA_JOIN_SERVICE,
 };
 use himmelblau_unix_common::user_map::UserMap;
 use himmelblau_unix_common::{tpm_init, tpm_loadable_machine_key, tpm_machine_key};
@@ -470,6 +470,7 @@ async fn handle_client(
 
     let mut reqs = Framed::new(sock, ClientCodec);
     let mut pam_auth_session_state = None;
+    let mut local_join = false;
 
     // Setup a broadcast channel so that if we have an unexpected disconnection, we can
     // tell consumers to stop work.
@@ -561,8 +562,16 @@ async fn handle_client(
                 let account_id = account_id.to_lowercase();
                 let span = span!(Level::INFO, "pam authenticate init");
                 trace!("pam authenticate init");
+                let is_local_join = service == ENTRA_JOIN_SERVICE;
 
                 async {
+                    if is_local_join {
+                        pam_auth_session_state = None;
+                        if cfg.local_join_account(ucred.uid()).as_deref() != Ok(account_id.as_str()) {
+                            warn!("Refusing Entra join for an unmapped local caller or disabled join configuration");
+                            return ClientResponse::Error;
+                        }
+                    }
                     // We may re-init upon auth failure, at which point we will
                     // disregard the previous state and start over.
                     match cachelayer
@@ -570,13 +579,14 @@ async fn handle_client(
                             account_id.as_str(),
                             service.as_str(),
                             no_hello_pin,
-                            force_reauth,
+                            force_reauth || is_local_join,
                             shutdown_tx.subscribe(),
                         )
                         .await
                     {
                         Ok((auth_session, pam_auth_response)) => {
                             pam_auth_session_state = Some(auth_session);
+                            local_join = is_local_join;
                             pam_auth_response.into()
                         }
                         Err(_) => ClientResponse::Error,
@@ -602,7 +612,7 @@ async fn handle_client(
                                         AuthSession::Success(account_id) => {
                                             let account_id = account_id.to_lowercase();
                                             match resp {
-                                                PamAuthResponse::Success => {
+                                                PamAuthResponse::Success if !local_join => {
                                                     let is_oidc_auth =
                                                         cfg.get_oidc_issuer_url().is_some();
 
@@ -1068,6 +1078,19 @@ async fn handle_client(
                 } else {
                     error!("Only root may set the offline break glass time to live");
                     ClientResponse::Error
+                }
+            }
+            ClientRequest::EntraJoinStatus(account) => {
+                if cfg.local_join_account(ucred.uid()).as_deref() != Ok(account.as_str()) {
+                    ClientResponse::Error
+                } else {
+                    match cachelayer.local_join_status(ucred.uid(), &account).await {
+                        Some((enrolled, prt_cached)) => ClientResponse::EntraJoinStatus {
+                            enrolled,
+                            prt_cached,
+                        },
+                        None => ClientResponse::Error,
+                    }
                 }
             }
             ClientRequest::Status => {

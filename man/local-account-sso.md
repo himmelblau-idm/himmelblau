@@ -16,13 +16,16 @@ Before installing, set the following in `/etc/himmelblau/himmelblau.conf`:
 
 ```ini
 [global]
+domain = contoso.com
 login_integration = disabled
 join_type = join
 user_map_file = /etc/himmelblau/user-map
 local_groups =
+allow_console_password_only = false
 ```
 
-Create `/etc/himmelblau/user-map`, owned by root and writable only by root:
+Create `/etc/himmelblau/user-map`, owned and writable only by root and readable
+by the mapped local user (for example, `root:root` with mode `0644`):
 
 ```text
 localuser:user@contoso.com
@@ -40,7 +43,7 @@ dependencies/recommendations and inspect the transaction before accepting it.
 For example, when using configured Debian/Ubuntu repositories:
 
 ```sh
-sudo apt-get --no-install-recommends install himmelblau himmelblau-broker himmelblau-sso
+sudo apt-get --no-install-recommends install himmelblau himmelblau-broker himmelblau-sso himmelblau-sso-policies
 ```
 
 For an RPM distribution, use its corresponding package selection and disable
@@ -57,18 +60,25 @@ for this workflow, and do not use this option as an automatic migration tool.
 ## Explicit sign-in and SSO
 
 Start the daemon according to the installed package's normal service workflow.
-In the intended local user's session, run:
+In the mapped local user's session, run without `sudo`:
 
 ```sh
-aad-tool auth-test --name user@contoso.com
-aad-tool status
+aad-tool join
 ```
 
-Complete the normal Entra authentication/MFA and Hello setup prompts. The
-existing authentication flow handles device enrollment when needed, according
-to `join_type` and tenant policy. Enrollment and user authentication are separate
-operations: joining a device alone neither issues user tokens nor makes it
-Intune-compliant. No unattended tenant join or MFA bypass is added here.
+The command selects the Entra account from the local mapping. Add
+`--name user@contoso.com` to require a specific mapping before signing in.
+Complete the configured online Entra authentication and any Hello setup prompts.
+With `enable_experimental_mfa = false`, follow the displayed device authorization
+instructions in a browser (DAG). To use a security key directly from the CLI,
+enable `enable_experimental_mfa` and `enable_passwordless_security_key`. The key
+must be accessible to the machine running `aad-tool`, and the tenant must permit
+the selected authentication method. The existing flow handles device enrollment
+when needed under tenant policy.
+
+The command reports local device enrollment and the presence of a cached
+Primary Refresh Token (PRT) separately. Verify the join type and owner in the
+Entra admin center. Device compliance is evaluated separately by tenant policy.
 
 Use the existing supported browser extension/native host and per-user broker
 for SSO. After a restart or credential expiry, the broker may require an
@@ -100,10 +110,12 @@ PAM/NSS rules remain their owners' responsibility.
 
 On a test VM, compare `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf`, PAM
 configuration, local UID/GID and login behavior before and after installation.
-Confirm local login/sudo work without the network or daemon; separately verify
-authenticated browser SSO for the mapped user and isolation from another local
-user. Also test expiry/restart and an invalid PIN. This document describes the
-required validation, not evidence that those tests have already passed.
+Confirm local login/sudo work without the network or daemon. Run `aad-tool join`
+as the mapped user and verify the device and owner in the Entra admin center.
+Use the mapped user's browser profile to verify SSO and exercise a broker-backed
+application's access-token flow. Verify that a different local user cannot join
+as that Entra identity or use its broker credentials. Also test expiry/restart
+and an invalid PIN.
 
 Before enabling `integrated` on a broker-only host, plan and explicitly install
 the distribution's login integration packages/configuration. Changing the

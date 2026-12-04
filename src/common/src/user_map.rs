@@ -16,6 +16,11 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+use crate::unix_passwd::parse_etc_passwd;
 
 pub struct UserMap {
     forward: HashMap<String, String>,
@@ -24,36 +29,70 @@ pub struct UserMap {
 
 impl UserMap {
     pub fn new(user_map_file: &str) -> UserMap {
+        Self::parse(&fs::read_to_string(user_map_file).unwrap_or_default())
+    }
+
+    fn parse(contents: &str) -> UserMap {
         let mut forward = HashMap::new();
         let mut reverse = HashMap::new();
 
-        // User map lines are colon seperated.
-        if let Ok(lines) = std::fs::read_to_string(user_map_file) {
-            for line in lines.lines() {
-                if line.trim_start().starts_with("#") || line.trim().is_empty() {
-                    continue;
-                }
-                let mut it = line.splitn(2, ':');
-                let local = it.next().map(str::trim).unwrap_or("").to_string();
-                // The lowercase SPN names are because these are case-insensitive in Entra Id
-                let upn = it.next().map(str::trim).unwrap_or("").to_lowercase();
-
-                if local.is_empty() || upn.is_empty() {
-                    continue;
-                }
-                if forward.contains_key(&local) {
-                    continue;
-                }
-                if reverse.contains_key(&upn) {
-                    continue;
-                }
-
-                forward.insert(local.clone(), upn.clone());
-                reverse.insert(upn, local);
+        for line in contents.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
             }
+            let Some((local, upn)) = line.split_once(':') else {
+                continue;
+            };
+            let local = local.trim();
+            let upn = upn.trim().to_lowercase();
+            if local.is_empty()
+                || upn.is_empty()
+                || forward.contains_key(local)
+                || reverse.contains_key(&upn)
+            {
+                continue;
+            }
+
+            forward.insert(local.to_string(), upn.clone());
+            reverse.insert(upn, local.to_string());
         }
 
         UserMap { forward, reverse }
+    }
+
+    /// Resolve a unique local UID through an administrator-owned map. Reading
+    /// passwd directly keeps enrollment independent of NSS integration.
+    pub(crate) fn join_account(user_map_file: &str, uid: u32) -> Result<String, &'static str> {
+        if uid == 0 {
+            return Err("Run join as the mapped local user without sudo");
+        }
+        let passwd = fs::read("/etc/passwd").map_err(|_| "Cannot read /etc/passwd")?;
+        let users = parse_etc_passwd(&passwd).map_err(|_| "Cannot parse /etc/passwd")?;
+        let mut matches = users.iter().filter(|user| user.uid == uid);
+        let user = matches
+            .next()
+            .ok_or("Join requires an existing local account")?;
+        if matches.next().is_some() {
+            return Err("Multiple local accounts have this UID");
+        }
+
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(user_map_file)
+            .map_err(|_| "Cannot open user_map_file")?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Cannot inspect user_map_file")?;
+        if !metadata.is_file() || metadata.uid() != 0 || (metadata.mode() & 0o022) != 0 {
+            return Err("user_map_file must be a regular file owned and writable only by root");
+        }
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)
+            .map_err(|_| "Cannot read user_map_file")?;
+        Self::parse(&contents)
+            .get_upn_from_local(&user.name)
+            .ok_or("The local account has no Entra mapping in user_map_file")
     }
 
     pub fn get_upn_from_local(&self, username: &str) -> Option<String> {

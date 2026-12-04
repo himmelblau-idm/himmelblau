@@ -390,6 +390,17 @@ pub enum HimmelblauUnixOpt {
         #[clap(long)]
         force_reauth: bool,
     },
+    /// Join Microsoft Entra ID and sign in for broker SSO from a mapped local account.
+    ///
+    /// Run from the existing local account with login_integration = disabled and
+    /// join_type = join. This uses the configured Entra authentication flow.
+    Join {
+        #[clap(short, long)]
+        debug: bool,
+        /// Require this Entra user principal name to match the local mapping.
+        #[arg(long = "name")]
+        account_id: Option<String>,
+    },
     /// Clear or invalidate the himmelblaud resolver cache.
     ///
     /// By default, this marks all cached user and group entries as stale,
