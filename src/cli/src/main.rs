@@ -2078,7 +2078,9 @@ async fn main() -> ExitCode {
                 }
             };
             if cfg.get_login_integration() == LoginIntegration::Disabled {
-                error!("PAM configuration refused: login_integration = disabled");
+                eprintln!(
+                    "PAM configuration refused. Set login_integration = integrated to configure PAM."
+                );
                 return ExitCode::FAILURE;
             }
             if really && unsafe { libc::geteuid() } != 0 {
@@ -2518,7 +2520,10 @@ async fn main() -> ExitCode {
                 }
             };
 
-            println!("login integration: {:?}", cfg.get_login_integration());
+            println!(
+                "login integration: {}",
+                cfg.get_login_integration().as_str()
+            );
             let req = ClientRequest::Status;
 
             let spath = PathBuf::from(cfg.get_socket_path());

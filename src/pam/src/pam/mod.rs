@@ -1222,8 +1222,10 @@ impl PamHooks for PamKanidm {
         install_subscriber(opts.debug);
 
         debug!(?args, ?opts, "sm_close_session");
-
-        PamResultCode::PAM_SUCCESS
+        match get_cfg() {
+            Ok(_) => PamResultCode::PAM_SUCCESS,
+            Err(result) => result,
+        }
     }
 
     #[instrument(skip(pamh, args, _flags))]
@@ -1296,8 +1298,10 @@ impl PamHooks for PamKanidm {
         install_subscriber(opts.debug);
 
         debug!(?args, ?opts, "sm_setcred");
-
-        PamResultCode::PAM_SUCCESS
+        match get_cfg() {
+            Ok(_) => PamResultCode::PAM_SUCCESS,
+            Err(result) => result,
+        }
     }
 }
 

@@ -74,6 +74,15 @@ pub enum LoginIntegration {
     Disabled,
 }
 
+impl LoginIntegration {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Integrated => "integrated",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum IpVersionSelection {
     Both,
@@ -1462,15 +1471,16 @@ mod tests {
 
     #[test]
     fn test_get_login_integration() {
-        for (value, expected) in [
-            ("integrated", LoginIntegration::Integrated),
-            ("disabled", LoginIntegration::Disabled),
-            ("DISABLED", LoginIntegration::Disabled),
-            ("invalid", LoginIntegration::Integrated),
+        for (value, expected, mode_name) in [
+            ("integrated", LoginIntegration::Integrated, "integrated"),
+            ("disabled", LoginIntegration::Disabled, "disabled"),
+            ("DISABLED", LoginIntegration::Disabled, "disabled"),
+            ("invalid", LoginIntegration::Integrated, "integrated"),
         ] {
             let path = create_temp_config(&format!("[global]\nlogin_integration = {value}\n"));
             let cfg = HimmelblauConfig::new(Some(&path)).unwrap();
             assert_eq!(cfg.get_login_integration(), expected);
+            assert_eq!(cfg.get_login_integration().as_str(), mode_name);
             fs::remove_file(path).unwrap();
         }
         assert_eq!(
