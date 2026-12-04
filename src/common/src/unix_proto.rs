@@ -242,8 +242,11 @@ pub enum ClientRequest {
     ClearCache,
     OfflineBreakGlass(Option<u64>),
     Status,
+    EntraJoinStatus(String),
     ComplianceCheck,
 }
+
+pub const ENTRA_JOIN_SERVICE: &str = "aad-tool-join";
 
 impl ClientRequest {
     /// Get a safe display version of the request, without credentials.
@@ -277,6 +280,7 @@ impl ClientRequest {
             ClientRequest::ClearCache => "ClearCache".to_string(),
             ClientRequest::OfflineBreakGlass(ttl) => format!("OfflineBreakGlass({:?})", ttl),
             ClientRequest::Status => "Status".to_string(),
+            ClientRequest::EntraJoinStatus(_) => "EntraJoinStatus".to_string(),
             ClientRequest::ComplianceCheck => "ComplianceCheck".to_string(),
         }
     }
@@ -292,6 +296,10 @@ pub enum ClientResponse {
 
     PamStatus(Option<bool>),
     PamAuthenticateStepResponse(PamAuthResponse),
+    EntraJoinStatus {
+        enrolled: bool,
+        prt_cached: bool,
+    },
 
     Ok,
     Error,

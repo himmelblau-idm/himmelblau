@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<parameter name="login_integration"
+           section="global"
+           type="enum"
+           rust_type="LoginIntegration"
+           documented="true"
+           domain_specific="false"
+           order="1815">
+<description>
+Controls PAM/NSS login integration. The default
+.B integrated
+retains the existing behavior. With
+.B disabled,
+PAM returns PAM_IGNORE, NSS publishes no Himmelblau identities or groups,
+and aad-tool configure-pam refuses to configure login integration.
+The daemon, aad-tool authentication and the user broker remain available.
+This is not an uninstaller or a package installation switch. For a fresh
+broker-only installation, omit the pam-himmelblau and nss-himmelblau packages
+and disable package-manager recommendations. Their installation scripts
+can configure the system before the runtime reads this option.
+Restore any existing PAM/NSS configuration separately before switching modes.
+On NixOS, set services.himmelblau.settings.login_integration to "disabled"
+to omit the module's PAM/NSS configuration as well.
+Use user_map_file to explicitly associate existing local users with Entra
+identities. Device enrollment alone does not issue user tokens or provide
+Intune compliance. See man/local-account-sso.md for the workflow and limitations.
+</description>
+<conf_description>PAM/NSS integration: integrated, or disabled for local-account SSO.</conf_description>
+<default>integrated</default>
+<default_const>LoginIntegration::Integrated</default_const>
+<example>login_integration = disabled</example>
+<enum_values>
+  <value rust="LoginIntegration::Integrated">integrated</value>
+  <value rust="LoginIntegration::Disabled">disabled</value>
+</enum_values>
+</parameter>

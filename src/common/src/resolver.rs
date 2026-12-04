@@ -44,6 +44,7 @@ use crate::idprovider::interface::{
     UserToken,
     UserTokenState,
 };
+use crate::idprovider::IdProviderProxy;
 use crate::unix_config::{HomeAttr, UidAttr};
 use crate::unix_proto::{HomeDirectoryInfo, NssGroup, NssUser, PamAuthRequest, PamAuthResponse};
 
@@ -2769,6 +2770,23 @@ mod tests {
             .await;
 
         assert!(result.is_err());
+    }
+}
+
+impl Resolver<IdProviderProxy> {
+    /// Return local enrollment and cache state without retrieving any token bytes.
+    pub async fn local_join_status(&self, uid: u32, account: &str) -> Option<(bool, bool)> {
+        let uid_excluded = self.check_nxset(None, Some(uid)).await;
+        let mut txn = self.db.write().await;
+        let (enrolled, prt_cached) = self.client.local_join_status(account, &mut txn).await?;
+        let broker_ready = prt_cached
+            && !uid_excluded
+            && txn
+                .get_account(&Id::Gid(uid))
+                .ok()?
+                .is_some_and(|(token, _)| token.spn.eq_ignore_ascii_case(account));
+        txn.commit().ok()?;
+        Some((enrolled, broker_ready))
     }
 }
 

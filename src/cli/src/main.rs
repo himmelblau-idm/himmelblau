@@ -41,7 +41,9 @@ use himmelblau::{ConfidentialClientApplication, UserToken};
 use himmelblau_unix_common::auth::{authenticate_async, SimpleMessagePrinter};
 use himmelblau_unix_common::auth_handle_mfa_resp;
 use himmelblau_unix_common::client::call_daemon;
-use himmelblau_unix_common::config::{parse_ttl_to_seconds, split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{
+    parse_ttl_to_seconds, split_username, HimmelblauConfig, LoginIntegration,
+};
 use himmelblau_unix_common::constants::{
     CONFIDENTIAL_CLIENT_CERT_KEY_TAG, CONFIDENTIAL_CLIENT_CERT_TAG, CONFIDENTIAL_CLIENT_SECRET_TAG,
     DEFAULT_APP_ID, DEFAULT_CONFIG_PATH, DEFAULT_HSM_PIN_PATH_ENC, DEFAULT_ODC_PROVIDER,
@@ -57,7 +59,7 @@ use himmelblau_unix_common::reserved_ids::{
 use himmelblau_unix_common::tpm::{confidential_client_creds, open_tpm, resolve_hsm_type};
 use himmelblau_unix_common::tpm_init;
 use himmelblau_unix_common::unix_config::HsmType;
-use himmelblau_unix_common::unix_proto::{ClientRequest, ClientResponse};
+use himmelblau_unix_common::unix_proto::{ClientRequest, ClientResponse, ENTRA_JOIN_SERVICE};
 use himmelblau_unix_common::{tpm_loadable_machine_key, tpm_machine_key};
 use kanidm_hsm_crypto::glue::traits::EncodeDer;
 use kanidm_hsm_crypto::glue::{
@@ -894,6 +896,90 @@ async fn confidential_client_access_token(
     None
 }
 
+async fn join_entra(requested_account: Option<&str>) -> ExitCode {
+    let (uid, effective_uid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if uid == 0 || uid != effective_uid {
+        error!("Run aad-tool join as the mapped local user without sudo");
+        return ExitCode::FAILURE;
+    }
+    let cfg = match HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            error!("Failed to read {}: {}", DEFAULT_CONFIG_PATH, err);
+            return ExitCode::FAILURE;
+        }
+    };
+    let account = match cfg.local_join_account(uid) {
+        Ok(account) => account,
+        Err(err) => {
+            error!("{}", err);
+            return ExitCode::FAILURE;
+        }
+    };
+    if requested_account.is_some_and(|requested| requested.to_lowercase() != account) {
+        error!("The requested Entra account does not match this local user's mapping");
+        return ExitCode::FAILURE;
+    }
+
+    println!("Signing in to Entra as {account}.");
+    let socket_path = cfg.get_socket_path();
+    let timeout = cfg.get_unix_sock_timeout();
+    let opts = Options {
+        force_reauth: true,
+        ..Default::default()
+    };
+    let result = authenticate_async(
+        None,
+        cfg,
+        account.clone(),
+        ENTRA_JOIN_SERVICE.to_string(),
+        opts,
+        Arc::new(SimpleMessagePrinter::default()),
+    )
+    .await;
+    if result != PamResultCode::PAM_SUCCESS {
+        error!("Entra join sign-in failed: {:?}", result);
+        return ExitCode::FAILURE;
+    }
+
+    match call_daemon(
+        &socket_path,
+        ClientRequest::EntraJoinStatus(account),
+        timeout,
+    )
+    .await
+    {
+        Ok(ClientResponse::EntraJoinStatus {
+            enrolled,
+            prt_cached,
+        }) => {
+            if enrolled {
+                println!("Entra device enrollment is present on this machine.");
+            } else {
+                error!("No Entra device enrollment could be verified locally");
+            }
+            if prt_cached {
+                println!("The broker has a PRT cached for this local user's Entra account.");
+            } else {
+                error!("The broker could not verify a cached PRT for this local user");
+            }
+            if enrolled && prt_cached {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Ok(_) => {
+            error!("The daemon did not report Entra device and broker status");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            error!("Could not check Entra device and broker status: {:?}", err);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[instrument]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -951,6 +1037,7 @@ async fn main() -> ExitCode {
             account_id: _,
             force_reauth: _,
         } => debug,
+        HimmelblauUnixOpt::Join { debug, .. } => debug,
         HimmelblauUnixOpt::CacheClear {
             debug,
             nss: _,
@@ -1938,6 +2025,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        HimmelblauUnixOpt::Join { account_id, .. } => join_entra(account_id.as_deref()).await,
         HimmelblauUnixOpt::CacheClear {
             debug: _,
             nss,
@@ -2068,6 +2156,19 @@ async fn main() -> ExitCode {
             try_unseal,
         } => {
             trace!("Configuring pam_himmelblau ...");
+            let cfg = match HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    error!("Failed to read configuration: {}", err);
+                    return ExitCode::FAILURE;
+                }
+            };
+            if cfg.get_login_integration() == LoginIntegration::Disabled {
+                eprintln!(
+                    "PAM configuration refused. Set login_integration = integrated to configure PAM."
+                );
+                return ExitCode::FAILURE;
+            }
             if really && unsafe { libc::geteuid() } != 0 {
                 error!("This command must be run as root.");
                 return ExitCode::FAILURE;
@@ -2505,6 +2606,10 @@ async fn main() -> ExitCode {
                 }
             };
 
+            println!(
+                "login integration: {}",
+                cfg.get_login_integration().as_str()
+            );
             let req = ClientRequest::Status;
 
             let spath = PathBuf::from(cfg.get_socket_path());

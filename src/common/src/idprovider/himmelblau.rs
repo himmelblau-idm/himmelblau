@@ -41,7 +41,7 @@ use crate::idprovider::common::{BadPinCounter, RefreshCache};
 use crate::idprovider::interface::{tpm, UserTokenState};
 use crate::reserved_ids::{is_systemd_dynamic_id, SYSTEMD_DYNAMIC_ID_MAX, SYSTEMD_DYNAMIC_ID_MIN};
 use crate::tpm::confidential_client_creds;
-use crate::unix_proto::PamAuthRequest;
+use crate::unix_proto::{PamAuthRequest, ENTRA_JOIN_SERVICE};
 use crate::user_map::UserMap;
 use crate::{
     cache_token_with_loaded_hello_key, check_hello_totp_enabled, check_hello_totp_setup,
@@ -1675,6 +1675,16 @@ impl IdProvider for HimmelblauProvider {
         }
         macro_rules! enroll_and_obtain_enrolled_token {
             ($token:ident, $cred:expr) => {{
+                // The user completing browser DAG or FIDO can differ from the
+                // requested account. Verify the identity before setting the device owner.
+                if service == ENTRA_JOIN_SERVICE
+                    && !self.token_matches_account(account_id, &$token).await?
+                {
+                    return Ok((
+                        AuthResult::Denied(tr("Authenticated user does not match the mapped Entra account.")),
+                        AuthCacheAction::None,
+                    ));
+                }
                 if !self.is_domain_joined(keystore).await {
                     debug!("Device is not enrolled. Enrolling now.");
                     if let Err(e) = self.join_domain(tpm, &$token, keystore, machine_key).await {
@@ -4381,6 +4391,32 @@ impl HimmelblauProvider {
         }
     }
 
+    async fn token_matches_account(
+        &self,
+        account_id: &str,
+        token: &UnixUserToken,
+    ) -> Result<bool, IdpError> {
+        let spn = token.spn().map_err(|e| {
+            error!("Failed fetching user spn: {:?}", e);
+            IdpError::BadRequest
+        })?;
+        if account_id.to_lowercase() == spn.to_lowercase() {
+            return Ok(true);
+        }
+        // Different domains may be aliases. An alias still requires the same
+        // local part, including when a different user completes MFA.
+        let (local1, domain1) = split_username(account_id).ok_or_else(|| {
+            error!("Failed splitting account_id username");
+            IdpError::BadRequest
+        })?;
+        let (local2, domain2) = split_username(&spn).ok_or_else(|| {
+            error!("Failed splitting spn username");
+            IdpError::BadRequest
+        })?;
+        let domains_match = self.domains_are_aliases(domain1, domain2).await;
+        Ok(local1.to_lowercase() == local2.to_lowercase() && domains_match)
+    }
+
     #[instrument(level = "debug", skip_all)]
     async fn token_validate(
         &self,
@@ -4399,38 +4435,13 @@ impl HimmelblauProvider {
             .unwrap_or_else(|_| "unknown".to_string());
         match &token.access_token {
             Some(_) => {
-                /* Fixes bug#37: MFA can respond with different user than requested.
-                 * Azure resource names are case insensitive.
-                 */
-                let spn = token.spn().map_err(|e| {
-                    error!("Failed fetching user spn: {:?}", e);
-                    IdpError::BadRequest
-                })?;
-                if account_id.to_string().to_lowercase() != spn.to_string().to_lowercase() {
-                    /* Fixes bug#801: The authenticated user might have a mis-matched
-                     * response because the domains are aliases of one another.
-                     * Both the local part AND the domains must match — otherwise a
-                     * different user authenticating in the same tenant would be
-                     * silently accepted (e.g. user2 unlocking user1's locked screen
-                     * via a passkey QR scan).
-                     */
-                    let (local1, domain1) = split_username(account_id).ok_or_else(|| {
-                        error!("Failed splitting account_id username");
-                        IdpError::BadRequest
-                    })?;
-                    let (local2, domain2) = split_username(&spn).ok_or_else(|| {
-                        error!("Failed splitting spn username");
-                        IdpError::BadRequest
-                    })?;
-                    let domains_match = self.domains_are_aliases(domain1, domain2).await;
-                    if local1.to_lowercase() != local2.to_lowercase() || !domains_match {
-                        let msg = tr_fmt(
-                            "Authenticated user {user} does not match requested user",
-                            &[("user", uuid.to_string())],
-                        );
-                        error!("{}", msg);
-                        return Ok(AuthResult::Denied(msg));
-                    }
+                if !self.token_matches_account(account_id, token).await? {
+                    let msg = tr_fmt(
+                        "Authenticated user {user} does not match requested user",
+                        &[("user", uuid.to_string())],
+                    );
+                    error!("{}", msg);
+                    return Ok(AuthResult::Denied(msg));
                 }
                 info!("Authentication successful for user '{}'", uuid);
                 // If an encrypted PRT is present, store it in the mem cache
@@ -5178,6 +5189,20 @@ impl HimmelblauProvider {
                 where_: "intune_enroll".to_string(),
             })
         }
+    }
+
+    pub(crate) async fn local_join_status<D: KeyStoreTxn + Send>(
+        &self,
+        account: &str,
+        keystore: &mut D,
+    ) -> Option<(bool, bool)> {
+        if self.is_consumer_tenant().await {
+            return None;
+        }
+        let enrolled = self.is_domain_joined(keystore).await;
+        self.refresh_cache.purge().await;
+        let prt_cached = self.refresh_cache.prt_age(account).await.is_some();
+        Some((enrolled, prt_cached))
     }
 
     #[instrument(level = "debug", skip_all)]

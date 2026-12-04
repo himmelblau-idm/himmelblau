@@ -11,6 +11,7 @@
   customPinentry ? false,
   shell ? null,
   emptyCorePackages ? false,
+  loginIntegration ? "integrated",
 }:
 let
   pkgs = import nixpkgs { };
@@ -29,6 +30,7 @@ let
           pamPackage = pkgs.emptyDirectory // { lib = pkgs.emptyDirectory; };
           nssPackage = pkgs.emptyDirectory;
           settings = {
+            login_integration = loginIntegration;
             tpm_tcti_name = tcti;
             hsm_pin_path = pinPath;
           } // pkgs.lib.optionalAttrs (shell != null) { inherit shell; };
@@ -129,4 +131,13 @@ in
       name: rule: pkgs.lib.hasPrefix "himmelblau" name
     ) cfg.security.pam.services.login.rules.auth
   );
+  loginIntegration = {
+    nss = builtins.filter (name: name == "himmelblau") cfg.system.nssDatabases.passwd;
+    pam = pkgs.lib.mapAttrs (_: service: {
+      auth = builtins.attrNames service.rules.auth;
+      account = builtins.attrNames service.rules.account;
+      session = builtins.attrNames service.rules.session;
+      password = builtins.attrNames service.rules.password;
+    }) cfg.security.pam.services;
+  };
 }

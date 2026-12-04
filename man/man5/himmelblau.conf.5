@@ -1,4 +1,4 @@
-.TH HIMMELBLAU.CONF "5" "November 2026" "Himmelblau Configuration" "File Formats"
+.TH HIMMELBLAU.CONF "5" "December 2026" "Himmelblau Configuration" "File Formats"
 .SH NAME
 himmelblau.conf \- Configuration file for Himmelblau, enabling Azure Entra ID authentication on Linux.
 
@@ -658,6 +658,33 @@ Default: 300
 
 .P
 Example: local_groups_reconcile_interval = 300
+
+.TP
+.B login_integration
+.RE
+Controls PAM/NSS login integration. The default
+.B integrated
+retains the existing behavior. With
+.B disabled,
+PAM returns PAM_IGNORE, NSS publishes no Himmelblau identities or groups,
+and aad-tool configure-pam refuses to configure login integration.
+The daemon, aad-tool authentication and the user broker remain available.
+This is not an uninstaller or a package installation switch. For a fresh
+broker-only installation, omit the pam-himmelblau and nss-himmelblau packages
+and disable package-manager recommendations. Their installation scripts
+can configure the system before the runtime reads this option.
+Restore any existing PAM/NSS configuration separately before switching modes.
+On NixOS, set services.himmelblau.settings.login_integration to "disabled"
+to omit the module's PAM/NSS configuration as well.
+Use user_map_file to explicitly associate existing local users with Entra
+identities. Device enrollment alone does not issue user tokens or provide
+Intune compliance. See man/local-account-sso.md for the workflow and limitations.
+
+.P
+Default: integrated
+
+.P
+Example: login_integration = disabled
 
 .TP
 .B sudo_groups

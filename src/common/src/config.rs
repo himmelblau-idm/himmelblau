@@ -47,6 +47,7 @@ use crate::constants::{
 };
 use crate::mapping::{MappedNameCache, Mode};
 use crate::unix_config::{HomeAttr, HsmType};
+use crate::user_map::UserMap;
 use himmelblau::auth::IpVersion;
 use himmelblau::error::MsalError;
 use idmap::{DEFAULT_IDMAP_RANGE, DEFAULT_SUBID_RANGE};
@@ -66,6 +67,21 @@ pub enum IdAttr {
 pub enum JoinType {
     Join,
     Register,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum LoginIntegration {
+    Integrated,
+    Disabled,
+}
+
+impl LoginIntegration {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Integrated => "integrated",
+            Self::Disabled => "disabled",
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -362,6 +378,24 @@ fn load_config_hierarchy(
 }
 
 impl HimmelblauConfig {
+    /// Check the shared CLI and daemon requirements for Entra join from a local account.
+    pub fn local_join_account(&self, uid: u32) -> Result<String, &'static str> {
+        if self.get_login_integration() != LoginIntegration::Disabled {
+            return Err("Set login_integration = disabled before using aad-tool join");
+        }
+        if self.get_oidc_issuer_url().is_some() || self.get_configured_entra_domain().is_none() {
+            return Err("Configure a Microsoft Entra domain before using aad-tool join");
+        }
+        if self.get_join_type() != JoinType::Join {
+            return Err("Set join_type = join before using aad-tool join");
+        }
+        let upn = UserMap::join_account(&self.get_user_map_file(), uid)?;
+        match split_username(&upn) {
+            Some((name, domain)) if !name.is_empty() && !domain.is_empty() => Ok(upn),
+            _ => Err("The Entra mapping must contain a full user principal name"),
+        }
+    }
+
     pub fn new(config_path: Option<&str>) -> Result<HimmelblauConfig, String> {
         let mut sconfig = Ini::new();
         let mut filename: String = DEFAULT_CONFIG_PATH.to_string();
@@ -1452,6 +1486,53 @@ mod tests {
         let temp_file = create_temp_config(invalid);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
         assert_eq!(config.get_initgroups_mode(), InitgroupsMode::Named);
+    }
+
+    #[test]
+    fn test_get_login_integration() {
+        for (value, expected, mode_name) in [
+            ("integrated", LoginIntegration::Integrated, "integrated"),
+            ("disabled", LoginIntegration::Disabled, "disabled"),
+            ("DISABLED", LoginIntegration::Disabled, "disabled"),
+            ("invalid", LoginIntegration::Integrated, "integrated"),
+        ] {
+            let path = create_temp_config(&format!("[global]\nlogin_integration = {value}\n"));
+            let cfg = HimmelblauConfig::new(Some(&path)).unwrap();
+            assert_eq!(cfg.get_login_integration(), expected);
+            assert_eq!(cfg.get_login_integration().as_str(), mode_name);
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(
+            create_empty_config().get_login_integration(),
+            LoginIntegration::Integrated
+        );
+    }
+
+    #[test]
+    fn local_join_requires_disabled_login_integration_and_entra_join() {
+        for (config, expected) in [
+            (
+                "",
+                "Set login_integration = disabled before using aad-tool join",
+            ),
+            (
+                "login_integration = disabled\n",
+                "Configure a Microsoft Entra domain before using aad-tool join",
+            ),
+            (
+                "login_integration = disabled\ndomain = example.com\njoin_type = register\n",
+                "Set join_type = join before using aad-tool join",
+            ),
+            (
+                "login_integration = disabled\ndomain = example.com\njoin_type = join\n",
+                "Run join as the mapped local user without sudo",
+            ),
+        ] {
+            let path = create_temp_config(&format!("[global]\n{config}"));
+            let cfg = HimmelblauConfig::new(Some(&path)).unwrap();
+            assert_eq!(cfg.local_join_account(0), Err(expected));
+            fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

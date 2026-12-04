@@ -550,6 +550,31 @@ in
       example = 300;
     };
 
+    login_integration = mkOption {
+      type = types.nullOr (types.enum [ "integrated" "disabled" ]);
+      default = "integrated";
+      description = ''
+        Controls PAM/NSS login integration. The default
+        **integrated**
+        retains the existing behavior. With
+        **disabled,**
+        PAM returns PAM_IGNORE, NSS publishes no Himmelblau identities or groups,
+        and aad-tool configure-pam refuses to configure login integration.
+        The daemon, aad-tool authentication and the user broker remain available.
+        This is not an uninstaller or a package installation switch. For a fresh
+        broker-only installation, omit the pam-himmelblau and nss-himmelblau packages
+        and disable package-manager recommendations. Their installation scripts
+        can configure the system before the runtime reads this option.
+        Restore any existing PAM/NSS configuration separately before switching modes.
+        On NixOS, set services.himmelblau.settings.login_integration to "disabled"
+        to omit the module's PAM/NSS configuration as well.
+        Use user_map_file to explicitly associate existing local users with Entra
+        identities. Device enrollment alone does not issue user tokens or provide
+        Intune compliance. See man/local-account-sso.md for the workflow and limitations.
+      '';
+      example = "disabled";
+    };
+
     sudo_groups = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
