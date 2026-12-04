@@ -13,9 +13,7 @@ on:
     - cron: '20 7 * * 2'
   push:
     branches: ["main"]
-  # PR runs use local-file analysis and omit repository-level SARIF categories,
-  # causing code scanning to report missing configurations against main.
-  # Keep Scorecard on the default branch for a consistent repository assessment.
+  pull_request:
 
 # Declare default permissions as read only.
 permissions: read-all
