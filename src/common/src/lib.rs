@@ -71,6 +71,9 @@ pub mod reserved_ids;
 pub mod resolver;
 #[cfg(target_family = "unix")]
 pub mod systemd_api;
+#[cfg(all(test, target_family = "unix"))]
+#[allow(clippy::unwrap_used)]
+mod test_log;
 #[cfg(target_family = "unix")]
 pub mod tpm;
 #[cfg(target_family = "unix")]
