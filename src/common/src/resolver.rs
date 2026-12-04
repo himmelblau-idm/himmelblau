@@ -393,6 +393,14 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
             _shutdown_rx: &broadcast::Receiver<()>,
         ) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
+            if self.user_get_error.load(Ordering::Acquire) == 8 {
+                return Ok((
+                    AuthRequest::Denied {
+                        msg: "Authentication could not be started".into(),
+                    },
+                    AuthCredHandler::None,
+                ));
+            }
             if matches!(self.user_get_error.load(Ordering::Acquire), 3..=5 | 7) {
                 return Ok((
                     AuthRequest::Password {
@@ -2568,6 +2576,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_online_auth_init_returns_a_closed_denied_session() {
+        let resolver = setup_resolver().await;
+        resolver.client.user_get_error.store(8, Ordering::Release);
+        let (_shutdown, rx) = broadcast::channel(1);
+        let (mut session, response) = resolver
+            .pam_account_authenticate_init("testuser@example.com", "gdm-password", false, true, rx)
+            .await
+            .unwrap();
+        assert!(matches!(response, PamAuthResponse::Denied(_)));
+        assert!(matches!(session, AuthSession::Denied));
+        assert!(resolver
+            .pam_account_authenticate_step(
+                &mut session,
+                PamAuthRequest::Password {
+                    cred: "must not be accepted".into()
+                }
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn online_auth_init_offline_fallback_does_not_reenter_db_lock() {
         let resolver = setup_resolver().await;
         let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
@@ -4305,6 +4335,9 @@ where
         };
 
         match maybe_err {
+            Ok((AuthRequest::Denied { msg }, _)) => {
+                Ok((AuthSession::Denied, PamAuthResponse::Denied(msg)))
+            }
             Ok((next_req, cred_handler)) => {
                 let auth_session = AuthSession::InProgress {
                     account_id: account_id.to_string(),

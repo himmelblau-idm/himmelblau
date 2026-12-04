@@ -348,6 +348,7 @@ fn auth_request_kind(auth_req: &AuthRequest) -> &'static str {
         AuthRequest::WebAuthn { .. } => "webauthn",
         AuthRequest::ChangePassword { .. } => "change_password",
         AuthRequest::InitDenied { .. } => "init_denied",
+        AuthRequest::Denied { .. } => "denied",
     }
 }
 

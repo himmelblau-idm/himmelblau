@@ -35,7 +35,7 @@ pub(super) fn prompt(request: &AuthRequest) {
             trace!(prompt = "poll_wait", "Okta authenticator approval pending");
             return;
         }
-        AuthRequest::InitDenied { .. } => {
+        AuthRequest::Denied { .. } | AuthRequest::InitDenied { .. } => {
             debug!(
                 outcome = "denied",
                 "Okta authentication initialization denied"
