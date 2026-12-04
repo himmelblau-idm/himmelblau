@@ -8,6 +8,8 @@ on:
   pull_request:
     branches:
       - main
+      - codex/mittelblau-021-authenticator-20261202
+      - codex/fix-terminal-mfa-denial-2092
       - stable-0.1.x
       - stable-0.2.x
       - stable-0.3.x
