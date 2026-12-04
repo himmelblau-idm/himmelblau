@@ -1472,7 +1472,22 @@ fn authenticate_request_response(
     match response {
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
         PamAuthResponse::Success => handle_pam_auth_response_success(),
-        PamAuthResponse::Denied(msg) => handle_pam_auth_response_denied(state, &msg),
+        PamAuthResponse::Denied(msg) => {
+            // A denied initial request or polled factor is terminal. Starting
+            // another authentication here can send a new passwordless push
+            // without asking the user to begin a new authentication attempt.
+            if matches!(
+                req,
+                ClientRequest::PamAuthenticateInit(..)
+                    | ClientRequest::PamAuthenticateStep(PamAuthRequest::MFAPoll { .. })
+            ) {
+                state
+                    .msg_printer
+                    .print_auth_failure(PamResultCode::PAM_AUTH_ERR, &msg);
+                return PamWhatNext::Finish(PamResultCode::PAM_AUTH_ERR);
+            }
+            handle_pam_auth_response_denied(state, &msg)
+        }
         PamAuthResponse::InitDenied { msg } => handle_pam_auth_init_denied(state, &msg),
         PamAuthResponse::Password {
             prompt,
@@ -2260,6 +2275,43 @@ mod tests {
         ));
         assert_eq!(printer.text.lock().unwrap().as_slice(), &["Wrong PIN"]);
         fs::remove_file(listener.local_addr().unwrap().as_pathname().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn polled_denial_finishes_without_restarting_authentication() {
+        for request in [
+            ClientRequest::PamAuthenticateInit(
+                "user@example.com".into(),
+                "gdm-password".into(),
+                false,
+                false,
+            ),
+            ClientRequest::PamAuthenticateStep(PamAuthRequest::MFAPoll { poll_attempt: 1 }),
+        ] {
+            let printer = Arc::new(RecordingPrinter::default());
+            let (mut state, listener) = test_password_state(printer.clone());
+            let (mut socket, _) = listener.accept().unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    use std::io::Read;
+                    let mut request = [0; 4096];
+                    socket.read(&mut request).unwrap();
+                    serde_json::to_writer(
+                        &socket,
+                        &ClientResponse::PamAuthenticateStepResponse(PamAuthResponse::Denied(
+                            "Phone approval denied".into(),
+                        )),
+                    )
+                    .unwrap();
+                });
+                let next = authenticate_request_response(&mut state, &request);
+                assert!(matches!(
+                    next,
+                    PamWhatNext::Finish(PamResultCode::PAM_AUTH_ERR)
+                ));
+            });
+            fs::remove_file(listener.local_addr().unwrap().as_pathname().unwrap()).unwrap();
+        }
     }
 
     #[test]
