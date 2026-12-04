@@ -38,7 +38,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y podman
-      - name: Install packages and test services and NSS
+      - name: Install packages and test service lifecycle
         run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}'
       - name: Test installed authentication stack
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.podman.outcome == 'success' }}
@@ -71,4 +71,3 @@ jobs:
           path: smoke-diagnostics/
           if-no-files-found: warn
           retention-days: 7
-
