@@ -1761,7 +1761,9 @@ async fn process_etc_passwd_group(
 
     let groups = parse_etc_group(contents.as_slice()).map_err(|_| "Invalid group content")?;
 
-    let users = users.iter().map(|user| (user.name.clone(), user.uid));
+    let users = users
+        .iter()
+        .map(|user| (user.name.clone(), user.uid, user.gid));
     let groups = groups.iter().map(|group| (group.name.clone(), group.gid));
     cachelayer.reload_nxset(users, groups).await;
 
