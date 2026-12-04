@@ -2295,7 +2295,7 @@ mod tests {
                 scope.spawn(|| {
                     use std::io::Read;
                     let mut request = [0; 4096];
-                    socket.read(&mut request).unwrap();
+                    assert!(socket.read(&mut request).unwrap() > 0);
                     serde_json::to_writer(
                         &socket,
                         &ClientResponse::PamAuthenticateStepResponse(PamAuthResponse::Denied(
