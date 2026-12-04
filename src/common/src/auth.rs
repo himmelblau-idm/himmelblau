@@ -1132,6 +1132,7 @@ fn handle_pam_auth_response_setup_pin(state: &AuthenticateState, msg: &str) -> P
         };
 
         if pin == confirm {
+            // himmelblaud records composition after enrollment commits.
             break;
         } else {
             state
@@ -1185,7 +1186,8 @@ fn handle_pam_auth_response_pin(state: &mut AuthenticateState) -> PamWhatNext {
         }
     };
 
-    // Now setup the request for the next loop.
+    // Prompt and existing authtok both reach the daemon. Composition is
+    // recorded there only after the PIN verifies.
     let req = ClientRequest::PamAuthenticateStep(PamAuthRequest::Pin { cred });
     PamWhatNext::Next(req)
 }

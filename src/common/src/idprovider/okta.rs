@@ -21,6 +21,7 @@ use super::openidconnect::OidcProvider;
 use crate::config::HimmelblauConfig;
 use crate::constants::{EDGE_BROWSER_CLIENT_ID, ID_MAP_CACHE};
 use crate::db::KeyStoreTxn;
+use crate::hello_pin_complexity::HelloPinCompositionNote;
 use crate::i18n::tr;
 use crate::idmap_cache::StaticIdCache;
 use crate::unix_proto::PamAuthRequest;
@@ -1392,6 +1393,9 @@ impl IdProvider for OktaProvider {
                         } else {
                             return Err(IdpError::BadRequest);
                         }
+                        self.bad_pin_counter
+                            .note_verified_pin(account_id, &pin)
+                            .await;
                         let identity = session.pending.clone().ok_or(IdpError::BadRequest)?;
                         let cfg = self.config.lock().await;
                         let totp = cfg.get_enable_hello_totp()
@@ -1493,7 +1497,12 @@ impl IdProvider for OktaProvider {
             }
             let pin = PinValue::new(&cred).map_err(|_| IdpError::Tpm)?;
             let storage = match tpm.ms_hello_key_load(machine_key, &hello, &pin) {
-                Ok((_, storage)) => storage,
+                Ok((_, storage)) => {
+                    self.bad_pin_counter
+                        .note_verified_pin(account_id, &cred)
+                        .await;
+                    storage
+                }
                 Err(_) => {
                     debug!("Hello PIN authentication failed for Okta; updating failed-attempt count");
                     handle_hello_bad_pin_count!(self, account_id, keystore, |msg: &str| {
@@ -1753,6 +1762,9 @@ impl IdProvider for OktaProvider {
             tpm,
             machine_key,
         )?;
+        self.bad_pin_counter
+            .note_verified_pin(account_id, new_pin)
+            .await;
         for tag in [
             self.fetch_hello_prt_key_tag(account_id),
             self.fetch_hello_totp_key_tag(account_id),
@@ -1800,5 +1812,11 @@ impl IdProvider for OktaProvider {
         _machine_key: &tpm::structures::StorageKey,
     ) -> Result<String, IdpError> {
         Err(IdpError::BadRequest)
+    }
+
+    async fn take_hello_pin_composition_note(&self, account_id: &str) -> HelloPinCompositionNote {
+        self.bad_pin_counter
+            .take_hello_pin_composition_note(account_id)
+            .await
     }
 }

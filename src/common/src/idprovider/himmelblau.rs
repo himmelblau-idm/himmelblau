@@ -27,6 +27,7 @@ use crate::constants::DEFAULT_APP_ID;
 use crate::constants::EDGE_BROWSER_CLIENT_ID;
 use crate::constants::ID_MAP_CACHE;
 use crate::db::KeyStoreTxn;
+use crate::hello_pin_complexity::HelloPinCompositionNote;
 use crate::i18n::{tr, tr_fmt};
 use crate::idmap_cache::StaticIdCache;
 use crate::idprovider::common::build_online_probe_client;
@@ -3195,6 +3196,9 @@ impl IdProvider for HimmelblauProvider {
                         error!("Failed to provision hello key: {:?}", e);
                         IdpError::Tpm
                     })?;
+                self.bad_pin_counter
+                    .note_verified_pin(account_id, &pin)
+                    .await;
 
                 auth_and_validate_hello_key!(
                     loaded_hello_key,
@@ -3218,7 +3222,12 @@ impl IdProvider for HimmelblauProvider {
                 // Nonce request fails.
                 let loaded_hello_key =
                     match LoadedMsHelloKey::load(&hello_key, &cred, tpm, machine_key) {
-                        Ok(loaded_hello_key) => loaded_hello_key,
+                        Ok(loaded_hello_key) => {
+                            self.bad_pin_counter
+                                .note_verified_pin(account_id, &cred)
+                                .await;
+                            loaded_hello_key
+                        }
                         Err(e) => {
                             error!(?e, "Failed to load Hello key with PIN");
                             handle_hello_bad_pin_count!(self, account_id, keystore, |msg: &str| {
@@ -4071,6 +4080,12 @@ impl IdProvider for HimmelblauProvider {
 
     async fn get_cachestate(&self, _account_id: Option<&str>) -> CacheState {
         (*self.state.lock().await).clone()
+    }
+
+    async fn take_hello_pin_composition_note(&self, account_id: &str) -> HelloPinCompositionNote {
+        self.bad_pin_counter
+            .take_hello_pin_composition_note(account_id)
+            .await
     }
 }
 

@@ -21,6 +21,9 @@ use async_trait::async_trait;
 use himmelblau::intune::{IntuneStatus, PolicyDetails, PolicyStatus};
 use himmelblau_unix_common::config::HimmelblauConfig;
 use himmelblau_unix_common::constants::POLICY_CACHE;
+use himmelblau_unix_common::hello_pin_complexity::{
+    enrolled_pin_composition, password_policy_measurement, PinComposition,
+};
 use himmelblau_unix_common::policy_cache::{PolicyCache, PolicyValue};
 use os_release::OsRelease;
 use semver::Version;
@@ -102,12 +105,16 @@ fn normalize_version(version: &str) -> String {
     }
 }
 
-pub struct ComplianceCSE {}
+pub struct ComplianceCSE {
+    account_id: String,
+}
 
 #[async_trait]
 impl CSE for ComplianceCSE {
-    fn new(_config: &HimmelblauConfig, _username: &str) -> Self {
-        Self {}
+    fn new(_config: &HimmelblauConfig, username: &str) -> Self {
+        Self {
+            account_id: username.to_string(),
+        }
     }
 
     /// Process a group of policies. For deleted policies, no action is taken.
@@ -150,6 +157,59 @@ impl CSE for ComplianceCSE {
             ))
         }
     }
+}
+
+/// Cache the Intune threshold and compare this account's recorded Hello PIN composition.
+fn apply_password_policy_detail(
+    detail: &mut PolicyDetails,
+    policy_cache: &PolicyCache,
+    account_id: &str,
+    metric: impl Fn(&PinComposition) -> u32,
+    errors: &mut Vec<String>,
+) {
+    let min = match detail.expected_value.parse::<u32>() {
+        Ok(v) => v,
+        Err(_) => {
+            errors.push(format!(
+                "Failed to parse {} expected value",
+                detail.setting_definition_item_id
+            ));
+            return;
+        }
+    };
+    if let Err(e) = policy_cache.set(
+        detail.setting_definition_item_id.as_str(),
+        &PolicyValue::Int(min),
+    ) {
+        errors.push(format!(
+            "Failed to set {} policy: {}",
+            detail.setting_definition_item_id, e
+        ));
+        return;
+    }
+
+    let observed = match enrolled_pin_composition(account_id) {
+        Ok(composition) => composition,
+        Err(e) => {
+            errors.push(format!(
+                "Failed to load enrolled Hello PIN composition for {}: {}",
+                detail.setting_definition_item_id, e
+            ));
+            return;
+        }
+    };
+    let actual = observed.as_ref().map(metric);
+    let (actual_value, state) = password_policy_measurement(actual, min);
+    detail.actual_value = actual_value;
+    detail.new_compliance_state = state.to_string();
+    debug!(
+        setting = %detail.setting_definition_item_id,
+        account = account_id,
+        min,
+        actual = %detail.actual_value,
+        state = %detail.new_compliance_state,
+        "Password policy (Hello PIN) compliance evaluated"
+    );
 }
 
 /// Extract the distro group index from a CSP path.
@@ -208,129 +268,49 @@ impl ComplianceCSE {
                     }
                 }
                 "linux_passwordpolicy_minimumlength" => {
-                    if let Ok(min_length) = details.expected_value.parse::<u32>() {
-                        match policy_cache.set(
-                            details.setting_definition_item_id.as_str(),
-                            &PolicyValue::Int(min_length),
-                        ) {
-                            Ok(_) => {
-                                details.actual_value = details.expected_value.clone();
-                                details.new_compliance_state = "Compliant".to_string();
-                                debug!(
-                                    "Password policy compliance passed, min length: {}",
-                                    min_length
-                                );
-                            }
-                            Err(e) => {
-                                errors.push(format!(
-                                    "Failed to set minimum password length policy: {}",
-                                    e
-                                ));
-                            }
-                        }
-                    } else {
-                        errors.push("Failed to read minimum password length policy".to_string());
-                    }
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.length,
+                        &mut errors,
+                    );
                 }
                 "linux_passwordpolicy_minimumdigits" => {
-                    if let Ok(min_digits) = details.expected_value.parse::<u32>() {
-                        match policy_cache.set(
-                            details.setting_definition_item_id.as_str(),
-                            &PolicyValue::Int(min_digits),
-                        ) {
-                            Ok(_) => {
-                                details.actual_value = details.expected_value.clone();
-                                details.new_compliance_state = "Compliant".to_string();
-                                debug!(
-                                    "Password policy compliance passed, min digits: {}",
-                                    min_digits
-                                );
-                            }
-                            Err(e) => {
-                                errors.push(format!(
-                                    "Failed to set minimum password digits policy: {}",
-                                    e
-                                ));
-                            }
-                        }
-                    } else {
-                        errors.push("Failed to read minimum password digits policy".to_string());
-                    }
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.digits,
+                        &mut errors,
+                    );
                 }
                 "linux_passwordpolicy_minimumlowercase" => {
-                    if let Ok(min_lowercase) = details.expected_value.parse::<u32>() {
-                        match policy_cache.set(
-                            details.setting_definition_item_id.as_str(),
-                            &PolicyValue::Int(min_lowercase),
-                        ) {
-                            Ok(_) => {
-                                details.actual_value = details.expected_value.clone();
-                                details.new_compliance_state = "Compliant".to_string();
-                                debug!(
-                                    "Password policy compliance passed, min lowercase: {}",
-                                    min_lowercase
-                                );
-                            }
-                            Err(e) => {
-                                errors.push(format!(
-                                    "Failed to set minimum password lowercase policy: {}",
-                                    e
-                                ));
-                            }
-                        }
-                    } else {
-                        errors.push("Failed to read minimum password lowercase policy".to_string());
-                    }
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.lowercase,
+                        &mut errors,
+                    );
                 }
                 "linux_passwordpolicy_minimumsymbols" => {
-                    if let Ok(min_symbols) = details.expected_value.parse::<u32>() {
-                        match policy_cache.set(
-                            details.setting_definition_item_id.as_str(),
-                            &PolicyValue::Int(min_symbols),
-                        ) {
-                            Ok(_) => {
-                                details.actual_value = details.expected_value.clone();
-                                details.new_compliance_state = "Compliant".to_string();
-                                debug!(
-                                    "Password policy compliance passed, min symbols: {}",
-                                    min_symbols
-                                );
-                            }
-                            Err(e) => {
-                                errors.push(format!(
-                                    "Failed to set minimum password symbols policy: {}",
-                                    e
-                                ));
-                            }
-                        }
-                    } else {
-                        errors.push("Failed to read minimum password symbols policy".to_string());
-                    }
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.symbols,
+                        &mut errors,
+                    );
                 }
                 "linux_passwordpolicy_minimumuppercase" => {
-                    if let Ok(min_uppercase) = details.expected_value.parse::<u32>() {
-                        match policy_cache.set(
-                            details.setting_definition_item_id.as_str(),
-                            &PolicyValue::Int(min_uppercase),
-                        ) {
-                            Ok(_) => {
-                                details.actual_value = details.expected_value.clone();
-                                details.new_compliance_state = "Compliant".to_string();
-                                debug!(
-                                    "Password policy compliance passed, min uppercase: {}",
-                                    min_uppercase
-                                );
-                            }
-                            Err(e) => {
-                                errors.push(format!(
-                                    "Failed to set minimum password uppercase policy: {}",
-                                    e
-                                ));
-                            }
-                        }
-                    } else {
-                        errors.push("Failed to read minimum password uppercase policy".to_string());
-                    }
+                    apply_password_policy_detail(
+                        details,
+                        &policy_cache,
+                        &self.account_id,
+                        |c| c.uppercase,
+                        &mut errors,
+                    );
                 }
                 unknown => {
                     warn!("Unrecognized compliance option '{}'", unknown);
@@ -573,6 +553,9 @@ impl ComplianceCSE {
 mod tests {
     use super::ComplianceCSE;
     use himmelblau::intune::PolicyDetails;
+    use himmelblau_unix_common::hello_pin_complexity::{
+        password_policy_measurement, PinComposition,
+    };
 
     fn detail(id: &str, expected: &str, index: usize) -> PolicyDetails {
         PolicyDetails {
@@ -588,6 +571,23 @@ mod tests {
                 "com.microsoft.manage.LinuxMdm/Distribution/AllowedDistros/{index}/value"
             ),
         }
+    }
+
+    #[test]
+    fn password_policy_length_non_compliant_when_enrolled_pin_too_short() {
+        let comp = PinComposition {
+            length: 6,
+            digits: 6,
+            lowercase: 0,
+            uppercase: 0,
+            symbols: 0,
+        };
+        let (actual, state) = password_policy_measurement(Some(comp.length), 10);
+        assert_eq!(actual, "6");
+        assert_eq!(state, "NonCompliant");
+        let (actual, state) = password_policy_measurement(None, 10);
+        assert_eq!(actual, "unknown");
+        assert_eq!(state, "NonCompliant");
     }
 
     #[test]
