@@ -2,7 +2,7 @@ name: Package smoke
 
 on:
   pull_request:
-    branches: [main, stable-2.x, stable-3.x, stable-4.x]
+    branches: [main, stable-2.x, stable-3.x, stable-4.x, codex/mittelblau-021-authenticator-20261202, codex/fix-terminal-mfa-denial-2092]
   workflow_dispatch:
 
 permissions:
