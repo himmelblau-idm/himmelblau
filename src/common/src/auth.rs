@@ -1472,6 +1472,13 @@ fn authenticate_request_response(
     match response {
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
         PamAuthResponse::Success => handle_pam_auth_response_success(),
+        PamAuthResponse::Denied(msg) if matches!(req, ClientRequest::PamAuthenticateInit(..)) => {
+            // The provider rejected startup before a credential flow was available.
+            state
+                .msg_printer
+                .print_auth_failure(PamResultCode::PAM_AUTH_ERR, &msg);
+            PamWhatNext::Finish(PamResultCode::PAM_AUTH_ERR)
+        }
         PamAuthResponse::Denied(msg) => handle_pam_auth_response_denied(state, &msg),
         PamAuthResponse::InitDenied { msg } => handle_pam_auth_init_denied(state, &msg),
         PamAuthResponse::Password {
@@ -2260,6 +2267,82 @@ mod tests {
         ));
         assert_eq!(printer.text.lock().unwrap().as_slice(), &["Wrong PIN"]);
         fs::remove_file(listener.local_addr().unwrap().as_pathname().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn initial_denial_finishes_authentication() {
+        let (mut state, listener) = test_password_state(Arc::new(RecordingPrinter::default()));
+        let (socket, _) = listener.accept().unwrap();
+        let denial = PamAuthResponse::Denied("Unable to start authentication.".into());
+        serde_json::to_writer(&socket, &ClientResponse::from(denial)).unwrap();
+        let init = ClientRequest::PamAuthenticateInit(
+            state.account_id.clone(),
+            state.service.clone(),
+            false,
+            false,
+        );
+        assert!(matches!(
+            authenticate_request_response(&mut state, &init),
+            PamWhatNext::Finish(PamResultCode::PAM_AUTH_ERR)
+        ));
+        fs::remove_file(listener.local_addr().unwrap().as_pathname().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn polled_denial_reinitializes_authentication() {
+        for (message, next_method) in [
+            (
+                "Phone approval denied",
+                PamAuthResponse::MFAPoll {
+                    enrollment: None,
+                    msg: "Approve the new sign-in".into(),
+                    polling_interval: 0,
+                    show_push_hint: false,
+                },
+            ),
+            (
+                "Network outage detected.",
+                PamAuthResponse::Password {
+                    prompt: None,
+                    long_prompt: None,
+                },
+            ),
+        ] {
+            let printer = Arc::new(RecordingPrinter::default());
+            let (mut state, listener) = test_password_state(printer.clone());
+            let (socket, _) = listener.accept().unwrap();
+            state.poll_attempt = 3;
+            let denial = PamAuthResponse::Denied(message.into());
+            serde_json::to_writer(&socket, &ClientResponse::from(denial)).unwrap();
+            let poll =
+                ClientRequest::PamAuthenticateStep(PamAuthRequest::MFAPoll { poll_attempt: 3 });
+            let PamWhatNext::Next(init) = authenticate_request_response(&mut state, &poll) else {
+                panic!("a denied poll should restart authentication");
+            };
+            assert!(matches!(
+                &init, ClientRequest::PamAuthenticateInit(account, service, false, false)
+                    if account == &state.account_id && service == &state.service
+            ));
+            assert_eq!(state.poll_attempt, -1);
+            assert_eq!(
+                printer.text.lock().unwrap().as_slice(),
+                &[i18n::translate_external_message(message)]
+            );
+
+            let expects_password = matches!(next_method, PamAuthResponse::Password { .. });
+            serde_json::to_writer(&socket, &ClientResponse::from(next_method)).unwrap();
+            let PamWhatNext::Next(ClientRequest::PamAuthenticateStep(step)) =
+                authenticate_request_response(&mut state, &init)
+            else {
+                panic!("the new authentication should start the method selected by the daemon");
+            };
+            assert!(matches!(
+                (expects_password, step),
+                (true, PamAuthRequest::Password { .. })
+                    | (false, PamAuthRequest::MFAPoll { poll_attempt: 0 })
+            ));
+            fs::remove_file(listener.local_addr().unwrap().as_pathname().unwrap()).unwrap();
+        }
     }
 
     #[test]
