@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from auth_smoke_matrix import SCENARIOS
-from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
+from auth_smoke_assertions import (assert_authenticator_retry_witnesses, assert_authorization_callback,
+                                   assert_factor_witnesses, assert_rejection_witnesses)
 from auth_smoke_protocol import Daemon, assertion, totp_code, notification_reply
 
 
@@ -198,13 +199,48 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(ngc=ngc,rows=rows), self.assertRaises(AssertionError):
                     assert_factor_witnesses(rows,profile)
 
-    def test_known_installed_failures_link_their_tracking_issues_in_diagnostics(self):
+    def test_installed_authenticator_recovery_is_exercised_by_both_pam_scenarios(self):
         from auth_smoke_matrix import failure_diagnostic
-        for name,number in [('authenticator-ngc-denied',2092),('authenticator-ngc-wrong-number',2092),('authenticator-ngc-delivery-failed',2093)]:
-            issue=SCENARIOS[name]['tracking_issue']
-            self.assertEqual(issue,f'https://github.com/himmelblau-idm/himmelblau/issues/{number}')
-            self.assertIn(issue,failure_diagnostic(name))
-        self.assertNotIn('tracked product issue',failure_diagnostic('normal'))
+        for name, action in [('authenticator-ngc-denied', 'deny'),
+                             ('authenticator-ngc-wrong-number', 'wrong-number')]:
+            scenario = SCENARIOS[name]
+            self.assertEqual(scenario['authenticator_retry'], action)
+            self.assertEqual(scenario['primary'], 'authenticator')
+            self.assertTrue(scenario['remote_ngc'])
+            self.assertNotIn(scenario.get('driver'), ('daemon', 'sdk'))
+            self.assertFalse(scenario.get('denied'))
+            self.assertNotIn('tracked product issue', failure_diagnostic(name))
+        self.assertIn('https://github.com/himmelblau-idm/himmelblau/issues/2093',
+                      failure_diagnostic('authenticator-ngc-delivery-failed'))
+
+    def test_passwordless_retry_requires_a_new_challenge_after_the_terminal_denial(self):
+        profile = dict(authenticator_retry='wrong-number')
+        start = dict(method='POST', path='/common/GetOneTimeCode', status=200,
+                     auth_method='PhoneAppNotification', origin='installed', driver='libhimmelblau')
+        pending = dict(start, path='/common/GetSessionState', authorization_state=0)
+        denied = dict(pending, authorization_state=1)
+        approved = dict(pending, authorization_state=2)
+        login = dict(start, path='/common/login', status=302)
+        token = dict(start, path='/tenant/oauth2/token', grant_type='authorization_code')
+        join = dict(start, path='/EnrollmentServer/device/')
+        first = [start, pending, denied]
+        second = [start, pending, approved, login]
+        assert_authenticator_retry_witnesses(first + second + [token, join], profile)
+        assert_authenticator_retry_witnesses([start, pending, pending, denied] + second, profile)
+        for rows in (
+                second, first, first + second[1:], first[:-1] + second,
+                first + [pending] + second, first + [approved] + second,
+                first + [start] + second, first + [start, approved, login],
+                first + [login] + second, first + [token] + second,
+                first + [join] + second, first + second[:-1],
+                first + [start, pending, login, approved], first + second + [start],
+                first + [dict(start, origin='sdk')] + second[1:],
+                first + [dict(start, driver='fixture')] + second[1:],
+                first + [dict(start, status=400)] + second[1:],
+                first + [start, dict(pending, auth_method='PhoneAppOTP'), approved, login],
+                first + [start, pending, dict(approved, authorization_state=True), login]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                assert_authenticator_retry_witnesses(rows, profile)
 
     def test_password_only_profile_rejects_any_mfa_attempt(self):
         assert_factor_witnesses([], dict(console_password_only=True, require_mfa=False))
@@ -301,6 +337,20 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(json.loads(action.read_text())['transaction'],'a')
             self.assertEqual(action.stat().st_mode & 0o777,0o600)
             self.assertFalse(list(root.glob('.authenticator-action-*')))
+
+    def test_retry_phone_actions_follow_the_transaction_even_when_numbers_match(self):
+        from auth_smoke_protocol import acknowledge_notification
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            actions = {'first': 'wrong-number', 'second': 'approve'}
+            for transaction, expected in [('first', '43'), ('first', '43'), ('second', '42')]:
+                delivery = dict(transaction=transaction, number='42')
+                (root / 'authenticator-delivery.json').write_text(json.dumps(delivery))
+                acknowledge_notification("Authenticator number '42'", {}, root,
+                                         action_for_delivery=lambda d: actions[d['transaction']])
+                response = json.loads((root / 'authenticator-action.json').read_text())
+                self.assertEqual(response, dict(transaction=transaction, number=expected,
+                                                decision='approve'))
 
     def test_delivery_denial_requires_a_new_method_bound_server_rejection(self):
         row = dict(method='POST', path='/common/SAS/BeginAuth', status=400, auth_method='PhoneAppNotification')

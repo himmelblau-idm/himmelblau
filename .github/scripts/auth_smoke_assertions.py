@@ -20,6 +20,39 @@ def assert_new_events(before, after, required):
         assert delta[event] > 0, "missing new event: " + event
 
 
+def assert_authenticator_retry_witnesses(records, profile):
+    """Check both Remote NGC challenges in the same installed PAM call."""
+    assert profile['authenticator_retry'] in ('deny', 'wrong-number')
+    observed = []
+    for row in records:
+        path = row['path']
+        if path in ('/common/GetOneTimeCode', '/common/GetSessionState', '/common/login'):
+            assert row['origin'] == 'installed' and row['driver'] == 'libhimmelblau', (
+                'passwordless recovery must be exercised by the installed client')
+            assert row['method'] == 'POST', 'unexpected Remote NGC request method'
+            if path == '/common/login':
+                assert row['status'] == 302, 'passwordless login did not complete'
+                observed.append('login')
+            else:
+                assert row['status'] == 200 and row['auth_method'] == 'PhoneAppNotification', (
+                    'Remote NGC operation failed or used another method')
+                if path == '/common/GetOneTimeCode':
+                    observed.append('start')
+                else:
+                    state = row.get('authorization_state')
+                    assert type(state) is int and state in (0, 1, 2), 'invalid Remote NGC poll'
+                    if state != 0 or observed[-1:] != ['pending']:
+                        observed.append(('pending', 'denied', 'approved')[state])
+        elif 200 <= row['status'] < 300 and row['method'] == 'POST' and (
+                path in ('/EnrollmentServer/device/', '/EnrollmentServer/key/') or
+                (path.endswith('/token') and row.get('grant_type') not in (
+                    'srv_challenge', 'client_credentials'))):
+            assert observed[-1:] == ['login'], 'token exchange or enrollment preceded recovery'
+
+    expected = ['start', 'pending', 'denied', 'start', 'pending', 'approved', 'login']
+    assert observed == expected, f'expected two ordered Remote NGC challenges, got {observed}'
+
+
 def assert_factor_witnesses(records, profile, *, attempt_start=0):
     """A successful conversation must actually use its declared MFA mechanism."""
     records = records[attempt_start:]

@@ -25,7 +25,10 @@ _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
-from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
+from auth_smoke_assertions import (
+    assert_authenticator_retry_witnesses, assert_authorization_callback, assert_factor_witnesses,
+    assert_new_events, assert_pam_result, assert_rejection_witnesses,
+)
 from auth_smoke_matrix import SCENARIOS, failure_diagnostic
 from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification
 
@@ -52,7 +55,7 @@ def requests():
     return [json.loads(line) for line in path.read_text().splitlines() if line] if path.exists() else []
 
 
-def pam(responses, success=True, account=USER, rejection=None, setup_fault=None):
+def pam(responses, success=True, account=USER, rejection=None, setup_fault=None, *, action_for_delivery=None):
     """Use libpam and the installed module; abort unexpected conversations."""
     class Message(C.Structure):
         _fields_ = [("style", C.c_int), ("text", C.c_char_p)]
@@ -122,7 +125,8 @@ def pam(responses, success=True, account=USER, rejection=None, setup_fault=None)
                     assert msg.style in (3, 4)
                     notice = msg.text.decode()
                     notices.append(notice)
-                    acknowledge_notification(notice, SCENARIOS[_FIXTURE['scenario']])
+                    acknowledge_notification(notice, SCENARIOS[_FIXTURE['scenario']],
+                                             action_for_delivery=action_for_delivery)
             reply[0] = output
             return 0
         except Exception as error:
@@ -308,7 +312,36 @@ def verify_cookie(cookie):
         raise AssertionError('PRT cookie replay accepted')
 
 
+def authenticate_with_push_retry(profile):
+    mark = len(requests())
+    decisions = {}
+
+    def respond(delivery):
+        transaction = delivery['transaction']
+        assert transaction, 'missing phone transaction'
+        if transaction in decisions:
+            return decisions[transaction]
+        if not decisions:
+            decision = profile['authenticator_retry']
+        else:
+            assert len(decisions) == 1, 'PAM requested a third push'
+            assert_rejection_witnesses(requests()[mark:], 'notification', 'PhoneAppNotification')
+            early_success = {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}
+            assert early_success.isdisjoint(events()), 'first push authenticated or enrolled the account despite rejection'
+            decision = 'approve'
+        decisions[transaction] = decision
+        return decision
+
+    # Both challenges must occur in one call to the installed PAM module.
+    pam([], action_for_delivery=respond)
+    assert len(decisions) == 2, 'PAM did not present two distinct phone transactions'
+    assert_authenticator_retry_witnesses(requests()[mark:], profile)
+
+
 def authenticate_profile(profile, negatives=True):
+    if profile.get('authenticator_retry') and negatives:
+        authenticate_with_push_retry(profile)
+        return
     method = profile.get('method', '')
     before = events()
     if negatives and profile.get('wrong_password'):
@@ -468,6 +501,12 @@ def main():
     before = events()
     sso()
     assert_new_events(before, events(), ["prt_access_token"])
+    if profile.get('authenticator_retry'):
+        assert initial.count('device_joined') == 1
+        assert 'hello_registered' not in events()
+        audit_events()
+        print(scenario + ': rejected push, approved retry in one PAM call, NSS and SSO passed')
+        return
     if not profile.get('hello', True):
         assert 'hello_registered' not in events()
         command('systemctl', 'restart', 'himmelblaud', timeout=120)
