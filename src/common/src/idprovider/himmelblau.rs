@@ -119,6 +119,27 @@ fn mfa_flow_uses_push_hint(flow: &MFAAuthContinue) -> bool {
         .unwrap_or(false)
 }
 
+/// Only explicit operation rejection/exhausted authentication paths are denials.
+/// Transport, malformed responses and transient service errors keep their
+/// existing infrastructure/offline behavior.
+fn passwordless_init_denial(error: &MsalError) -> Option<AuthRequest> {
+    let denied = match error {
+        MsalError::AuthorizationDenied | MsalError::MFADAGFallbackDisabled => true,
+        MsalError::AcquireTokenFailed(response) => matches!(
+            response.error.as_str(),
+            "access_denied"
+                | "invalid_grant"
+                | "invalid_scope"
+                | "invalid_client"
+                | "unauthorized_client"
+        ),
+        _ => false,
+    };
+    denied.then(|| AuthRequest::Denied {
+        msg: tr("Unable to start authentication. Please try again or contact your administrator."),
+    })
+}
+
 /// Map the initial passwordless response to the next PAM request.
 fn passwordless_mfa_response(
     flow: MFAAuthContinue,
@@ -1512,6 +1533,9 @@ impl IdProvider for HimmelblauProvider {
                         },
                         Err(e) => {
                             error!("{:?}", e);
+                            if let Some(denial) = passwordless_init_denial(&e) {
+                                return Ok((denial, AuthCredHandler::None));
+                            }
                             return Err(IdpError::BadRequest);
                         }
                     );
@@ -5252,7 +5276,7 @@ impl HimmelblauProvider {
 mod tests {
     use super::{
         is_device_removed_error, is_mfa_required_for_enrollment, is_sspr_required,
-        is_unavailable_mfa_method_error, mfa_flow_uses_push_hint, password_change_required,
+        is_unavailable_mfa_method_error, mfa_flow_uses_push_hint, password_change_required, passwordless_init_denial,
         unexpired_prt_entry, CONSENT_REQUIRED, PASSWORD_RESET_REGISTRATION_REQUIRED,
     };
     use crate::idprovider::common::RefreshCacheEntry;
@@ -5353,6 +5377,50 @@ mod tests {
                 is_default: true,
             }],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn passwordless_start_rejection_is_distinct_from_infrastructure_failure() {
+        for code in [
+            "access_denied",
+            "invalid_grant",
+            "invalid_scope",
+            "invalid_client",
+            "unauthorized_client",
+        ] {
+            let error = MsalError::AcquireTokenFailed(ErrorResponse {
+                error: code.into(),
+                error_description: "rejected".into(),
+                suberror: None,
+                error_codes: vec![],
+            });
+            assert!(matches!(
+                passwordless_init_denial(&error),
+                Some(AuthRequest::Denied { .. })
+            ));
+        }
+        assert!(passwordless_init_denial(&MsalError::AuthorizationDenied).is_some());
+        assert!(passwordless_init_denial(&MsalError::MFADAGFallbackDisabled).is_some());
+        for error in [
+            MsalError::RequestFailed("offline".into()),
+            MsalError::InvalidJson("malformed".into()),
+            MsalError::GeneralFailure("unexpected".into()),
+            MsalError::PasswordRequired,
+            MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "temporarily_unavailable".into(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![],
+            }),
+            MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "server_error".into(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![],
+            }),
+        ] {
+            assert!(passwordless_init_denial(&error).is_none());
         }
     }
 

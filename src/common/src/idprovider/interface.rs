@@ -165,6 +165,11 @@ impl fmt::Debug for AuthCredHandler {
 }
 
 pub enum AuthRequest {
+    /// Authentication was rejected before a credential handler could be started.
+    /// The resolver must close the session instead of retaining a handler.
+    Denied {
+        msg: String,
+    },
     WebAuthn {
         enrollment: Option<crate::unix_proto::EnrollmentPresentation>,
         operation: crate::unix_proto::WebAuthnOperation,
@@ -218,6 +223,7 @@ pub enum AuthRequest {
 impl Into<PamAuthResponse> for AuthRequest {
     fn into(self) -> PamAuthResponse {
         match self {
+            AuthRequest::Denied { msg } => PamAuthResponse::Denied(msg),
             AuthRequest::WebAuthn {
                 enrollment,
                 operation,

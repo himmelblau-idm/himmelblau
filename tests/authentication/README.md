@@ -244,11 +244,13 @@ at that same server time. HTTP 200 invalid-code responses cannot satisfy expiry.
 ## Review follow-up and known failures
 
 The installed cases `authenticator-ngc-denied` and `authenticator-ngc-wrong-number`
-remain strict failing checks for [terminal denial restarting PAM authentication](https://github.com/himmelblau-idm/himmelblau/issues/2092).
-`authenticator-ngc-delivery-failed` tracks the separate
+exercise the regression for [terminal denial restarting PAM authentication](https://github.com/himmelblau-idm/himmelblau/issues/2092).
+`authenticator-ngc-delivery-failed` exercises the separate
 [delivery error to PAM_IGNORE mapping](https://github.com/himmelblau-idm/himmelblau/issues/2093).
-Those product fixes and a full installed matrix rerun remain outstanding.
-These entries are not expected-failure passes, and their PAM assertions are not relaxed.
+These are strict negative authentication checks: they must finish with an explicit
+denial rather than automatic push retries or resolver Error/PAM_IGNORE. Their
+tracking links remain available in failure diagnostics; no expected-failure pass
+or relaxed PAM assertion is used.
 
 Request captures include `origin: sdk` or `origin: installed`, determined from
 the fixture startup profile. The three Remote NGC SDK-only witnesses require
