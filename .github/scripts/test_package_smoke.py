@@ -118,7 +118,7 @@ class SmokeTests(unittest.TestCase):
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
         self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch'])
-        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x'])
+        self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x, codex/mittelblau-021-authenticator-20261202, codex/fix-terminal-mfa-denial-2092'])
         self.assertIn('target: [ubuntu26.04, fedora44]', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('persist-credentials: false', workflow)
