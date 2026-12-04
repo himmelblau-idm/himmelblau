@@ -25,7 +25,7 @@ def assert_factor_witnesses(records, profile, *, attempt_start=0):
     records = records[attempt_start:]
     method = profile.get('method')
     if profile.get('console_password_only') and profile.get('require_mfa') is False:
-        assert not any(r['path'] in ('/common/SAS/BeginAuth', '/common/SAS/EndAuth', '/common/SAS/ProcessAuth') for r in records), 'password-only login attempted MFA'
+        assert not any(r['path'] in ('/common/SAS/BeginAuth', '/common/SAS/EndAuth', '/common/SAS/ProcessAuth', '/common/GetOneTimeCode', '/common/GetSessionState') for r in records), 'password-only login attempted MFA'
     if not method or profile.get('driver') == 'sdk':
         return
     def matching(verb, path, statuses):
@@ -36,45 +36,76 @@ def assert_factor_witnesses(records, profile, *, attempt_start=0):
         if profile.get('delivery_failure'):
             assert any(r['status'] == 400 for r in starts), 'notification delivery did not fail'
             return
-        polls = matching('POST', '/common/GetSessionState', (200,))
-        if profile.get('immediate_approval'):
-            assert len(polls) == 1 and polls[0].get('authorization_state') == 2, 'instant approval did not finish on first poll'
+        started = pending = approved = denied = completed = False
+        poll_count = 0
+        for row in records:
+            if row['method'] == 'POST' and row['path'] == '/common/GetOneTimeCode':
+                started = row['status'] == 200
+                pending = approved = denied = completed = False
+                poll_count = 0
+            elif started and row['method'] == 'POST' and row['path'] == '/common/GetSessionState' and row['status'] == 200:
+                poll_count += 1
+                state = row.get('authorization_state')
+                if state == 0:
+                    assert not approved and not denied, 'pending poll after terminal result'
+                    pending = True
+                elif state in (1, 2):
+                    assert not approved and not denied, 'poll after terminal result'
+                    assert (poll_count == 1 if profile.get('immediate_approval') else pending), 'Authenticator skipped current pending approval'
+                    approved, denied = state == 2, state == 1
+            elif row['method'] == 'POST' and row['path'] == '/common/login' and row['status'] == 302:
+                assert approved, 'passwordless completion preceded current approval'
+                completed = True
+        assert started, 'passwordless Authenticator start did not succeed'
+        if profile.get('poll_timeout'):
+            assert pending and not approved and not denied and not completed, 'invalid polling timeout witness'
+        elif profile.get('denied'):
+            assert denied and not completed, 'Authenticator denial was not terminal'
         else:
-            assert any(r.get('authorization_state') == 0 for r in polls), 'Authenticator skipped pending approval'
-        if not profile.get('denied'):
-            assert any(r.get('authorization_state') == 2 for r in polls), 'Authenticator was not approved'
-            assert matching('POST', '/common/login', (302,)), 'passwordless Authenticator did not complete'
-        elif not profile.get('poll_timeout'):
-            assert any(r.get('authorization_state') == 1 for r in polls), 'Authenticator denial was not terminal'
+            assert approved and completed, 'passwordless Authenticator did not complete after approval'
         return
     if method not in ('AccessPass', 'FidoKey'):
         begins = matching('POST', '/common/SAS/BeginAuth', (200, 400))
         assert any(r.get('auth_method') == method for r in begins), 'declared MFA method was not attempted'
         if profile.get('delivery_failure'):
             assert any(r['status'] == 400 and r.get('auth_method') == method for r in begins), 'delivery failure never reached BeginAuth'
-        elif (method.startswith('TwoWayVoice') or method == 'PhoneAppNotification') and not profile.get('poll_timeout'):
-            polls = [r for r in matching('GET', '/common/SAS/EndAuth', (200,)) if r.get('auth_method') == method]
-            if profile.get('immediate_approval'):
-                assert len(polls) == 1 and polls[0].get('auth_success') is True, 'instant approval did not finish on first poll'
-            else:
-                assert any(p.get('auth_result') == 'AuthenticationPending' and p.get('auth_success') is False and
-                           any(t.get('auth_result') in ('Success', 'AuthenticationFailed') for t in polls[i + 1:])
-                           for i, p in enumerate(polls)), 'voice/notification skipped pending poll'
+    if profile.get('denied') and not profile.get('delivery_failure') and not profile.get('poll_timeout') and (method.startswith('TwoWayVoice') or method == 'PhoneAppNotification'):
+        began = pending = terminal = False
+        for row in records:
+            if row['method'] == 'POST' and row['path'] == '/common/SAS/BeginAuth':
+                began = row['status'] == 200 and row.get('auth_method') == method
+                pending = terminal = False
+            elif began and row['method'] == 'GET' and row['path'] == '/common/SAS/EndAuth' and row['status'] == 200 and row.get('auth_method') == method:
+                if row.get('auth_result') == 'AuthenticationPending':
+                    pending = True
+                elif row.get('auth_result') == 'AuthenticationFailed' and row.get('auth_success') is False:
+                    terminal = pending
+        assert terminal, 'factor did not become terminal after its current pending poll'
     if not profile.get('denied'):
         if method in ('FidoKey', 'AccessPass'):
             assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
         else:
-            began = completed = False
-            for r in records:
-                if r['method'] == 'POST' and r['path'] == '/common/SAS/BeginAuth':
-                    began = r['status'] == 200 and r.get('auth_method') == method
-                    completed = False
-                elif began and r['method'] == ('GET' if method.startswith('TwoWayVoice') or method == 'PhoneAppNotification' else 'POST') and r['path'] == '/common/SAS/EndAuth' and r.get('auth_method') == method and r['status'] == 200 and r.get('auth_success') is True:
-                    completed = True
-                elif completed and r['method'] == 'POST' and r['path'] == '/common/SAS/ProcessAuth' and r['status'] == 302:
-                    break
-            else:
-                raise AssertionError('declared MFA factor did not complete before ProcessAuth')
+            began = completed = pending = witnessed = False
+            poll_count = 0
+            polling = method.startswith('TwoWayVoice') or method == 'PhoneAppNotification'
+            for row in records:
+                if row['method'] == 'POST' and row['path'] == '/common/SAS/BeginAuth':
+                    began = row['status'] == 200 and row.get('auth_method') == method
+                    completed = pending = witnessed = False
+                    poll_count = 0
+                elif began and row['method'] == ('GET' if polling else 'POST') and row['path'] == '/common/SAS/EndAuth' and row.get('auth_method') == method and row['status'] == 200:
+                    poll_count += 1
+                    if row.get('auth_result') == 'AuthenticationPending' and row.get('auth_success') is False:
+                        assert not completed, 'pending poll after successful factor'
+                        pending = True
+                    elif row.get('auth_success') is True:
+                        assert not polling or (poll_count == 1 if profile.get('immediate_approval') else pending), 'factor skipped current pending poll'
+                        completed = True
+                elif row['method'] == 'POST' and row['path'] == '/common/SAS/ProcessAuth' and row['status'] == 302:
+                    assert completed, 'declared MFA factor did not complete before ProcessAuth'
+                    witnessed = True
+            assert witnessed, 'declared MFA factor did not complete before ProcessAuth'
+
 
 
 def assert_rejection_witnesses(records, stage, method=None):

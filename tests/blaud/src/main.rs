@@ -1,13 +1,8 @@
 //! Disposable test server executable; never a production daemon.
 use anyhow::{Context, Result, bail};
 use blaud::{adapter::TestServer, profiles};
-use mittelblau::{crypto::inspect_jwt, server::Request};
-use std::{
-    collections::HashMap,
-    fs,
-    io::{Read, Write},
-    path::Path,
-};
+use mittelblau::crypto::inspect_jwt;
+use std::{collections::HashMap, fs, io::Write, path::Path};
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let directory = Path::new(
@@ -19,44 +14,50 @@ fn main() -> Result<()> {
         Some("serve") => {
             let port = args.get(3).map(|p| p.parse()).transpose()?.unwrap_or(443);
             let scenario = args.get(4).map(String::as_str).unwrap_or("normal");
+            let scenarios: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+                "../../../.github/scripts/auth_smoke_scenarios.json"
+            ))?;
+            let origin = if scenarios
+                .iter()
+                .any(|row| row["name"] == scenario && row["driver"] == "sdk")
+            {
+                "sdk"
+            } else {
+                "installed"
+            };
             let core = profiles::backend(directory, scenario)?;
             let mut backend = TestServer::new(core).with_event_log(&directory.join("events.json"));
-            let listener = tiny_http::Server::https(
-                ("127.0.0.1", port),
-                tiny_http::SslConfig {
-                    certificate: fs::read(directory.join("server.pem"))?,
-                    private_key: fs::read(directory.join("server.key"))?,
-                },
-            )
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+            use openssl::ssl::{SslAcceptor, SslFiletype, SslMethod};
+            let mut tls = SslAcceptor::mozilla_intermediate(SslMethod::tls())?;
+            tls.set_certificate_chain_file(directory.join("server.pem"))?;
+            tls.set_private_key_file(directory.join("server.key"), SslFiletype::PEM)?;
+            tls.check_private_key()?;
+            let tls = tls.build();
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
             let mut capture = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(directory.join("requests.jsonl"))?;
-            for mut incoming in listener.incoming_requests() {
-                let mut body = vec![];
-                incoming
-                    .as_reader()
-                    .take(1024 * 1024 + 1)
-                    .read_to_end(&mut body)?;
-                if body.len() > 1024 * 1024 {
-                    incoming.respond(tiny_http::Response::empty(413))?;
+            for socket in listener.incoming() {
+                let socket = socket?;
+                socket.set_read_timeout(Some(blaud::transport::TIMEOUT))?;
+                socket.set_write_timeout(Some(blaud::transport::TIMEOUT))?;
+                let Ok(mut stream) = tls.accept(socket) else {
                     continue;
-                }
-                let request = Request {
-                    method: incoming.method().as_str().into(),
-                    target: incoming.url().into(),
-                    headers: incoming
-                        .headers()
-                        .iter()
-                        .map(|h| {
-                            (
-                                h.field.as_str().to_string().to_ascii_lowercase(),
-                                h.value.as_str().into(),
-                            )
-                        })
-                        .collect::<HashMap<_, _>>(),
-                    body,
+                };
+                let request = match blaud::transport::receive(&mut stream) {
+                    Ok(request) => request,
+                    Err(status) => {
+                        let _ = blaud::transport::respond(
+                            &mut stream,
+                            mittelblau::server::Reply {
+                                status,
+                                headers: vec![],
+                                body: vec![],
+                            },
+                        );
+                        continue;
+                    }
                 };
                 let reply = backend.dispatch(&request)?;
                 let path = request.target.split('?').next().unwrap_or("");
@@ -172,18 +173,10 @@ fn main() -> Result<()> {
                 writeln!(
                     capture,
                     "{}",
-                    serde_json::json!({"scenario":report_scenario,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"authorization_state":reply_data["AuthorizationState"].as_u64().filter(|n| *n <= 2),"tap_available":reply_data["Credentials"]["HasAccessPass"].as_bool(),"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"request_client":request_client,"token_type":token_type,"prt_protocol_version":version})
+                    serde_json::json!({"scenario":report_scenario,"origin":origin,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"authorization_state":reply_data["AuthorizationState"].as_u64().filter(|n| *n <= 2),"tap_available":reply_data["Credentials"]["HasAccessPass"].as_bool(),"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"request_client":request_client,"token_type":token_type,"prt_protocol_version":version})
                 )?;
                 capture.flush()?;
-                let mut response =
-                    tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-                for (key, value) in reply.headers {
-                    response.add_header(
-                        tiny_http::Header::from_bytes(key, value)
-                            .map_err(|_| anyhow::anyhow!("invalid response header"))?,
-                    );
-                }
-                incoming.respond(response)?;
+                let _ = blaud::transport::respond(&mut stream, reply);
             }
             Ok(())
         }

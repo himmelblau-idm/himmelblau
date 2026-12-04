@@ -92,10 +92,13 @@ impl DeliveryProvider for Delivery {
         }
         if *notification {
             let path = self.directory.join("authenticator-action.json");
-            if !path.exists() {
-                return Ok(DeliveryStatus::Pending);
-            }
-            let action: Value = serde_json::from_slice(&fs::read(path)?)?;
+            let action: Value = match fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                Some(action) => action,
+                None => return Ok(DeliveryStatus::Pending),
+            };
             if action["transaction"].as_str() != Some(transaction) {
                 return Ok(DeliveryStatus::Pending);
             }
@@ -296,6 +299,10 @@ mod notification_tests {
         };
         provider.send("user", "PhoneAppNotification", "a", "42")?;
         assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        for bytes in [b"".as_slice(), b"{\"transaction\":", b"invalid"] {
+            fs::write(directory.path().join("authenticator-action.json"), bytes)?;
+            assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        }
         fs::write(
             directory.path().join("authenticator-action.json"),
             r#"{"transaction":"b","number":"42","decision":"approve"}"#,
@@ -308,6 +315,10 @@ mod notification_tests {
         assert!(matches!(provider.poll("a")?, DeliveryStatus::Denied));
         provider.send("user", "PhoneAppNotification", "b", "55")?;
         assert!(matches!(provider.poll("b")?, DeliveryStatus::Pending));
+        for bytes in [b"".as_slice(), b"{\"transaction\":", b"invalid"] {
+            fs::write(directory.path().join("authenticator-action.json"), bytes)?;
+            assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        }
         fs::write(
             directory.path().join("authenticator-action.json"),
             r#"{"transaction":"b","number":"55","decision":"approve"}"#,

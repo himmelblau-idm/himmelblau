@@ -24,6 +24,4 @@ libhimmelblau = { version = "0.8.48", default-features = false, features = ["bro
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 reqwest = { version = "0.13", features = ["json", "form", "query"] }
 kanidm-hsm-crypto = "0.4"
-
-[dev-dependencies]
 tempfile = "3"

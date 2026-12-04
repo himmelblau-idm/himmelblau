@@ -159,7 +159,8 @@
       200
     ],
     "driver": "libhimmelblau",
-    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness."
+    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness.",
+    "origin": "sdk"
   },
   "auth::get_cred_type:POST:1": {
     "scenario": "totp",
@@ -215,7 +216,8 @@
       302
     ],
     "driver": "libhimmelblau",
-    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness."
+    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness.",
+    "origin": "sdk"
   },
   "auth::exchange_authorization_code_for_access_token_internal:POST:1": {
     "scenario": "totp",
@@ -264,7 +266,8 @@
       200
     ],
     "driver": "libhimmelblau",
-    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness."
+    "note": "Real SDK passwordless Authenticator operation; browser/test-fixture requests cannot satisfy this witness.",
+    "origin": "sdk"
   },
   "auth::request_nonce_from_endpoint:POST:1": {
     "scenario": "broker",

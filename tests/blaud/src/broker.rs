@@ -18,7 +18,7 @@ use kanidm_hsm_crypto::{
     provider::{BoxedDynTpm, SoftTpm, Tpm},
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::path::Path;
 
 fn authorization_code(location: &str) -> Result<String> {
     let callback = url::Url::parse(location)?;
@@ -171,13 +171,37 @@ pub async fn run(directory: &Path) -> Result<()> {
         response.status() == reqwest::StatusCode::FOUND,
         "browser cookie proof rejected"
     );
-    authorization_code(
+    let cookie_code = authorization_code(
         response
             .headers()
             .get(reqwest::header::LOCATION)
             .context("missing cookie callback")?
             .to_str()?,
     )?;
+    let cookie_token: Value = http()?
+        .post(format!("{}/oauth2/token", authority()))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", "ci"),
+            ("redirect_uri", "https://example.test/callback"),
+            ("code", cookie_code.as_str()),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let (_, cookie_claims) = mittelblau::crypto::inspect_jwt(
+        cookie_token["access_token"]
+            .as_str()
+            .context("missing cookie token")?,
+    )?;
+    ensure!(
+        cookie_claims["amr"]
+            .as_array()
+            .is_some_and(|amr| amr.iter().any(|value| value == "mfa" || value == "ngcmfa")),
+        "cookie grant lost MFA assurance"
+    );
     let drs = himmelblau::discovery::Services::new(
         enrollment
             .access_token
@@ -472,7 +496,7 @@ async fn graph(token: &himmelblau::auth::UserToken) -> Result<()> {
     );
     ensure!(
         graph
-            .fetch_user_profile_photo(bearer, fs::File::create("/tmp/mittelblau-absent-photo")?)
+            .fetch_user_profile_photo(bearer, tempfile::tempfile()?)
             .await
             .is_err(),
         "unimplemented profile photo succeeded"

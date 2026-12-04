@@ -64,8 +64,13 @@ fn phone(directory: &Path, expected: &Value, action: &str) -> Result<()> {
         .truncate(true)
         .write(true)
         .mode(0o600)
-        .open(directory.join("authenticator-action.json"))?;
+        .open(directory.join("authenticator-action.json.next"))?;
     file.write_all(serde_json::to_string(&value)?.as_bytes())?;
+    drop(file);
+    fs::rename(
+        directory.join("authenticator-action.json.next"),
+        directory.join("authenticator-action.json"),
+    )?;
     Ok(())
 }
 fn displayed(directory: &Path, state: &MFAAuthContinue, action: &str) -> Result<Value> {
@@ -209,6 +214,8 @@ pub async fn run(directory: &Path, case: &str) -> Result<()> {
         method,
     )
     .await;
+    // This published SDK exposes operation HTTP failures as GeneralFailure(String).
+    // Keep narrow diagnostics and verify the corresponding method-bound HTTP witness.
     if profile["delivery_failure"] == true {
         ensure!(
             matches!(result, Err(MsalError::MFADAGFallbackDisabled))

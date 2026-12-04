@@ -7,6 +7,8 @@ import base64
 import hashlib
 import hmac
 import json
+import os
+import tempfile
 import re
 from pathlib import Path
 import socket
@@ -90,12 +92,20 @@ def notification_reply(message, delivery, action='approve'):
 def acknowledge_notification(message, profile, directory=Path('/run/fake-entra')):
     if 'Authenticator' not in message or 'number' not in message:
         return
-    delivery = json.loads((directory / 'authenticator-delivery.json').read_text())
+    delivery_path = directory / 'authenticator-delivery.json'
+    assert delivery_path.is_file(), 'Authenticator prompt has no phone delivery file'
+    delivery = json.loads(delivery_path.read_text())
     action = notification_reply(message, delivery, profile.get('authenticator_action', 'approve'))
     if action is not None:
         path = directory / 'authenticator-action.json'
-        path.touch(mode=0o600, exist_ok=True)
-        path.write_text(json.dumps(action))
+        with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.authenticator-action-', delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                json.dump(action, output)
+                output.close()
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 class Daemon:
@@ -109,9 +119,14 @@ class Daemon:
         self.stream.close()
 
     def request(self, request):
+        deadline = time.monotonic() + 60
+        self.stream.settimeout(60)
         self.stream.sendall(json.dumps(request).encode())
         response = b''
         while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, 'daemon response deadline exceeded'
+            self.stream.settimeout(remaining)
             chunk = self.stream.recv(4096)
             assert chunk, 'daemon closed without a complete response'
             response += chunk
@@ -166,6 +181,7 @@ def daemon_login(user, scenario, pin, invalid=False):
                     assert 'timed out' in diagnostic, 'expected explicit polling timeout'
                 return
             if kind == 'Password':
+                assert scenario.get('primary') != 'fido', 'passwordless FIDO requested a password'
                 assert not password_seen, 'repeated password prompt'
                 password_seen = True
                 response = daemon.step('Password', cred=PASSWORD)

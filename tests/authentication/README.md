@@ -240,3 +240,30 @@ not evidence of MFA-policy enforcement inside the grant. MFA session-expiry
 cases submit a factor valid at the advanced server time, require a new HTTP 400
 EndAuth rejection and its exact SDK error, and verify a fresh session succeeds
 at that same server time. HTTP 200 invalid-code responses cannot satisfy expiry.
+
+## Review follow-up and known failures
+
+The installed cases `authenticator-ngc-denied` and `authenticator-ngc-wrong-number`
+remain strict failing checks for [terminal denial restarting PAM authentication](https://github.com/himmelblau-idm/himmelblau/issues/2092).
+`authenticator-ngc-delivery-failed` tracks the separate
+[delivery error to PAM_IGNORE mapping](https://github.com/himmelblau-idm/himmelblau/issues/2093).
+PR #2083 remains draft pending resolution and a full installed matrix rerun.
+These entries are not expected-failure passes, and their PAM assertions are not relaxed.
+
+Request captures include `origin: sdk` or `origin: installed`, determined from
+the fixture startup profile. The three Remote NGC SDK-only witnesses require
+`origin: sdk`, so installed traffic with the same normalized scenario name and
+client driver cannot satisfy them.
+
+The invalid GetOneTimeCode rejection probe expects HTTP 400, replacing the old
+404: Mittelblau 0.2.1 implements Remote NGC and rejects the malformed request.
+The timeout conversation submits poll 1 initially and the explicit over-limit
+poll only after MFAPollWait. This intentionally covers the ordinary wait stage
+for both voice and Authenticator before testing the daemon's timeout diagnostic.
+
+The fixture transport serves one HTTP/1 request per TLS connection, with a
+16 KiB header limit, 1 MiB body limit and an absolute 30-second request-body
+read deadline. Oversized/unsupported bodies close without draining unread data;
+chunked request bodies are deliberately rejected. SDK clients use known-length
+JSON/forms. Normal TLS certificate validation, backend dispatch and sanitized
+capture are retained. This is a disposable fixture transport, not a production server.
