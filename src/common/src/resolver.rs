@@ -215,7 +215,11 @@ mod tests {
         let resolver = setup_resolver().await;
         resolver
             .reload_nxset(
-                [("local-user".to_string(), 1000)].into_iter(),
+                [
+                    ("local-user".to_string(), 1000, 1003),
+                    ("private-user".to_string(), 2201, 2201),
+                ]
+                .into_iter(),
                 [("local-group".to_string(), 2200)].into_iter(),
             )
             .await;
@@ -228,12 +232,19 @@ mod tests {
         blocked.uuid = uuid::uuid!("b7c2b94e-7de9-475a-856e-553a8d7a4410");
         blocked.gidnumber = 2200;
         token.groups.push(blocked);
+        let mut private = token.groups[0].clone();
+        private.name = "private-entra-group".to_string();
+        private.spn = private.name.clone();
+        private.uuid = uuid::uuid!("ba3de6b9-d19d-423d-83f4-fc99c4f1b1d0");
+        private.gidnumber = 2201;
+        token.groups.push(private);
         resolver
             .set_cache_usertoken(&mut token, false)
             .await
             .unwrap();
         assert!(resolver.get_nssgroup_gid(1000).await.unwrap().is_some());
         assert!(resolver.get_nssgroup_gid(2200).await.unwrap().is_none());
+        assert!(resolver.get_nssgroup_gid(2201).await.unwrap().is_none());
         assert!(resolver.check_nxset(None, Some(1000)).await);
         assert!(resolver.check_nxset(None, Some(2200)).await);
         let nxset = resolver.nxset.lock().await;
@@ -3114,19 +3125,24 @@ where
 
     pub async fn reload_nxset(
         &self,
-        users: impl Iterator<Item = (String, u32)>,
+        users: impl Iterator<Item = (String, u32, u32)>,
         groups: impl Iterator<Item = (String, u32)>,
     ) {
         let mut nxset = self.nxset.lock().await;
         nxset.0.clear();
         nxset.1.clear();
-        for (name, number) in users {
+        for (name, number, primary_gid) in users {
             // Keep the existing shared name protection, but do not treat a
             // local UID as a local GID when filtering cloud groups.
             if !self.allow_id_overrides.contains(&Id::Name(name.clone()))
                 && !self.allow_id_overrides.contains(&Id::Gid(number))
             {
                 nxset.1.insert(Id::Name(name.clone()));
+                // Preserve the old protection for private primary GIDs even
+                // if /etc/group has no corresponding group entry.
+                if number == primary_gid {
+                    nxset.1.insert(Id::Gid(number));
+                }
             }
             Self::insert_exclusion(&mut nxset.0, &self.allow_id_overrides, name, number);
         }
