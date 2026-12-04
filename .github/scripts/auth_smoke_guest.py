@@ -26,7 +26,7 @@ DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
 from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
-from auth_smoke_matrix import SCENARIOS
+from auth_smoke_matrix import SCENARIOS, failure_diagnostic
 from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification
 
 PIN = "58294716"
@@ -536,5 +536,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        print(failure_diagnostic(sys.argv[2] if len(sys.argv)>2 else "fallback"), file=sys.stderr)
+        raise
 

@@ -228,8 +228,8 @@ The latter separately reject premature completion, wrong query/session/canary,
 fast polling, altered identity/flow/context/entropy, completion replay and code
 replay, then redeem a valid passwordless code and check mfa/ngcmfa without pwd.
 
-This draft's new runtime checks are in progress. The PR description records
-passing cases and any real failing regressions; no blanket expected-failure rule
+The PR description records the current runtime validation and any real failing
+installed regressions; no blanket expected-failure rule
 or product authentication workaround is used.
 
 
@@ -247,7 +247,7 @@ The installed cases `authenticator-ngc-denied` and `authenticator-ngc-wrong-numb
 remain strict failing checks for [terminal denial restarting PAM authentication](https://github.com/himmelblau-idm/himmelblau/issues/2092).
 `authenticator-ngc-delivery-failed` tracks the separate
 [delivery error to PAM_IGNORE mapping](https://github.com/himmelblau-idm/himmelblau/issues/2093).
-PR #2083 remains draft pending resolution and a full installed matrix rerun.
+Those product fixes and a full installed matrix rerun remain outstanding.
 These entries are not expected-failure passes, and their PAM assertions are not relaxed.
 
 Request captures include `origin: sdk` or `origin: installed`, determined from
@@ -261,9 +261,17 @@ The timeout conversation submits poll 1 initially and the explicit over-limit
 poll only after MFAPollWait. This intentionally covers the ordinary wait stage
 for both voice and Authenticator before testing the daemon's timeout diagnostic.
 
-The fixture transport serves one HTTP/1 request per TLS connection, with a
+The fixture uses eight fixed workers and serves one HTTP/1 request per TLS connection, with a
 16 KiB header limit, 1 MiB body limit and an absolute 30-second request-body
-read deadline. Oversized/unsupported bodies close without draining unread data;
+read deadline. TLS handshakes have a separate total 30-second deadline. Backend
+dispatch and capture alone are serialized; stalled TLS/header clients do not hold
+that lock. Replies send TLS close_notify, and Expect: 100-continue is supported
+after validating the body length. Ordinary repeated headers are combined;
+ambiguous framing/Host/Expect headers are rejected. Oversized/unsupported bodies close without draining unread data;
 chunked request bodies are deliberately rejected. SDK clients use known-length
 JSON/forms. Normal TLS certificate validation, backend dispatch and sanitized
 capture are retained. This is a disposable fixture transport, not a production server.
+
+Known installed failures print their tracking-issue URL in guest failure diagnostics.
+The fixture uses `tempfile` at runtime for anonymous Graph-photo output and
+unique atomic phone-action handoffs; production dependencies do not change.

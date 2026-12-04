@@ -186,6 +186,26 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             assert_rejection_witnesses([dict(row, grant_type='refresh_token')], 'password')
 
+    def test_terminal_poll_mutations_are_rejected(self):
+        for ngc in (True,False):
+            profile=dict(method='PhoneAppNotification',**({'primary':'authenticator'} if ngc else {}))
+            start=dict(method='POST',path='/common/GetOneTimeCode' if ngc else '/common/SAS/BeginAuth',status=200,auth_method='PhoneAppNotification')
+            pending=dict(method='POST' if ngc else 'GET',path='/common/GetSessionState' if ngc else '/common/SAS/EndAuth',status=200,auth_method='PhoneAppNotification',authorization_state=0,auth_success=False,auth_result='AuthenticationPending')
+            approved=dict(pending,authorization_state=2,auth_success=True,auth_result='Success')
+            finish=dict(method='POST',path='/common/login' if ngc else '/common/SAS/ProcessAuth',status=302)
+            assert_factor_witnesses([start,pending,approved,finish],profile)
+            for rows in ([start,pending,approved,pending,finish],[start,pending,finish,approved]):
+                with self.subTest(ngc=ngc,rows=rows), self.assertRaises(AssertionError):
+                    assert_factor_witnesses(rows,profile)
+
+    def test_known_installed_failures_link_their_tracking_issues_in_diagnostics(self):
+        from auth_smoke_matrix import failure_diagnostic
+        for name,number in [('authenticator-ngc-denied',2092),('authenticator-ngc-wrong-number',2092),('authenticator-ngc-delivery-failed',2093)]:
+            issue=SCENARIOS[name]['tracking_issue']
+            self.assertEqual(issue,f'https://github.com/himmelblau-idm/himmelblau/issues/{number}')
+            self.assertIn(issue,failure_diagnostic(name))
+        self.assertNotIn('tracked product issue',failure_diagnostic('normal'))
+
     def test_password_only_profile_rejects_any_mfa_attempt(self):
         assert_factor_witnesses([], dict(console_password_only=True, require_mfa=False))
         with self.assertRaises(AssertionError):

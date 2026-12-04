@@ -11,7 +11,7 @@ use himmelblau::{
     error::MsalError,
 };
 use serde_json::{Value, json};
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{fs, io::Write, path::Path};
 
 const CALLBACK: &str = "https://example.test/callback";
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -59,18 +59,13 @@ fn phone(directory: &Path, expected: &Value, action: &str) -> Result<()> {
         number
     };
     let value = json!({"transaction":expected["transaction"],"number":number.to_string(),"decision":if action=="deny" {"deny"} else {"approve"}});
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(directory.join("authenticator-action.json.next"))?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".authenticator-action-")
+        .tempfile_in(directory)?;
     file.write_all(serde_json::to_string(&value)?.as_bytes())?;
-    drop(file);
-    fs::rename(
-        directory.join("authenticator-action.json.next"),
-        directory.join("authenticator-action.json"),
-    )?;
+    file.flush()?;
+    file.persist(directory.join("authenticator-action.json"))?;
+
     Ok(())
 }
 fn displayed(directory: &Path, state: &MFAAuthContinue, action: &str) -> Result<Value> {
