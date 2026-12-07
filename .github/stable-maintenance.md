@@ -116,6 +116,12 @@ candidates. Candidate metadata errors and cache teardown failures preserve earli
 accepted backports. Any backport phase failure retains the previous main cutoff,
 including in the recovery PR description used for squash merges.
 
+For a failed locked Cargo build, download the failed stage's
+`stable-maintenance-<branch>-<stage>-<attempt>` artifact from the Actions run
+and open `build-errors.txt`. It contains bounded Cargo stderr and rendered
+Rust compiler errors from the isolated, credential-free build. The stage log
+retains the sanitized diagnostics. For a local run, look in `--state-dir`.
+
 Both final cargo-audit and locked cargo-vet checks run when non-audit gates allow
 validation to reach them. Audit findings or execution failures retain the existing
 manual-audit draft behavior. Only complete passing validation without recovered

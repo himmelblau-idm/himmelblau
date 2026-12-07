@@ -63,6 +63,8 @@ VET_REVIEW_INTERVAL_SECONDS = 30
 MAX_BACKPORT_INPUT_BYTES = 192 * 1024
 MAX_BACKPORT_REPAIR_ATTEMPTS = 2
 MAX_BUILD_OUTPUT_BYTES = 32 * 1024 * 1024
+MAX_BUILD_ERROR_SECTION_BYTES = 8 * 1024
+MAX_BUILD_ERROR_LOG_BYTES = 256 * 1024
 AUTOMATION_PREFIX = "automation/stable-maintenance/"
 AUTOMATION_LABEL = "automated-stable-maintenance"
 MARKER = "Maintenance-Main-Through:"
@@ -279,8 +281,9 @@ class CommandCaptureError(MaintenanceError):
 class Runner:
     """Bounded argv-only subprocess runner."""
 
-    def __init__(self, root: Path, env: Mapping[str, str] | None = None):
+    def __init__(self, root: Path, env: Mapping[str, str] | None = None, *, build_error_log: Path | None = None):
         self.root = root.resolve()
+        self.build_error_log = build_error_log
         # Strict allowlist: mutable repository content never inherits the
         # runner, cloud, Cargo, proxy, credential-helper, or user environment.
         base = {
@@ -2014,9 +2017,40 @@ def linker_failure_causes(text: str) -> list[str]:
     ) if any(needle in lower for needle in needles)]
 
 
-def report_build_diagnostics(result: CommandResult, root: Path) -> str:
+def preserve_build_errors(path: Path, result: CommandResult, rendered: Sequence[str]) -> None:
+    """Keep a bounded plain-text diagnostic outside the checkout and checkpoint."""
+    sections = []
+    for label, value in (("Cargo stderr", result.stderr), ("rustc errors", "\n".join(rendered))):
+        if not value:
+            continue
+        raw = value.encode("utf-8")
+        excerpt = raw[:MAX_BUILD_ERROR_SECTION_BYTES].decode("utf-8", errors="ignore")
+        excerpt = "".join(char for char in excerpt if char in "\n\t" or char.isprintable())
+        if len(raw) > MAX_BUILD_ERROR_SECTION_BYTES:
+            excerpt += "\n[output truncated]"
+        sections.append(f"{label}\n{excerpt.rstrip()}\n")
+    if not sections:
+        return
+    entry = (f"=== Locked Cargo build exited {result.returncode} ===\n" + "\n".join(sections) + "\n").encode()
+    limit_marker = b"[stage build error log limit reached]\n"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as handle:
+            size = handle.tell()
+            room = MAX_BUILD_ERROR_LOG_BYTES - size
+            if len(entry) + len(limit_marker) <= room:
+                handle.write(entry)
+            elif room > len(limit_marker):
+                excerpt = entry[:room - len(limit_marker) - 1].decode("utf-8", errors="ignore")
+                handle.write(excerpt.encode() + b"\n" + limit_marker)
+    except OSError:
+        print("build-debug: could not preserve build error output", file=sys.stderr)
+
+
+def report_build_diagnostics(result: CommandResult, root: Path, *, error_log: Path | None = None) -> str:
     """Summarize Cargo JSON errors and linker operands; do not echo rendered text."""
     messages: list[str] = []
+    rendered: list[str] = []
     packages: set[tuple[str, str]] = set()
     if isinstance(root, Path):
         try:
@@ -2082,6 +2116,8 @@ def report_build_diagnostics(result: CommandResult, root: Path) -> str:
                     locations.append(f"{path}:{row}:{column}")
             entry["locations"] = locations
             errors.append(entry)
+            if isinstance(error_log, Path) and isinstance(message.get("rendered"), str):
+                rendered.append(message["rendered"][:MAX_BUILD_ERROR_SECTION_BYTES + 1])
             children = message.get("children")
             for node in [message, *(children[:16] if isinstance(children, list) else [])]:
                 if isinstance(node, dict) and isinstance(node.get("message"), str):
@@ -2105,6 +2141,8 @@ def report_build_diagnostics(result: CommandResult, root: Path) -> str:
           "panic_locations": panics, "completed_artifacts": artifacts, "completed_build_scripts": scripts,
           "resources": resources},
           separators=(",", ":")), file=sys.stderr)
+    if isinstance(error_log, Path):
+        preserve_build_errors(error_log, result, rendered)
     return text
 
 
@@ -2124,17 +2162,20 @@ def cargo_failure_hints(stderr: str) -> list[str]:
 
 
 def locked_build(runner: Runner, *, target_dir: Path | None = None, target_volume: str | None = None) -> CommandResult:
-    """Run the contained build and report only bounded, sanitized failure hints."""
+    """Run the contained build with sanitized logs and a separate failure excerpt."""
     cache = {"target_volume": target_volume} if target_volume is not None else {}
-    result = contained_repo_command(
-        runner, ["cargo", "build", "--workspace", "--locked", "--message-format=json"],
-        network=False, source_rw=False, cache_rw=False, check=False,
-        **cache,
-    )
+    try:
+        result = contained_repo_command(
+            runner, ["cargo", "build", "--workspace", "--locked", "--message-format=json"],
+            network=False, source_rw=False, cache_rw=False, check=False,
+            **cache,
+        )
+    except CommandCaptureError as exc:
+        report_build_diagnostics(exc.result, runner.root, error_log=runner.build_error_log)
+        raise
     if result.returncode:
-        # Subprocess output is untrusted and may contain source text, secrets,
-        # URLs or Actions commands. Emit only validated fields and fixed hints.
-        diagnostic_text = report_build_diagnostics(result, runner.root)
+        # Never emit subprocess output into the Actions command stream.
+        diagnostic_text = report_build_diagnostics(result, runner.root, error_log=runner.build_error_log)
         stderr = diagnostic_text.lower()
         hints = cargo_failure_hints(stderr)
         paths = [name for name, prefix in (
@@ -4889,7 +4930,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         verify_tooling_integrity()
         state = State(Path(args.state_dir))
-        runner = Runner(Path(args.repo_dir))
+        runner = Runner(Path(args.repo_dir), build_error_log=state.directory / "build-errors.txt")
         progress = state.load()
         merge_failure_network_cooldowns(progress)
         state.save(progress)

@@ -710,6 +710,51 @@ fn main() {
         self.assertNotIn("E0008", output.getvalue())
         self.assertNotIn(secret, output.getvalue())
 
+    def test_cli_keeps_failed_build_text_in_stage_file_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "source"
+            root.mkdir()
+            state = Path(tmp) / "state"
+            error_log = state / "build-errors.txt"
+            diagnostic = {"reason": "compiler-message", "target": {}, "message": {
+                "level": "error", "rendered": "error: missing compiler_fixture()\n"}}
+            result = sm.CommandResult(101, json.dumps(diagnostic),
+                                      "error: unknown Cargo failure\n::error::untrusted\x1b")
+            argv = ["--repo-dir", str(root), "--state-dir", str(state), "validate", "--branch", "stable-4.x"]
+            with mock.patch.object(sm, "verify_tooling_integrity"), \
+                 mock.patch.object(sm, "contained_repo_command", return_value=result), \
+                 mock.patch.object(sm.sys, "stderr", io.StringIO()) as output:
+                self.assertEqual(sm.main(argv), 1)
+            self.assertIn("build-debug: exit=101", output.getvalue())
+            self.assertNotIn("unknown Cargo failure", output.getvalue())
+            self.assertNotIn("::error::", output.getvalue())
+            saved = error_log.read_text()
+            self.assertIn("Cargo stderr\nerror: unknown Cargo failure", saved)
+            self.assertIn("rustc errors\nerror: missing compiler_fixture()", saved)
+            self.assertNotIn("\x1b", saved)
+            self.assertNotIn("unknown Cargo failure", (state / "state.json").read_text())
+
+    def test_stage_build_error_log_bounds_and_preserves_capture_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build-errors.txt"
+            runner = sm.Runner(Path(tmp), build_error_log=path)
+            with mock.patch.object(sm, "contained_repo_command", return_value=sm.CommandResult(0, "", "success")):
+                sm.locked_build(runner)
+            self.assertFalse(path.exists())
+            result = sm.CommandResult(101, "", "a" * sm.MAX_BUILD_ERROR_SECTION_BYTES + "omitted")
+            failure = sm.CommandCaptureError("timed out", "timeout", result)
+            with mock.patch.object(sm, "contained_repo_command", side_effect=failure), \
+                 mock.patch.object(sm.sys, "stderr", io.StringIO()):
+                with self.assertRaises(sm.CommandCaptureError) as raised:
+                    sm.locked_build(runner)
+            self.assertIs(raised.exception, failure)
+            self.assertIn("[output truncated]", path.read_text())
+            self.assertNotIn("omitted", path.read_text())
+            for _ in range(sm.MAX_BUILD_ERROR_LOG_BYTES // sm.MAX_BUILD_ERROR_SECTION_BYTES + 1):
+                sm.preserve_build_errors(path, result, [])
+            self.assertLessEqual(path.stat().st_size, sm.MAX_BUILD_ERROR_LOG_BYTES)
+            self.assertTrue(path.read_text().endswith("[stage build error log limit reached]\n"))
+
     def test_build_failure_identifies_operations_without_echoing_output(self):
         secret = "secret-token-do-not-log"
         cases = (
@@ -5324,11 +5369,14 @@ class CheckpointMaintenanceTests(unittest.TestCase):
         self.assertNotIn("workflow_run:", stage + branch + WORKFLOW.read_text())
         for artifact_step in (
             "Preserve exact checkpoint state for the next job",
-            "Preserve sanitized maintenance results",
+            "Preserve maintenance results and build errors",
         ):
             block = stage.split(f"      - name: {artifact_step}", 1)[1].split("\n      - name:", 1)[0]
             if "continue-on-error: true" in block:
                 self.assertIn("Retry", stage.split(block, 1)[1][:200])
+        for step_id in ("report-upload", "report-upload-retry"):
+            block = stage.split(f"        id: {step_id}\n", 1)[1].split("\n      - name:", 1)[0]
+            self.assertIn("${{ env.STATE_DIR }}/build-errors.txt", block)
         branch_yaml = branch + WORKFLOW.read_text()
         self.assertNotIn("continue-on-error:", branch_yaml)
         for name in ("Release —", "Validate —", "Create scoped publication token", "Publish —"):
