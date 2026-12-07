@@ -10,6 +10,9 @@ license = "GPL-3.0-or-later"
 # Deliberately separate from the production workspace and its package builds.
 [workspace]
 
+[patch.crates-io]
+chrono = { path = "../../src/overrides/chrono/0.4.45" }
+
 [dependencies]
 anyhow = "1"
 mittelblau = { git = "https://github.com/himmelblau-idm/mittelblau.git", rev = "b5ced37f85d6fb79bbf1dadecb759aa459aa15b2" }

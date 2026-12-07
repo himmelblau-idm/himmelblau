@@ -1,0 +1,3 @@
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "The local chrono 0.4.45 override used by blaud is backed by jiff."

@@ -74,6 +74,11 @@ who = "Codex (automated via codex CLI)"
 criteria = "safe-to-deploy"
 delta = "0.10.3 -> 0.11.1"
 
+[[audits.arrayvec]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.7.6 -> 0.7.9"
+
 [[audits.asn1-rs]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -1229,6 +1234,11 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.12.0 -> 0.12.1"
 
+[[audits.pin-project-lite]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.2.16 -> 0.2.19"
+
 [[audits.pinentry]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -1253,6 +1263,11 @@ delta = "0.18.0-rc -> 0.18.1"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.7.2"
+
+[[audits.poly1305]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.8.0 -> 0.9.1"
 
 [[audits.polyval]]
 who = "Codex (automated via codex CLI)"
