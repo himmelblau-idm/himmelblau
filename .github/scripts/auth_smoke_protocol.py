@@ -89,13 +89,14 @@ def notification_reply(message, delivery, action='approve'):
                 decision='deny' if action == 'deny' else 'approve')
 
 
-def acknowledge_notification(message, profile, directory=Path('/run/fake-entra')):
+def acknowledge_notification(message, profile, directory=Path('/run/fake-entra'), *, action_for_delivery=None):
     if 'Authenticator' not in message or 'number' not in message:
         return
     delivery_path = directory / 'authenticator-delivery.json'
     assert delivery_path.is_file(), 'Authenticator prompt has no phone delivery file'
     delivery = json.loads(delivery_path.read_text())
-    action = notification_reply(message, delivery, profile.get('authenticator_action', 'approve'))
+    decision = action_for_delivery(delivery) if action_for_delivery else profile.get('authenticator_action', 'approve')
+    action = notification_reply(message, delivery, decision)
     if action is not None:
         path = directory / 'authenticator-action.json'
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.authenticator-action-', delete=False) as output:

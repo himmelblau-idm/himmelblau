@@ -386,7 +386,6 @@ async fn password_and_pkce(app: &PublicClientApplication, directory: &Path) -> R
         !request_rows(directory)?[malformed_mark..]
             .iter()
             .any(|row| row["method"] == "POST"
-                && row["grant_type"] == "authorization_code"
                 && row["path"]
                     .as_str()
                     .is_some_and(|path| path.ends_with("/token"))),

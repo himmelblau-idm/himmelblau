@@ -199,7 +199,7 @@ pub async fn run(directory: &Path) -> Result<()> {
     ensure!(
         cookie_claims["amr"]
             .as_array()
-            .is_some_and(|amr| amr.iter().any(|value| value == "mfa" || value == "ngcmfa")),
+            .is_some_and(|amr| amr.iter().any(|value| value == "mfa")),
         "cookie grant lost MFA assurance"
     );
     let drs = himmelblau::discovery::Services::new(

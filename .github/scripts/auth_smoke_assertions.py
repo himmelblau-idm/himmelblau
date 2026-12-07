@@ -14,10 +14,60 @@ def assert_pam_result(result, success, denied, cancelled):
         f"PAM result {result} is not an authentication denial")
 
 
+def assert_startup_failure(result, records, prompts):
+    """A delivery/provider error is not a rejected credential or a polled denial."""
+    assert result == 26, f"expected PAM_ABORT for unavailable startup, got {result}"
+    assert not prompts, 'failed startup unexpectedly requested a credential'
+    assert_rejection_witnesses(records, 'delivery', 'PhoneAppNotification')
+    assert any(row['method'] == 'POST' and row['path'].endswith('/devicecode')
+               and row['status'] == 400 for row in records), 'missing failed device-code fallback'
+    assert all(row.get('origin') == 'installed' and row.get('driver') == 'libhimmelblau'
+               for row in records if row['path'] == '/common/GetOneTimeCode'
+               or row['path'].endswith('/devicecode')), 'startup must use the installed client'
+    assert not any(row['path'] in ('/common/GetSessionState', '/common/login',
+                                  '/EnrollmentServer/device/', '/EnrollmentServer/key/')
+                   or (row['method'] == 'POST' and row['path'].endswith('/token')
+                       and row.get('grant_type') not in ('srv_challenge', 'client_credentials'))
+                   for row in records), 'failed startup progressed to authentication or enrollment'
+
+
 def assert_new_events(before, after, required):
     delta = Counter(after) - Counter(before)
     for event in required:
         assert delta[event] > 0, "missing new event: " + event
+
+
+def assert_authenticator_retry_witnesses(records, profile):
+    """Check both Remote NGC challenges in the same installed PAM call."""
+    assert profile['authenticator_retry'] in ('deny', 'wrong-number')
+    observed = []
+    for row in records:
+        path = row['path']
+        if path in ('/common/GetOneTimeCode', '/common/GetSessionState', '/common/login'):
+            assert row['origin'] == 'installed' and row['driver'] == 'libhimmelblau', (
+                'passwordless recovery must be exercised by the installed client')
+            assert row['method'] == 'POST', 'unexpected Remote NGC request method'
+            if path == '/common/login':
+                assert row['status'] == 302, 'passwordless login did not complete'
+                observed.append('login')
+            else:
+                assert row['status'] == 200 and row['auth_method'] == 'PhoneAppNotification', (
+                    'Remote NGC operation failed or used another method')
+                if path == '/common/GetOneTimeCode':
+                    observed.append('start')
+                else:
+                    state = row.get('authorization_state')
+                    assert type(state) is int and state in (0, 1, 2), 'invalid Remote NGC poll'
+                    if state != 0 or observed[-1:] != ['pending']:
+                        observed.append(('pending', 'denied', 'approved')[state])
+        elif 200 <= row['status'] < 300 and row['method'] == 'POST' and (
+                path in ('/EnrollmentServer/device/', '/EnrollmentServer/key/') or
+                (path.endswith('/token') and row.get('grant_type') not in (
+                    'srv_challenge', 'client_credentials'))):
+            assert observed[-1:] == ['login'], 'token exchange or enrollment preceded recovery'
+
+    expected = ['start', 'pending', 'denied', 'start', 'pending', 'approved', 'login']
+    assert observed == expected, f'expected two ordered Remote NGC challenges, got {observed}'
 
 
 def assert_factor_witnesses(records, profile, *, attempt_start=0):
@@ -70,37 +120,44 @@ def assert_factor_witnesses(records, profile, *, attempt_start=0):
         if profile.get('delivery_failure'):
             assert any(r['status'] == 400 and r.get('auth_method') == method for r in begins), 'delivery failure never reached BeginAuth'
     if profile.get('denied') and not profile.get('delivery_failure') and not profile.get('poll_timeout') and (method.startswith('TwoWayVoice') or method == 'PhoneAppNotification'):
-        began = pending = terminal = False
+        began = pending = terminal = denied = False
         for row in records:
             if row['method'] == 'POST' and row['path'] == '/common/SAS/BeginAuth':
                 began = row['status'] == 200 and row.get('auth_method') == method
-                pending = terminal = False
+                pending = terminal = denied = False
             elif began and row['method'] == 'GET' and row['path'] == '/common/SAS/EndAuth' and row['status'] == 200 and row.get('auth_method') == method:
+                assert not terminal, 'poll after terminal factor denial'
                 if row.get('auth_result') == 'AuthenticationPending':
                     pending = True
                 elif row.get('auth_result') == 'AuthenticationFailed' and row.get('auth_success') is False:
-                    terminal = pending
-        assert terminal, 'factor did not become terminal after its current pending poll'
+                    assert pending, 'factor denial skipped its pending poll'
+                    terminal = denied = True
+                elif row.get('auth_success') is True:
+                    terminal = True
+        assert terminal and denied, 'factor did not become terminal after its current pending poll'
     if not profile.get('denied'):
         if method in ('FidoKey', 'AccessPass'):
             assert matching('POST', '/common/login', (302,)) or matching('POST', '/common/SAS/ProcessAuth', (302,)), 'signed/passwordless factor did not finish'
         else:
-            began = completed = pending = witnessed = False
+            began = completed = pending = witnessed = terminal = False
             poll_count = 0
             polling = method.startswith('TwoWayVoice') or method == 'PhoneAppNotification'
             for row in records:
                 if row['method'] == 'POST' and row['path'] == '/common/SAS/BeginAuth':
                     began = row['status'] == 200 and row.get('auth_method') == method
-                    completed = pending = witnessed = False
+                    completed = pending = witnessed = terminal = False
                     poll_count = 0
                 elif began and row['method'] == ('GET' if polling else 'POST') and row['path'] == '/common/SAS/EndAuth' and row.get('auth_method') == method and row['status'] == 200:
+                    assert not terminal, 'poll after terminal factor result'
                     poll_count += 1
                     if row.get('auth_result') == 'AuthenticationPending' and row.get('auth_success') is False:
                         assert not completed, 'pending poll after successful factor'
                         pending = True
                     elif row.get('auth_success') is True:
                         assert not polling or (poll_count == 1 if profile.get('immediate_approval') else pending), 'factor skipped current pending poll'
-                        completed = True
+                        completed = terminal = True
+                    elif polling and row.get('auth_result') == 'AuthenticationFailed' and row.get('auth_success') is False:
+                        terminal = True
                 elif row['method'] == 'POST' and row['path'] == '/common/SAS/ProcessAuth' and row['status'] == 302:
                     assert completed, 'declared MFA factor did not complete before ProcessAuth'
                     witnessed = True

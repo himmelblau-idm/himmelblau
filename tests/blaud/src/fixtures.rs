@@ -158,6 +158,10 @@ pub fn fixture() -> ServerConfig {
 }
 /// Generate fresh CI-only CA/TLS material and the fixture's public configuration.
 pub fn make_pki(directory: &Path) -> Result<()> {
+    make_pki_with(directory, write_pki)
+}
+
+fn make_pki_with(directory: &Path, write_pki: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     fs::create_dir_all(directory)?;
     anyhow::ensure!(
         fs::read_dir(directory)?.next().is_none(),
@@ -168,6 +172,29 @@ pub fn make_pki(directory: &Path) -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(directory.join(".fixture-owner"))?;
+    let owner = directory.join(".fixture-owner");
+    let mut published = Vec::new();
+    let result: Result<()> = (|| {
+        let staging = tempfile::tempdir_in(directory)?;
+        write_pki(staging.path())?;
+        for entry in fs::read_dir(staging.path())? {
+            let entry = entry?;
+            let target = directory.join(entry.file_name());
+            fs::rename(entry.path(), &target)?;
+            published.push(target);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in published {
+            fs::remove_file(path)?;
+        }
+        fs::remove_file(owner)?;
+    }
+    result
+}
+
+fn write_pki(directory: &Path) -> Result<()> {
     let ca_key = certificate_key()?;
     let public = PKey::public_key_from_der(&ca_key.public_key_to_der()?)?;
     let ca = certificate(&public, None, &ca_key, "Himmelblau CI CA", true, &[])?;
@@ -204,6 +231,20 @@ pub fn make_pki(directory: &Path) -> Result<()> {
 #[cfg(test)]
 mod creation_tests {
     use super::*;
+    #[test]
+    fn failed_initialization_releases_its_claim_and_partial_output() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let result = make_pki_with(root.path(), |directory| {
+            fs::write(directory.join("server.pem"), b"partial")?;
+            anyhow::bail!("simulated certificate write failure");
+        });
+        assert!(result.is_err());
+        assert!(fs::read_dir(root.path())?.next().is_none());
+        make_pki(root.path())?;
+        assert!(make_pki(root.path()).is_err());
+        Ok(())
+    }
+
     #[test]
     fn repeated_initialization_never_overwrites_existing_certificates() -> Result<()> {
         let root = tempfile::tempdir()?;

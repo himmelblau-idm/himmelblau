@@ -11,6 +11,7 @@ use std::{
 };
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
+pub const WORKERS: usize = 8;
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 struct DeadlineReader<'a> {
     stream: &'a mut SslStream<TcpStream>,

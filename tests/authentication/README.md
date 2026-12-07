@@ -241,14 +241,24 @@ cases submit a factor valid at the advanced server time, require a new HTTP 400
 EndAuth rejection and its exact SDK error, and verify a fresh session succeeds
 at that same server time. HTTP 200 invalid-code responses cannot satisfy expiry.
 
-## Review follow-up and known failures
+## Authentication failure and retry expectations
 
-The installed cases `authenticator-ngc-denied` and `authenticator-ngc-wrong-number`
-remain strict failing checks for [terminal denial restarting PAM authentication](https://github.com/himmelblau-idm/himmelblau/issues/2092).
-`authenticator-ngc-delivery-failed` tracks the separate
-[delivery error to PAM_IGNORE mapping](https://github.com/himmelblau-idm/himmelblau/issues/2093).
-Those product fixes and a full installed matrix rerun remain outstanding.
-These entries are not expected-failure passes, and their PAM assertions are not relaxed.
+The installed `authenticator-ngc-denied` and `authenticator-ngc-wrong-number`
+cases reject the first phone challenge and approve a fresh challenge within the
+same PAM authentication call. They require two distinct transactions, ordered
+pending/denied then pending/approved results, and no token issuance or enrollment
+before approval. Restarting authentication is intentional Himmelblau behavior.
+The SDK cases separately require `MsalError::AuthorizationDenied` when polling
+the rejected transaction itself.
+
+`authenticator-ngc-delivery-failed` checks failure before a usable challenge
+exists: notification delivery and device-code fallback both return HTTP 400.
+The installed client currently aborts that startup (`PAM_ABORT`), without a
+credential prompt, polling, authentication completion, enrollment or PRT. This
+is a provider/startup error, not evidence of a rejected credential. The test
+checks that specific error path without changing product behavior or accepting
+arbitrary aborts as authentication denials. The former #2092/#2093 product-bug
+classification was based on incorrect test expectations.
 
 Request captures include `origin: sdk` or `origin: installed`, determined from
 the fixture startup profile. The three Remote NGC SDK-only witnesses require

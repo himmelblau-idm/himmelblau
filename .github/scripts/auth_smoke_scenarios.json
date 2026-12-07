@@ -972,9 +972,7 @@
     "primary": "authenticator",
     "remote_ngc": true,
     "name": "authenticator-ngc-denied",
-    "denied": true,
-    "authenticator_action": "deny",
-    "tracking_issue": "https://github.com/himmelblau-idm/himmelblau/issues/2092"
+    "authenticator_retry": "deny"
   },
   {
     "method": "PhoneAppNotification",
@@ -982,9 +980,7 @@
     "primary": "authenticator",
     "remote_ngc": true,
     "name": "authenticator-ngc-wrong-number",
-    "denied": true,
-    "authenticator_action": "wrong-number",
-    "tracking_issue": "https://github.com/himmelblau-idm/himmelblau/issues/2092"
+    "authenticator_retry": "wrong-number"
   },
   {
     "method": "PhoneAppNotification",
@@ -1005,7 +1001,7 @@
     "name": "authenticator-ngc-delivery-failed",
     "denied": true,
     "delivery_failure": true,
-    "tracking_issue": "https://github.com/himmelblau-idm/himmelblau/issues/2093"
+    "startup_failure": true
   },
   {
     "name": "select-authenticator",

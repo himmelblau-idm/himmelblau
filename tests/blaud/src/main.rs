@@ -38,14 +38,35 @@ fn main() -> Result<()> {
                 .create(true)
                 .append(true)
                 .open(directory.join("requests.jsonl"))?;
+            fs::write(
+                directory.join(".listen-address.next"),
+                listener.local_addr()?.to_string(),
+            )?;
+            fs::rename(
+                directory.join(".listen-address.next"),
+                directory.join("listen-address"),
+            )?;
             let state = std::sync::Mutex::new((backend, capture));
             // Fixed worker count bounds stalled connections without holding the
             // backend/capture lock during TLS, request reads or response writes.
             std::thread::scope(|scope| {
-                for _ in 0..8 {
+                for _ in 0..blaud::transport::WORKERS {
                     scope.spawn(|| {
-                        for socket in listener.incoming().flatten() {
-                            let _ = serve_connection(socket, &tls, &state, scenario, origin);
+                        for socket in listener.incoming() {
+                            let socket = match socket {
+                                Ok(socket) => socket,
+                                Err(error) => {
+                                    eprintln!("fixture accept error: {error}");
+                                    std::thread::sleep(std::time::Duration::from_millis(100));
+                                    continue;
+                                }
+                            };
+                            if let Err(error) =
+                                serve_connection(socket, &tls, &state, scenario, origin)
+                            {
+                                eprintln!("fatal fixture dispatch/capture error: {error:#}");
+                                std::process::exit(1);
+                            }
                         }
                     });
                 }
@@ -62,7 +83,10 @@ fn serve_connection(
     scenario: &str,
     origin: &str,
 ) -> Result<()> {
-    let mut stream = blaud::transport::accept(tls, socket)?;
+    // Untrusted disconnects and TLS timeouts do not invalidate fixture evidence.
+    let Ok(mut stream) = blaud::transport::accept(tls, socket) else {
+        return Ok(());
+    };
     let request = match blaud::transport::receive(&mut stream) {
         Ok(request) => request,
         Err(status) => {
@@ -90,9 +114,14 @@ fn dispatch_and_capture(
     scenario: &str,
     origin: &str,
 ) -> Result<mittelblau::server::Reply> {
-    let mut state = state.lock().unwrap();
+    let mut state = state.lock().unwrap_or_else(|error| {
+        eprintln!("fatal fixture state poisoned by a backend panic: {error}");
+        std::process::exit(1);
+    });
     let (backend, capture) = &mut *state;
-    let reply = backend.dispatch(request)?;
+    let reply = backend
+        .dispatch(request)
+        .context("fixture backend dispatch")?;
     let path = request.target.split('?').next().unwrap_or("");
     let safe_path = path
         .split('/')
@@ -206,7 +235,7 @@ fn dispatch_and_capture(
         capture,
         "{}",
         serde_json::json!({"scenario":report_scenario,"origin":origin,"driver":driver,"method":request.method,"path":safe_path,"status":reply.status,"auth_method":selected,"auth_success":auth_success,"authorization_state":reply_data["AuthorizationState"].as_u64().filter(|n| *n <= 2),"tap_available":reply_data["Credentials"]["HasAccessPass"].as_bool(),"auth_result":auth_result,"grant_type":grant,"signed_grant":signed,"request_client":request_client,"token_type":token_type,"prt_protocol_version":version})
-    )?;
-    capture.flush()?;
+    ).context("writing requests.jsonl")?;
+    capture.flush().context("flushing requests.jsonl")?;
     Ok(reply)
 }
