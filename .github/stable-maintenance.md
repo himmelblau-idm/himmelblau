@@ -120,7 +120,11 @@ For a failed locked Cargo build, download the failed stage's
 `stable-maintenance-<branch>-<stage>-<attempt>` artifact from the Actions run
 and open `build-errors.txt`. It contains bounded Cargo stderr and rendered
 Rust compiler errors from the isolated, credential-free build. The stage log
-retains the sanitized diagnostics. For a local run, look in `--state-dir`.
+retains sanitized diagnostics, including for capture timeouts/output limits
+and builds interrupted by the batch handoff. Long sections retain a head and
+tail around a truncation marker so compilation progress cannot hide a later
+stderr-only error. A stage file may contain several failed build entries up
+to its 256 KiB cap. For a local run, look in `--state-dir`.
 
 Both final cargo-audit and locked cargo-vet checks run when non-audit gates allow
 validation to reach them. Audit findings or execution failures retain the existing

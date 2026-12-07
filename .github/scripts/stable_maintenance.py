@@ -1682,22 +1682,33 @@ def contained_repo_command(
     if json_build or workspace_tests:
         command = ["python3", "-I", "-c", BUILD_RESOURCE_PROBE, *command]
     argv.extend([image, *command])
+    def check_batch_deadline(result: CommandResult | None = None, *, capture: bool = False) -> float | None:
+        try:
+            return backport_time_remaining()
+        except BackportBatchExpired:
+            # The handoff bypasses locked_build's ordinary failure handlers.
+            # Preserve its capture before rollback and container cleanup.
+            if json_build and result is not None and (result.returncode or capture):
+                report_build_diagnostics(result, runner.root, error_log=runner.build_error_log)
+            raise
+
     try:
         # Workspace JSON includes warnings and artifact metadata as well as
         # errors. Give that command headroom without lifting all output limits.
         kwargs = {"retain_tail": True} if workspace_tests else {}
-        remaining = backport_time_remaining()
+        remaining = check_batch_deadline()
         if remaining is not None:
             timeout = min(timeout, remaining)
         result = runner.run(argv, timeout=timeout, check=check,
                             max_output=MAX_BUILD_OUTPUT_BYTES if json_build else 4 * 1024 * 1024,
                             **kwargs)
-        backport_time_remaining()
+        check_batch_deadline(result)
         if workspace_tests and result.returncode:
             report_test_container_state(runner, engine, container_name)
         return result
-    except MaintenanceError:
-        backport_time_remaining()
+    except MaintenanceError as exc:
+        check_batch_deadline(exc.result if isinstance(exc, CommandCaptureError) else None,
+                             capture=isinstance(exc, CommandCaptureError))
         if workspace_tests:
             report_test_container_state(runner, engine, container_name)
         raise
@@ -2024,10 +2035,14 @@ def preserve_build_errors(path: Path, result: CommandResult, rendered: Sequence[
         if not value:
             continue
         raw = value.encode("utf-8")
-        excerpt = raw[:MAX_BUILD_ERROR_SECTION_BYTES].decode("utf-8", errors="ignore")
-        excerpt = "".join(char for char in excerpt if char in "\n\t" or char.isprintable())
         if len(raw) > MAX_BUILD_ERROR_SECTION_BYTES:
-            excerpt += "\n[output truncated]"
+            # Cargo progress can precede stderr-only build-script failures.
+            half = MAX_BUILD_ERROR_SECTION_BYTES // 2
+            excerpt = (raw[:half].decode("utf-8", errors="ignore") + "\n[output truncated]\n"
+                       + raw[-half:].decode("utf-8", errors="ignore"))
+        else:
+            excerpt = value
+        excerpt = "".join(char for char in excerpt if char in "\n\t" or char.isprintable())
         sections.append(f"{label}\n{excerpt.rstrip()}\n")
     if not sections:
         return
@@ -2048,6 +2063,22 @@ def preserve_build_errors(path: Path, result: CommandResult, rendered: Sequence[
 
 
 def report_build_diagnostics(result: CommandResult, root: Path, *, error_log: Path | None = None) -> str:
+    """Best-effort diagnostics must never replace a build or capture failure."""
+    try:
+        return _report_build_diagnostics(result, root, error_log=error_log)
+    except Exception:
+        # Even valid JSON may carry malformed diagnostic fields or Unicode.
+        # Keep the original result/exception, and try its stderr independently.
+        print("build-debug: could not summarize build error output", file=sys.stderr)
+        if isinstance(error_log, Path):
+            try:
+                preserve_build_errors(error_log, result, [])
+            except Exception:
+                pass
+        return result.stderr
+
+
+def _report_build_diagnostics(result: CommandResult, root: Path, *, error_log: Path | None = None) -> str:
     """Summarize Cargo JSON errors and linker operands; do not echo rendered text."""
     messages: list[str] = []
     rendered: list[str] = []
