@@ -22,7 +22,7 @@ def read_request_records(path):
     # JSON token or UTF-8 character; never parse that uncommitted suffix.
     # Malformed completed records must still fail the smoke test.
     return [json.loads(line) for line in path.read_bytes().splitlines(keepends=True)
-            if line.endswith(b'\n') and line.strip()]
+            if line.endswith(b'\n') and line not in (b'\n', b'\r\n')]
 
 
 PASSWORD = 'Smoke-test-password-42!'

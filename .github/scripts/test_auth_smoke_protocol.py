@@ -34,6 +34,9 @@ class ProtocolTests(unittest.TestCase):
             path.write_bytes(first + b'{"malformed":}\n')
             with self.assertRaises(json.JSONDecodeError):
                 read_request_records(path)
+            path.write_bytes(first + b'  \n')
+            with self.assertRaises(json.JSONDecodeError):
+                read_request_records(path)
 
     def test_totp_independent_rfc6238_sha1_vectors(self):
         for now, expected in ((59, '287082'), (1111111109, '081804'),
