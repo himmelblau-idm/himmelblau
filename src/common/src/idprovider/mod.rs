@@ -17,6 +17,7 @@
 */
 use crate::config::{split_username, HimmelblauConfig};
 use crate::db::KeyStoreTxn;
+use crate::hello_pin_complexity::HelloPinCompositionNote;
 use crate::idprovider::himmelblau::HimmelblauProvider;
 use crate::idprovider::interface::{
     tpm, AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
@@ -660,6 +661,22 @@ impl IdProvider for IdProviderProxy {
             }
         }
         Ok(())
+    }
+
+    async fn take_hello_pin_composition_note(&self, account_id: &str) -> HelloPinCompositionNote {
+        let domain = upn_domain(account_id);
+        match self.find_provider(domain).await {
+            Ok(Providers::Oidc(provider)) => {
+                provider.take_hello_pin_composition_note(account_id).await
+            }
+            Ok(Providers::Himmelblau(provider)) => {
+                provider.take_hello_pin_composition_note(account_id).await
+            }
+            Err(err) => {
+                debug!(?err, "Hello PIN composition note could not be collected");
+                HelloPinCompositionNote::Unchanged
+            }
+        }
     }
 }
 

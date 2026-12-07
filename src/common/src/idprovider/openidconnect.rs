@@ -19,6 +19,7 @@
 use crate::config::HimmelblauConfig;
 use crate::constants::ID_MAP_CACHE;
 use crate::db::KeyStoreTxn;
+use crate::hello_pin_complexity::HelloPinCompositionNote;
 use crate::i18n::{tr, tr_fmt};
 use crate::idmap_cache::StaticIdCache;
 use crate::idprovider::common::flip_displayname_comma;
@@ -3154,6 +3155,9 @@ impl IdProvider for OidcProvider {
                         AuthCacheAction::None,
                     ));
                 }
+                self.bad_pin_counter
+                    .note_verified_pin(account_id, &$cred)
+                    .await;
 
                 let hello_refresh_token_tag = self.fetch_hello_refresh_token_key_tag(account_id);
                 let refresh_cache_entry = keystore.get_tagged_hsm_key(&hello_refresh_token_tag);
@@ -3300,6 +3304,9 @@ impl IdProvider for OidcProvider {
                                     error!("Failed to delete hello key: {:?}", e);
                                     IdpError::Tpm
                                 })?;
+                            self.bad_pin_counter
+                                .note_hello_keys_deleted(account_id)
+                                .await;
                             // It's ok to reset the pin count here, since they must
                             // online auth at this point and create a new pin.
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -3318,6 +3325,9 @@ impl IdProvider for OidcProvider {
                                 error!("Failed to delete hello key: {:?}", e);
                                 IdpError::Tpm
                             })?;
+                    self.bad_pin_counter
+                        .note_hello_keys_deleted(account_id)
+                        .await;
                     return Ok((
                         AuthResult::Denied(tr("Your session has expired. Please sign in again.")),
                         AuthCacheAction::None,
@@ -3446,6 +3456,9 @@ impl IdProvider for OidcProvider {
                         error!("Failed to provision hello key: {:?}", e);
                         IdpError::Tpm
                     })?;
+                self.bad_pin_counter
+                    .note_verified_pin(account_id, &cred)
+                    .await;
 
                 auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp)
             }
@@ -4169,5 +4182,11 @@ impl IdProvider for OidcProvider {
         _tpm: &mut tpm::provider::BoxedDynTpm,
     ) -> Result<GroupToken, IdpError> {
         Err(IdpError::BadRequest)
+    }
+
+    async fn take_hello_pin_composition_note(&self, account_id: &str) -> HelloPinCompositionNote {
+        self.bad_pin_counter
+            .take_hello_pin_composition_note(account_id)
+            .await
     }
 }

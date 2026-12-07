@@ -6,6 +6,7 @@ use super::okta::OktaProvider;
 use super::openidconnect::OidcProvider;
 use crate::config::HimmelblauConfig;
 use crate::db::KeyStoreTxn;
+use crate::hello_pin_complexity::HelloPinCompositionNote;
 use crate::i18n::tr;
 use crate::unix_proto::PamAuthRequest;
 use async_trait::async_trait;
@@ -662,6 +663,15 @@ impl IdProvider for OidcRouter {
             Backend::Standard(p) => p.offline_break_glass(ttl).await,
             Backend::Native(p) => p.offline_break_glass(ttl).await,
         }
+    }
+
+    async fn take_hello_pin_composition_note(&self, account_id: &str) -> HelloPinCompositionNote {
+        // Okta clones the standard provider's counter, so either backend
+        // records into this map. Reading it here also survives a selection
+        // change between the credential operation and the commit.
+        self.standard
+            .take_hello_pin_composition_note(account_id)
+            .await
     }
 }
 

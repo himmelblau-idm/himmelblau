@@ -17,6 +17,9 @@
 */
 use crate::constants::ID_MAP_CACHE;
 use crate::db::KeyStoreTxn;
+use crate::hello_pin_complexity::{
+    note_for_checked_pin, note_for_deleted_hello_keys, HelloPinCompositionNote,
+};
 use crate::idmap_cache::StaticIdCache;
 use crate::idprovider::interface::{GroupToken, IdpError, UserToken};
 use idmap::Idmap;
@@ -270,6 +273,9 @@ impl RefreshCache {
 
 pub struct BadPinCounter {
     counter: RwLock<HashMap<String, u32>>,
+    /// Composition notes waiting for the keystore transaction to commit.
+    /// Values are metrics, never the PIN.
+    composition_notes: RwLock<HashMap<String, HelloPinCompositionNote>>,
 }
 
 impl Default for BadPinCounter {
@@ -282,7 +288,50 @@ impl BadPinCounter {
     pub(crate) fn new() -> Self {
         BadPinCounter {
             counter: RwLock::new(HashMap::new()),
+            composition_notes: RwLock::new(HashMap::new()),
         }
+    }
+
+    fn composition_account_key(account_id: &str) -> String {
+        account_id.to_lowercase()
+    }
+
+    async fn store_composition_note(&self, account_id: &str, note: HelloPinCompositionNote) {
+        if matches!(note, HelloPinCompositionNote::Unchanged) {
+            return;
+        }
+        let mut notes = self.composition_notes.write().await;
+        let key = Self::composition_account_key(account_id);
+        // Deletion in this request wins over a later verification note.
+        if matches!(note, HelloPinCompositionNote::Record(_))
+            && matches!(notes.get(&key), Some(HelloPinCompositionNote::Clear))
+        {
+            return;
+        }
+        notes.insert(key, note);
+    }
+
+    /// Remember metrics for a PIN that has already loaded the Hello key.
+    pub(crate) async fn note_verified_pin(&self, account_id: &str, pin: &str) {
+        self.store_composition_note(account_id, note_for_checked_pin(true, pin))
+            .await;
+    }
+
+    /// Remember that this account's Hello keys were deleted.
+    pub(crate) async fn note_hello_keys_deleted(&self, account_id: &str) {
+        self.store_composition_note(account_id, note_for_deleted_hello_keys())
+            .await;
+    }
+
+    /// Remove and return the pending note. Missing notes are `Unchanged`.
+    pub(crate) async fn take_hello_pin_composition_note(
+        &self,
+        account_id: &str,
+    ) -> HelloPinCompositionNote {
+        let mut notes = self.composition_notes.write().await;
+        notes
+            .remove(&Self::composition_account_key(account_id))
+            .unwrap_or(HelloPinCompositionNote::Unchanged)
     }
 
     pub(crate) async fn bad_pin_count(&self, account_id: &str) -> u32 {
@@ -388,6 +437,10 @@ macro_rules! handle_hello_bad_pin_count {
                     error!("Failed to delete hello refresh token: {:?}", e);
                     IdpError::Tpm
                 })?;
+            $self
+                .bad_pin_counter
+                .note_hello_keys_deleted($account_id)
+                .await;
             return $ret_fn(
                 &tr("Too many incorrect PIN attempts. You will need to enroll a new Linux Hello PIN.")
             );
@@ -917,6 +970,10 @@ macro_rules! impl_himmelblau_offline_auth_step {
                     $machine_key,
                 ) {
                     Ok(loaded_hello_key) => {
+                        $self
+                            .bad_pin_counter
+                            .note_verified_pin($account_id, &cred)
+                            .await;
                         $load_cached_prt!(
                             loaded_hello_key,
                             $self,
@@ -1053,8 +1110,14 @@ macro_rules! impl_himmelblau_try_unseal {
 
         match himmelblau::auth::LoadedMsHelloKey::load(&hello_key, $cred, $tpm, $machine_key) {
             Ok(loaded_hello_key) => {
-                // The PIN has been validated. Clear stale failures before any
-                // fallible PRT renewal or refresh-token restoration can return.
+                // The PIN has been validated. Record metrics before any fallible
+                // PRT renewal can return, including an early Ok(false).
+                $self
+                    .bad_pin_counter
+                    .note_verified_pin($account_id, $cred)
+                    .await;
+                // Clear stale failures before any fallible PRT renewal or
+                // refresh-token restoration can return.
                 $self.bad_pin_counter.reset_bad_pin_count($account_id).await;
 
                 $load_cached_prt!(
@@ -1249,6 +1312,10 @@ macro_rules! seal_prt_with_existing_hello_key {
     ($self:expr, $account_id:expr, $token:expr, $hello_key:expr, $pin:expr, $keystore:expr, $tpm:expr, $machine_key:expr) => {{
         match himmelblau::auth::LoadedMsHelloKey::load($hello_key, $pin, $tpm, $machine_key) {
             Ok(loaded_hello_key) => {
+                $self
+                    .bad_pin_counter
+                    .note_verified_pin($account_id, $pin)
+                    .await;
                 $crate::cache_token_with_loaded_hello_key!(
                     $self,
                     $account_id,
@@ -1368,6 +1435,10 @@ macro_rules! impl_change_auth_token {
                 error!("Failed to provision hello key: {:?}", e);
                 IdpError::Tpm
             })?;
+        $self
+            .bad_pin_counter
+            .note_verified_pin($account_id, $cred)
+            .await;
 
         let hello_prt_tag = $self.fetch_hello_prt_key_tag($account_id);
         $keystore
@@ -1532,6 +1603,7 @@ mod tests {
         TryUnsealPolicyDenial,
     };
     use crate::db::{CacheError, KeyStoreTxn};
+    use crate::hello_pin_complexity::{note_for_checked_pin, HelloPinCompositionNote};
     use crate::idprovider::interface::{
         AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState,
     };
@@ -1819,6 +1891,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn composition_notes_are_per_account_metrics() {
+        let counter = BadPinCounter::new();
+        let alice = "Alice@Example.com";
+        let bob = "bob@example.com";
+
+        assert_eq!(
+            counter.take_hello_pin_composition_note(alice).await,
+            HelloPinCompositionNote::Unchanged
+        );
+
+        // A rejected attempt does not record. Prompt, authtok, and try-unseal
+        // share note_verified_pin, which runs only after the key loads.
+        counter.note_verified_pin(alice, "123456").await;
+        counter.note_verified_pin(bob, "Abcdefghij1!").await;
+        assert_eq!(
+            counter
+                .take_hello_pin_composition_note("alice@example.com")
+                .await,
+            note_for_checked_pin(true, "123456")
+        );
+        assert_eq!(
+            counter.take_hello_pin_composition_note(bob).await,
+            note_for_checked_pin(true, "Abcdefghij1!")
+        );
+        assert_eq!(
+            counter.take_hello_pin_composition_note(alice).await,
+            HelloPinCompositionNote::Unchanged
+        );
+
+        counter.note_verified_pin(bob, "Abcdefghij1!").await;
+        counter.note_verified_pin(alice, "123456").await;
+        counter.note_hello_keys_deleted(alice).await;
+        // A later verification in the same request must not resurrect deleted keys.
+        counter.note_verified_pin(alice, "Abcdefghij1!").await;
+        assert_eq!(
+            counter.take_hello_pin_composition_note(alice).await,
+            HelloPinCompositionNote::Clear
+        );
+        assert_eq!(
+            counter.take_hello_pin_composition_note(bob).await,
+            note_for_checked_pin(true, "Abcdefghij1!")
+        );
+
+        let note = note_for_checked_pin(true, "Xy9!zzzzUnique");
+        if let HelloPinCompositionNote::Record(composition) = note {
+            assert!(!format!("{composition:?}").contains("Xy9"));
+        } else {
+            assert!(matches!(note, HelloPinCompositionNote::Record(_)));
+        }
+    }
+
+    #[tokio::test]
     async fn bad_pin_delay_does_not_block_runtime() {
         let counter = BadPinCounter::new();
 
@@ -1914,6 +2038,7 @@ mod tests {
 
     struct ResealHarness {
         client: tokio::sync::Mutex<BrokerClientApplication>,
+        bad_pin_counter: BadPinCounter,
     }
 
     #[allow(dead_code)]
@@ -1927,6 +2052,7 @@ mod tests {
                 .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         Ok(ResealHarness {
             client: tokio::sync::Mutex::new(client),
+            bad_pin_counter: BadPinCounter::new(),
         })
     }
 

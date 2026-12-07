@@ -465,4 +465,15 @@ pub trait IdProvider {
     async fn import_broker_prts(&self, _data: &[u8]) -> Result<(), serde_json::Error> {
         Ok(())
     }
+
+    /// Take the composition note recorded while handling `account_id`.
+    ///
+    /// The note is removed so a later commit cannot apply it twice. Providers
+    /// that do not track Hello PIN composition return `Unchanged`.
+    async fn take_hello_pin_composition_note(
+        &self,
+        _account_id: &str,
+    ) -> crate::hello_pin_complexity::HelloPinCompositionNote {
+        crate::hello_pin_complexity::HelloPinCompositionNote::Unchanged
+    }
 }
