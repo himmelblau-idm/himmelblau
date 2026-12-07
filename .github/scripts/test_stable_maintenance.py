@@ -785,6 +785,23 @@ fn main() {
                 self.assertIn("captured Cargo error", path.read_text())
                 self.assertNotIn("invalid Unicode", output.getvalue())
 
+    def test_rendered_linker_error_keeps_real_tail_in_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build-errors.txt"
+            rendered = "error: linking with cc failed\n" + "object-file.o " * 10000
+            rendered += "\nnote: undefined symbol: required_native_helper\n"
+            message = {"reason": "compiler-message", "target": {}, "message": {
+                "level": "error", "rendered": rendered}}
+            result = sm.CommandResult(101, json.dumps(message), "error: could not compile fixture\n")
+            with mock.patch.object(sm.sys, "stderr", io.StringIO()) as output:
+                sm.report_build_diagnostics(result, Path(tmp), error_log=path)
+            saved = path.read_text()
+            self.assertIn("error: linking with cc failed", saved)
+            self.assertIn("undefined symbol: required_native_helper", saved)
+            self.assertIn("[output truncated]", saved)
+            self.assertLess(len(saved.encode()), sm.MAX_BUILD_ERROR_SECTION_BYTES + 300)
+            self.assertNotIn("required_native_helper", output.getvalue())
+
     def test_multibyte_build_log_cap_remains_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "build-errors.txt"

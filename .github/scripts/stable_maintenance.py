@@ -2148,7 +2148,9 @@ def _report_build_diagnostics(result: CommandResult, root: Path, *, error_log: P
             entry["locations"] = locations
             errors.append(entry)
             if isinstance(error_log, Path) and isinstance(message.get("rendered"), str):
-                rendered.append(message["rendered"][:MAX_BUILD_ERROR_SECTION_BYTES + 1])
+                # Captures, JSON lines and error count are already bounded.
+                # Let the artifact writer retain the actual message tail.
+                rendered.append(message["rendered"])
             children = message.get("children")
             for node in [message, *(children[:16] if isinstance(children, list) else [])]:
                 if isinstance(node, dict) and isinstance(node.get("message"), str):
