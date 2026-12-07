@@ -523,7 +523,7 @@ jobs:
           --repo-dir source --state-dir "$STATE_DIR"
           emit-cooldown --branch "$TARGET_BRANCH"
 
-      - name: Preserve sanitized maintenance results
+      - name: Preserve maintenance results and build errors
         id: report-upload
         if: always()
         continue-on-error: true
@@ -533,10 +533,11 @@ jobs:
           path: |
             ${{ env.STATE_DIR }}/report.md
             ${{ env.STATE_DIR }}/report.json
+            ${{ env.STATE_DIR }}/build-errors.txt
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Retry sanitized maintenance results upload
+      - name: Retry maintenance results upload
         id: report-upload-retry
         if: ${{ always() && steps.report-upload.outcome == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -545,6 +546,7 @@ jobs:
           path: |
             ${{ env.STATE_DIR }}/report.md
             ${{ env.STATE_DIR }}/report.json
+            ${{ env.STATE_DIR }}/build-errors.txt
           if-no-files-found: warn
           retention-days: 30
 

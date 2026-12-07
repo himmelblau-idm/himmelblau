@@ -710,6 +710,111 @@ fn main() {
         self.assertNotIn("E0008", output.getvalue())
         self.assertNotIn(secret, output.getvalue())
 
+    def test_cli_keeps_failed_build_text_in_stage_file_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "source"
+            root.mkdir()
+            state = Path(tmp) / "state"
+            error_log = state / "build-errors.txt"
+            diagnostic = {"reason": "compiler-message", "target": {}, "message": {
+                "level": "error", "rendered": "error: missing compiler_fixture()\n"}}
+            result = sm.CommandResult(101, json.dumps(diagnostic),
+                                      "error: unknown Cargo failure\n::error::untrusted\x1b")
+            argv = ["--repo-dir", str(root), "--state-dir", str(state), "validate", "--branch", "stable-4.x"]
+            with mock.patch.object(sm, "verify_tooling_integrity"), \
+                 mock.patch.object(sm, "contained_repo_command", return_value=result), \
+                 mock.patch.object(sm.sys, "stderr", io.StringIO()) as output:
+                self.assertEqual(sm.main(argv), 1)
+            self.assertIn("build-debug: exit=101", output.getvalue())
+            self.assertNotIn("unknown Cargo failure", output.getvalue())
+            self.assertNotIn("::error::", output.getvalue())
+            saved = error_log.read_text()
+            self.assertIn("Cargo stderr\nerror: unknown Cargo failure", saved)
+            self.assertIn("rustc errors\nerror: missing compiler_fixture()", saved)
+            self.assertNotIn("\x1b", saved)
+            self.assertNotIn("unknown Cargo failure", (state / "state.json").read_text())
+
+    def test_stage_build_error_log_bounds_and_preserves_capture_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build-errors.txt"
+            runner = sm.Runner(Path(tmp), build_error_log=path)
+            with mock.patch.object(sm, "contained_repo_command", return_value=sm.CommandResult(0, "", "success")):
+                sm.locked_build(runner)
+            self.assertFalse(path.exists())
+            result = sm.CommandResult(101, "", "a" * sm.MAX_BUILD_ERROR_SECTION_BYTES + "omitted")
+            failure = sm.CommandCaptureError("timed out", "timeout", result)
+            with mock.patch.object(sm, "contained_repo_command", side_effect=failure), \
+                 mock.patch.object(sm.sys, "stderr", io.StringIO()):
+                with self.assertRaises(sm.CommandCaptureError) as raised:
+                    sm.locked_build(runner)
+            self.assertIs(raised.exception, failure)
+            self.assertIn("[output truncated]", path.read_text())
+            self.assertIn("omitted", path.read_text())
+            for _ in range(sm.MAX_BUILD_ERROR_LOG_BYTES // sm.MAX_BUILD_ERROR_SECTION_BYTES + 1):
+                sm.preserve_build_errors(path, result, [])
+            self.assertLessEqual(path.stat().st_size, sm.MAX_BUILD_ERROR_LOG_BYTES)
+            self.assertTrue(path.read_text().endswith("[stage build error log limit reached]\n"))
+
+    def test_build_error_excerpt_keeps_stderr_tail_after_compile_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build-errors.txt"
+            stderr = "\n".join(f"   Compiling ordinary_crate_{i} v1.0.0" for i in range(400))
+            stderr += "\nerror: failed to run custom build command for `fixture v1.0.0`\nmissing native fixture\n"
+            sm.preserve_build_errors(path, sm.CommandResult(101, "", stderr), [])
+            saved = path.read_text()
+            self.assertIn("ordinary_crate_0", saved)
+            self.assertIn("missing native fixture", saved)
+            self.assertIn("[output truncated]", saved)
+            self.assertLess(len(saved.encode()), sm.MAX_BUILD_ERROR_SECTION_BYTES + 200)
+
+    def test_build_diagnostic_errors_do_not_replace_capture_failures(self):
+        diagnostic = {"reason": "compiler-message", "target": {}, "message": {
+            "level": "error", "rendered": "invalid Unicode: \ud800"}}
+        for reason in ("timeout", "output-limit"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "build-errors.txt"
+                runner = sm.Runner(Path(tmp), build_error_log=path)
+                result = sm.CommandResult(-9, json.dumps(diagnostic), "captured Cargo error\n")
+                failure = sm.CommandCaptureError("capture stopped", reason, result)
+                with mock.patch.object(sm, "contained_repo_command", side_effect=failure), \
+                     mock.patch.object(sm.sys, "stderr", io.StringIO()) as output:
+                    with self.assertRaises(sm.CommandCaptureError) as caught:
+                        sm.locked_build(runner)
+                self.assertIs(caught.exception, failure)
+                self.assertEqual(caught.exception.reason, reason)
+                self.assertIn("captured Cargo error", path.read_text())
+                self.assertNotIn("invalid Unicode", output.getvalue())
+
+    def test_rendered_linker_error_keeps_real_tail_in_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build-errors.txt"
+            rendered = "error: linking with cc failed\n" + "object-file.o " * 10000
+            rendered += "\nnote: undefined symbol: required_native_helper\n"
+            message = {"reason": "compiler-message", "target": {}, "message": {
+                "level": "error", "rendered": rendered}}
+            result = sm.CommandResult(101, json.dumps(message), "error: could not compile fixture\n")
+            with mock.patch.object(sm.sys, "stderr", io.StringIO()) as output:
+                sm.report_build_diagnostics(result, Path(tmp), error_log=path)
+            saved = path.read_text()
+            self.assertIn("error: linking with cc failed", saved)
+            self.assertIn("undefined symbol: required_native_helper", saved)
+            self.assertIn("[output truncated]", saved)
+            self.assertLess(len(saved.encode()), sm.MAX_BUILD_ERROR_SECTION_BYTES + 300)
+            self.assertNotIn("required_native_helper", output.getvalue())
+
+    def test_multibyte_build_log_cap_remains_terminal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build-errors.txt"
+            result = sm.CommandResult(101, "", "界" * sm.MAX_BUILD_ERROR_SECTION_BYTES)
+            for _ in range(40):
+                sm.preserve_build_errors(path, result, [])
+            saved = path.read_bytes()
+            self.assertEqual(saved.count(b"[stage build error log limit reached]"), 1)
+            for _ in range(10):
+                sm.preserve_build_errors(path, result, [])
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertLessEqual(len(saved), sm.MAX_BUILD_ERROR_LOG_BYTES)
+
     def test_build_failure_identifies_operations_without_echoing_output(self):
         secret = "secret-token-do-not-log"
         cases = (
@@ -5324,11 +5429,14 @@ class CheckpointMaintenanceTests(unittest.TestCase):
         self.assertNotIn("workflow_run:", stage + branch + WORKFLOW.read_text())
         for artifact_step in (
             "Preserve exact checkpoint state for the next job",
-            "Preserve sanitized maintenance results",
+            "Preserve maintenance results and build errors",
         ):
             block = stage.split(f"      - name: {artifact_step}", 1)[1].split("\n      - name:", 1)[0]
             if "continue-on-error: true" in block:
                 self.assertIn("Retry", stage.split(block, 1)[1][:200])
+        for step_id in ("report-upload", "report-upload-retry"):
+            block = stage.split(f"        id: {step_id}\n", 1)[1].split("\n      - name:", 1)[0]
+            self.assertIn("${{ env.STATE_DIR }}/build-errors.txt", block)
         branch_yaml = branch + WORKFLOW.read_text()
         self.assertNotIn("continue-on-error:", branch_yaml)
         for name in ("Release —", "Validate —", "Create scoped publication token", "Publish —"):
@@ -5835,6 +5943,38 @@ with mock.patch.object(sm, "time", mock.Mock(monotonic=lambda: clock[0], time=la
                  mock.patch.object(sm, "secure_github_push") as push:
                 sm.phase_publish(mock.Mock(), state, runner)
             push.assert_not_called()
+
+    def test_batch_deadline_preserves_failed_build_before_handoff(self):
+        for outcome in ("nonzero", "timeout", "output-limit", "output-limit-zero"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); runner = self.repository(root / "repo")
+                runner.build_error_log = root / "build-errors.txt"
+                cache = root / "cargo"; (cache / "registry").mkdir(parents=True)
+                clock = [0.0]
+                calls = []
+                result = sm.CommandResult(0 if outcome == "output-limit-zero" else 101,
+                                          "", "captured before batch handoff\n")
+                def run(argv, **kwargs):
+                    calls.append(argv)
+                    if "run" in argv:
+                        self.assertEqual(kwargs["timeout"], 3)
+                        clock[0] = 4
+                        if outcome != "nonzero":
+                            reason = "output-limit" if outcome == "output-limit-zero" else outcome
+                            raise sm.CommandCaptureError("capture stopped", reason, result)
+                        return result
+                    return sm.CommandResult(0, "", "")
+                with mock.patch.dict(os.environ, {"MAINTENANCE_PROJECT_CARGO_HOME": str(cache), "MAINTENANCE_BUILD_IMAGE": "test"}), \
+                     mock.patch.object(sm.shutil, "which", return_value="/usr/bin/docker"), \
+                     mock.patch.object(sm, "BACKPORT_BATCH_DEADLINE", 3), \
+                     mock.patch.object(sm.time, "monotonic", side_effect=lambda: clock[0]), \
+                     mock.patch.object(runner, "run", side_effect=run), \
+                     mock.patch.object(sm.sys, "stderr", io.StringIO()) as output:
+                    with self.assertRaises(sm.BackportBatchExpired):
+                        sm.locked_build(runner)
+                self.assertEqual(calls[-1][1:3], ["rm", "-f"])
+                self.assertIn("captured before batch handoff", runner.build_error_log.read_text())
+                self.assertNotIn("captured before batch handoff", output.getvalue())
 
     def test_fresh_final_validation_binds_approval_to_exact_head(self):
         with tempfile.TemporaryDirectory() as tmp:
