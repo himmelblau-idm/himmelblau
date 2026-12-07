@@ -12,10 +12,29 @@ from unittest.mock import patch
 
 from auth_smoke_matrix import SCENARIOS
 from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
-from auth_smoke_protocol import Daemon, assertion, totp_code
+from auth_smoke_protocol import Daemon, assertion, totp_code, read_request_records
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_request_snapshot_requires_complete_records_and_rejects_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'requests.jsonl'
+            self.assertEqual(read_request_records(path), [])
+            first = b'{"status":200}\n'
+            second = '{"method":"caf\u00e9"}'.encode()
+            # Exercise every possible split, including inside a UTF-8 codepoint
+            # and after the closing brace but before the commit newline.
+            for split in range(len(second) + 1):
+                with self.subTest(split=split), path.open('wb') as writer:
+                    writer.write(first + second[:split]); writer.flush()
+                    self.assertEqual(read_request_records(path), [{'status': 200}])
+                    writer.write(second[split:] + b'\n'); writer.flush()
+                    self.assertEqual(read_request_records(path),
+                                     [{'status': 200}, {'method': 'caf\u00e9'}])
+            path.write_bytes(first + b'{"malformed":}\n')
+            with self.assertRaises(json.JSONDecodeError):
+                read_request_records(path)
+
     def test_totp_independent_rfc6238_sha1_vectors(self):
         for now, expected in ((59, '287082'), (1111111109, '081804'),
                               (1111111111, '050471'), (1234567890, '005924'),
