@@ -31,7 +31,13 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[policy."crypto-bigint:0.5.5"]
+audit-as-crates-io = false
+
 [policy."ldap3_proto:0.6.2"]
+audit-as-crates-io = false
+
+[policy."libsqlite3-sys:0.35.0"]
 audit-as-crates-io = false
 
 [policy."opentelemetry-otlp:0.31.1"]
@@ -44,6 +50,9 @@ audit-as-crates-io = false
 audit-as-crates-io = false
 
 [policy."paste:1.0.15"]
+audit-as-crates-io = false
+
+[policy."rsa:0.9.999"]
 audit-as-crates-io = false
 
 [[exemptions.aead]]
@@ -195,7 +204,7 @@ version = "0.8.8"
 criteria = "safe-to-deploy"
 
 [[exemptions.crypto-bigint]]
-version = "0.5.5"
+version = "0.7.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.crypto-common]]
@@ -391,7 +400,7 @@ version = "0.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.libsqlite3-sys]]
-version = "0.25.2"
+version = "0.39.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.libudev]]
@@ -626,10 +635,6 @@ criteria = "safe-to-deploy"
 version = "0.3.10"
 criteria = "safe-to-deploy"
 
-[[exemptions.spin]]
-version = "0.9.4"
-criteria = "safe-to-deploy"
-
 [[exemptions.spki]]
 version = "0.7.3"
 criteria = "safe-to-deploy"
@@ -681,6 +686,11 @@ criteria = "safe-to-deploy"
 [[exemptions.uds_windows]]
 version = "1.1.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.url]]
+version = "2.5.9"
+criteria = "safe-to-deploy"
+notes = "Backported from stable-4.x. The review withheld certification for Windows device-path conversion behavior."
 
 [[exemptions.urlencoding]]
 version = "2.1.3"

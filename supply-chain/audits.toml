@@ -224,6 +224,16 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.4.43"
 
+[[audits.cmov]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+version = "0.5.2"
+
+[[audits.cmov]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+delta = "0.5.2 -> 0.5.4"
+
 [[audits.combine]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -244,15 +254,40 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.10.0 -> 0.10.1"
 
+[[audits.cpubits]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+
 [[audits.crc32fast]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "1.4.2 -> 1.5.0"
 
+[[audits.crypto-bigint]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.7.10 -> 0.7.11"
+
 [[audits.crypto-common]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.2.0-rc.4 -> 0.2.0-rc.5"
+
+[[audits.ctutils]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+version = "0.4.0"
+
+[[audits.ctutils]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+delta = "0.4.0 -> 0.4.7"
+
+[[audits.ctutils]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.4.7 -> 0.4.8"
 
 [[audits.darling]]
 who = "David Mulder <dmulder@samba.org>"
@@ -308,6 +343,11 @@ version = "0.1.9"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.2.0"
+
+[[audits.form_urlencoded]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
 
 [[audits.futures-channel]]
 who = "David Mulder <dmulder@samba.org>"
@@ -548,6 +588,11 @@ delta = "3.0.6 -> 4.0.0"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.12.0 -> 0.15.2"
+
+[[audits.rand_core]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+delta = "0.9.5 -> 0.10.0"
 
 [[audits.rsa]]
 who = "David Mulder <dmulder@samba.org>"
