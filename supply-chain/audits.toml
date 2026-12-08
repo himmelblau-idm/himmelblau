@@ -6,63 +6,63 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2021-10-23"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.crypto-glue]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2024-09-09"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.kanidm-hsm-crypto]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2023-11-01"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.kanidm_lib_crypto]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2024-02-07"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.kanidm_lib_file_permissions]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2024-02-07"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.kanidm_proto]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2019-12-17"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.kanidm_utils_users]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2024-02-07"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.libhimmelblau]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 247655 # David Mulder (dmulder)
 start = "2024-06-03"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[wildcard-audits.sketching]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 user-id = 31100 # Firstyear (Firstyear)
 start = "2024-02-07"
-end = "2026-09-11"
+end = "2027-12-08"
 
 [[audits.aes]]
 who = "David Mulder <dmulder@samba.org>"
@@ -104,10 +104,20 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "1.16.1 -> 1.16.2"
 
+[[audits.aws-lc-rs]]
+who = "Samuel Cabrero <scabrero@suse.com>"
+criteria = "safe-to-deploy"
+delta = "1.16.2 -> 1.18.0"
+
 [[audits.aws-lc-sys]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.38.0 -> 0.39.0"
+
+[[audits.aws-lc-sys]]
+who = "Samuel Cabrero <scabrero@suse.com>"
+criteria = "safe-to-deploy"
+delta = "0.39.0 -> 0.44.0"
 
 [[audits.axum]]
 who = "David Mulder <dmulder@samba.org>"
@@ -214,6 +224,16 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.4.43"
 
+[[audits.cmov]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+version = "0.5.2"
+
+[[audits.cmov]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+delta = "0.5.2 -> 0.5.4"
+
 [[audits.combine]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -234,15 +254,40 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.10.0 -> 0.10.1"
 
+[[audits.cpubits]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+
 [[audits.crc32fast]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "1.4.2 -> 1.5.0"
 
+[[audits.crypto-bigint]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.7.10 -> 0.7.11"
+
 [[audits.crypto-common]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.2.0-rc.4 -> 0.2.0-rc.5"
+
+[[audits.ctutils]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+version = "0.4.0"
+
+[[audits.ctutils]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+delta = "0.4.0 -> 0.4.7"
+
+[[audits.ctutils]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "0.4.7 -> 0.4.8"
 
 [[audits.darling]]
 who = "David Mulder <dmulder@samba.org>"
@@ -298,6 +343,11 @@ version = "0.1.9"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.2.0"
+
+[[audits.form_urlencoded]]
+who = "Codex (automated via codex CLI)"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
 
 [[audits.futures-channel]]
 who = "David Mulder <dmulder@samba.org>"
@@ -538,6 +588,11 @@ delta = "3.0.6 -> 4.0.0"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.12.0 -> 0.15.2"
+
+[[audits.rand_core]]
+who = "David Mulder <dmulder@samba.org>"
+criteria = "safe-to-deploy"
+delta = "0.9.5 -> 0.10.0"
 
 [[audits.rsa]]
 who = "David Mulder <dmulder@samba.org>"
@@ -913,13 +968,13 @@ end = "2026-09-11"
 
 [[trusted.async-stream]]
 criteria = "safe-to-deploy"
-user-id = 10
+user-id = 10 # Carl Lerche (carllerche)
 start = "2019-06-07"
 end = "2026-09-11"
 
 [[trusted.async-stream-impl]]
 criteria = "safe-to-deploy"
-user-id = 10
+user-id = 10 # Carl Lerche (carllerche)
 start = "2019-08-13"
 end = "2026-09-11"
 
@@ -1885,7 +1940,7 @@ end = "2026-09-11"
 
 [[trusted.tower-layer]]
 criteria = "safe-to-deploy"
-user-id = 10
+user-id = 10 # Carl Lerche (carllerche)
 start = "2019-04-27"
 end = "2026-09-11"
 
