@@ -240,8 +240,12 @@ pub async fn run(directory: &Path, case: &str) -> Result<()> {
                 )?;
             }
             "edge-device-client-binding" => {
-                let other = PublicClientApplication::new("client", Some(&authority()))
-                    .map_err(client_error)?;
+                let other = PublicClientApplication::new(
+                    "client",
+                    Some(&authority()),
+                    crate::client::CLIENT_TIMEOUT,
+                )
+                .map_err(client_error)?;
                 grant_error(
                     other.acquire_token_by_device_flow(state.clone()).await,
                     "invalid_grant",
@@ -288,8 +292,12 @@ pub async fn run(directory: &Path, case: &str) -> Result<()> {
             .map_err(client_error)?;
         match case {
             "edge-refresh-client-binding" => {
-                let other = PublicClientApplication::new("client", Some(&authority()))
-                    .map_err(client_error)?;
+                let other = PublicClientApplication::new(
+                    "client",
+                    Some(&authority()),
+                    crate::client::CLIENT_TIMEOUT,
+                )
+                .map_err(client_error)?;
                 grant_error(
                     other
                         .acquire_token_by_refresh_token(&token.refresh_token, vec![SCOPE])

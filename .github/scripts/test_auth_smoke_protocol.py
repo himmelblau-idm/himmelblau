@@ -11,8 +11,9 @@ import unittest
 from unittest.mock import patch
 
 from auth_smoke_matrix import SCENARIOS
-from auth_smoke_assertions import assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
-from auth_smoke_protocol import Daemon, assertion, totp_code, read_request_records
+from auth_smoke_assertions import (assert_authenticator_retry_witnesses, assert_authorization_callback,
+                                   assert_factor_witnesses, assert_rejection_witnesses)
+from auth_smoke_protocol import Daemon, assertion, totp_code, notification_reply, read_request_records
 
 
 class ProtocolTests(unittest.TestCase):
@@ -208,6 +209,106 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             assert_rejection_witnesses([dict(row, grant_type='refresh_token')], 'password')
 
+    def test_terminal_poll_mutations_are_rejected(self):
+        for ngc in (True,False):
+            profile=dict(method='PhoneAppNotification',**({'primary':'authenticator'} if ngc else {}))
+            start=dict(method='POST',path='/common/GetOneTimeCode' if ngc else '/common/SAS/BeginAuth',status=200,auth_method='PhoneAppNotification')
+            pending=dict(method='POST' if ngc else 'GET',path='/common/GetSessionState' if ngc else '/common/SAS/EndAuth',status=200,auth_method='PhoneAppNotification',authorization_state=0,auth_success=False,auth_result='AuthenticationPending')
+            approved=dict(pending,authorization_state=2,auth_success=True,auth_result='Success')
+            finish=dict(method='POST',path='/common/login' if ngc else '/common/SAS/ProcessAuth',status=302)
+            assert_factor_witnesses([start,pending,approved,finish],profile)
+            for rows in ([start,pending,approved,pending,finish],[start,pending,finish,approved]):
+                with self.subTest(ngc=ngc,rows=rows), self.assertRaises(AssertionError):
+                    assert_factor_witnesses(rows,profile)
+
+    def test_sas_terminal_polls_cannot_be_followed_by_any_other_poll(self):
+        for method in ('PhoneAppNotification', 'TwoWayVoiceOffice'):
+            profile = dict(method=method)
+            start = dict(method='POST', path='/common/SAS/BeginAuth', status=200, auth_method=method)
+            pending = dict(start, method='GET', path='/common/SAS/EndAuth',
+                           auth_success=False, auth_result='AuthenticationPending')
+            approved = dict(pending, auth_success=True, auth_result='Success')
+            denied = dict(pending, auth_result='AuthenticationFailed')
+            finish = dict(method='POST', path='/common/SAS/ProcessAuth', status=302)
+            assert_factor_witnesses([start, pending, approved, finish], profile)
+            assert_factor_witnesses([start, pending, denied], dict(profile, denied=True))
+            for rows in ([start, pending, denied, approved, finish],
+                         [start, pending, denied, pending, approved, finish]):
+                with self.assertRaises(AssertionError):
+                    assert_factor_witnesses(rows, profile)
+            with self.assertRaises(AssertionError):
+                assert_factor_witnesses([start, pending, approved, denied], dict(profile, denied=True))
+            for extra in (pending, approved, denied):
+                with self.subTest(method=method, extra=extra):
+                    with self.assertRaises(AssertionError):
+                        assert_factor_witnesses([start, pending, approved, extra, finish], profile)
+                    with self.assertRaises(AssertionError):
+                        assert_factor_witnesses([start, pending, denied, extra], dict(profile, denied=True))
+
+    def test_startup_unavailability_requires_both_failed_operations_and_no_credentials(self):
+        from auth_smoke_assertions import assert_startup_failure
+        start = dict(method='POST', path='/common/GetOneTimeCode', status=400,
+                     auth_method='PhoneAppNotification', origin='installed', driver='libhimmelblau')
+        fallback = dict(start, path='/tenant/oauth2/v2.0/devicecode')
+        rows = [start, fallback]
+        assert_startup_failure(26, rows, [])
+        for result in (0, 6, 7, 19):
+            with self.subTest(result=result), self.assertRaises(AssertionError):
+                assert_startup_failure(result, rows, [])
+        for changed in ([start], [fallback], [dict(start, status=503), fallback],
+                        [start, dict(fallback, status=200)], [dict(start, origin='sdk'), fallback],
+                        rows + [dict(start, path='/common/GetSessionState', status=200)],
+                        rows + [dict(start, path='/common/login', status=302)],
+                        rows + [dict(start, path='/EnrollmentServer/device/', status=200)],
+                        rows + [dict(start, path='/tenant/oauth2/token', status=200, grant_type='authorization_code')]):
+            with self.subTest(rows=changed), self.assertRaises(AssertionError):
+                assert_startup_failure(26, changed, [])
+        with self.assertRaises(AssertionError):
+            assert_startup_failure(26, rows, ['Password:'])
+
+    def test_installed_authenticator_recovery_is_exercised_by_both_pam_scenarios(self):
+        from auth_smoke_matrix import failure_diagnostic
+        for name, action in [('authenticator-ngc-denied', 'deny'),
+                             ('authenticator-ngc-wrong-number', 'wrong-number')]:
+            scenario = SCENARIOS[name]
+            self.assertEqual(scenario['authenticator_retry'], action)
+            self.assertEqual(scenario['primary'], 'authenticator')
+            self.assertTrue(scenario['remote_ngc'])
+            self.assertNotIn(scenario.get('driver'), ('daemon', 'sdk'))
+            self.assertFalse(scenario.get('denied'))
+            self.assertNotIn('tracked product issue', failure_diagnostic(name))
+        self.assertTrue(SCENARIOS['authenticator-ngc-delivery-failed']['startup_failure'])
+        self.assertNotIn('tracked product issue', failure_diagnostic('authenticator-ngc-delivery-failed'))
+
+    def test_passwordless_retry_requires_a_new_challenge_after_the_terminal_denial(self):
+        profile = dict(authenticator_retry='wrong-number')
+        start = dict(method='POST', path='/common/GetOneTimeCode', status=200,
+                     auth_method='PhoneAppNotification', origin='installed', driver='libhimmelblau')
+        pending = dict(start, path='/common/GetSessionState', authorization_state=0)
+        denied = dict(pending, authorization_state=1)
+        approved = dict(pending, authorization_state=2)
+        login = dict(start, path='/common/login', status=302)
+        token = dict(start, path='/tenant/oauth2/token', grant_type='authorization_code')
+        join = dict(start, path='/EnrollmentServer/device/')
+        first = [start, pending, denied]
+        second = [start, pending, approved, login]
+        assert_authenticator_retry_witnesses(first + second + [token, join], profile)
+        assert_authenticator_retry_witnesses([start, pending, pending, denied] + second, profile)
+        for rows in (
+                second, first, first + second[1:], first[:-1] + second,
+                first + [pending] + second, first + [approved] + second,
+                first + [start] + second, first + [start, approved, login],
+                first + [login] + second, first + [token] + second,
+                first + [join] + second, first + second[:-1],
+                first + [start, pending, login, approved], first + second + [start],
+                first + [dict(start, origin='sdk')] + second[1:],
+                first + [dict(start, driver='fixture')] + second[1:],
+                first + [dict(start, status=400)] + second[1:],
+                first + [start, dict(pending, auth_method='PhoneAppOTP'), approved, login],
+                first + [start, pending, dict(approved, authorization_state=True), login]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                assert_authenticator_retry_witnesses(rows, profile)
+
     def test_password_only_profile_rejects_any_mfa_attempt(self):
         assert_factor_witnesses([], dict(console_password_only=True, require_mfa=False))
         with self.assertRaises(AssertionError):
@@ -216,6 +317,115 @@ class ProtocolTests(unittest.TestCase):
     def test_sdk_email_is_present_independently_of_installed_profiles(self):
         self.assertEqual(SCENARIOS['sdk-email']['driver'], 'sdk')
         self.assertEqual(SCENARIOS['sdk-email']['method'], 'EmailOTP')
+
+    def test_authenticator_approval_requires_the_displayed_phone_number(self):
+        delivery = dict(transaction='session-a', number='42')
+        message = "Open your Authenticator app, and enter the number '42' to sign in."
+        self.assertEqual(notification_reply(message, delivery), dict(transaction='session-a', number='42', decision='approve'))
+        self.assertIsNone(notification_reply(message, delivery, 'pending'))
+        for number in ('10', '99'):
+            bounded = dict(delivery, number=number)
+            text = f"Authenticator number '{number}'"
+            self.assertEqual(notification_reply(text, bounded)['number'], number)
+            self.assertNotEqual(notification_reply(text, bounded, 'wrong-number')['number'], number)
+        self.assertEqual(notification_reply(message, delivery, 'deny')['decision'], 'deny')
+        self.assertNotEqual(notification_reply(message, delivery, 'wrong-number')['number'], '42')
+        for bad in ("number '41'", "number '0'", "no matching number"):
+            with self.assertRaises(AssertionError):
+                notification_reply(bad, delivery)
+
+    def test_passwordless_authenticator_requires_pending_approval_and_completion(self):
+        profile = dict(method='PhoneAppNotification', primary='authenticator')
+        start = dict(method='POST', path='/common/GetOneTimeCode', status=200)
+        pending = dict(method='POST', path='/common/GetSessionState', status=200, authorization_state=0)
+        approved = dict(pending, authorization_state=2)
+        finish = dict(method='POST', path='/common/login', status=302)
+        assert_factor_witnesses([start, pending, approved, finish], profile)
+        for rows in ([start, approved, finish], [start, pending, finish], [pending, approved, finish], [start, pending, approved]):
+            with self.assertRaises(AssertionError):
+                assert_factor_witnesses(rows, profile)
+        with self.assertRaises(AssertionError):
+            assert_rejection_witnesses([pending], 'notification', 'PhoneAppNotification')
+        assert_rejection_witnesses([dict(pending, authorization_state=1)], 'notification', 'PhoneAppNotification')
+
+    def test_poll_witnesses_cannot_borrow_from_a_failed_or_previous_attempt(self):
+        start = dict(method='POST',path='/common/GetOneTimeCode',status=200)
+        pending = dict(method='POST',path='/common/GetSessionState',status=200,authorization_state=0)
+        approved = dict(pending,authorization_state=2)
+        finish = dict(method='POST',path='/common/login',status=302)
+        profile = dict(method='PhoneAppNotification',primary='authenticator')
+        for rows in ([dict(start,status=400),pending,approved,finish], [start,approved,pending,finish],
+                     [start,pending,finish,approved], [start,pending,approved,start,finish],
+                     [start,pending,start,approved,finish]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                assert_factor_witnesses(rows,profile)
+        assert_factor_witnesses([start,approved,finish],dict(profile,immediate_approval=True))
+        start = dict(method='POST',path='/common/SAS/BeginAuth',status=200,auth_method='PhoneAppNotification')
+        pending = dict(method='GET',path='/common/SAS/EndAuth',status=200,auth_method='PhoneAppNotification',auth_success=False,auth_result='AuthenticationPending')
+        approved = dict(pending,auth_success=True,auth_result='Success')
+        finish = dict(method='POST',path='/common/SAS/ProcessAuth',status=302)
+        profile = dict(method='PhoneAppNotification')
+        with self.assertRaises(AssertionError):
+            assert_factor_witnesses([start,pending,start,approved,finish],profile)
+        assert_factor_witnesses([start,approved,finish],dict(profile,immediate_approval=True))
+        denied = dict(approved,auth_success=False,auth_result='AuthenticationFailed')
+        assert_factor_witnesses([start,pending,denied],dict(profile,denied=True))
+        with self.assertRaises(AssertionError):
+            assert_factor_witnesses([start,pending,start,denied],dict(profile,denied=True))
+
+    def test_password_only_rejects_remote_ngc_starts(self):
+        profile = dict(console_password_only=True,require_mfa=False)
+        assert_factor_witnesses([dict(method='POST',path='/common/login',status=302)],profile)
+        for path in ('/common/GetOneTimeCode','/common/GetSessionState'):
+            with self.assertRaises(AssertionError):
+                assert_factor_witnesses([dict(method='POST',path=path,status=400)],profile)
+
+    def test_daemon_reply_uses_one_deadline_across_fragments(self):
+        with patch('auth_smoke_protocol.time.monotonic',side_effect=[0,40,61]), patch.object(socket,'socket') as factory:
+            factory.return_value.recv.return_value = b'{'
+            with Daemon() as daemon, self.assertRaisesRegex(AssertionError,'deadline'):
+                daemon.start('user@example.test')
+            self.assertEqual(factory.return_value.recv.call_count,1)
+
+    def test_passwordless_fido_rejects_password_prompt(self):
+        from auth_smoke_protocol import daemon_login
+        with patch('auth_smoke_protocol.Daemon') as factory:
+            factory.return_value.__enter__.return_value.start.return_value = {'Password': {}}
+            with self.assertRaisesRegex(AssertionError,'passwordless FIDO'):
+                daemon_login('user@example.test',{'primary':'fido'},'123456')
+
+    def test_notification_action_is_replaced_atomically_with_private_permissions(self):
+        from auth_smoke_protocol import acknowledge_notification
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'authenticator-delivery.json').write_text(json.dumps(dict(transaction='a',number='42')))
+            acknowledge_notification("Authenticator number '42'",{},root)
+            action = root/'authenticator-action.json'
+            self.assertEqual(json.loads(action.read_text())['transaction'],'a')
+            self.assertEqual(action.stat().st_mode & 0o777,0o600)
+            self.assertFalse(list(root.glob('.authenticator-action-*')))
+
+    def test_retry_phone_actions_follow_the_transaction_even_when_numbers_match(self):
+        from auth_smoke_protocol import acknowledge_notification
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            actions = {'first': 'wrong-number', 'second': 'approve'}
+            for transaction, expected in [('first', '43'), ('first', '43'), ('second', '42')]:
+                delivery = dict(transaction=transaction, number='42')
+                (root / 'authenticator-delivery.json').write_text(json.dumps(delivery))
+                acknowledge_notification("Authenticator number '42'", {}, root,
+                                         action_for_delivery=lambda d: actions[d['transaction']])
+                response = json.loads((root / 'authenticator-action.json').read_text())
+                self.assertEqual(response, dict(transaction=transaction, number=expected,
+                                                decision='approve'))
+
+    def test_delivery_denial_requires_a_new_method_bound_server_rejection(self):
+        row = dict(method='POST', path='/common/SAS/BeginAuth', status=400, auth_method='PhoneAppNotification')
+        assert_rejection_witnesses([row], 'delivery', 'PhoneAppNotification')
+        assert_rejection_witnesses([dict(row, path='/common/GetOneTimeCode')], 'delivery', 'PhoneAppNotification')
+        for change in (dict(status=503), dict(auth_method='OneWaySMS'), dict(path='/common/login'), dict(method='GET')):
+            with self.assertRaises(AssertionError):
+                assert_rejection_witnesses([dict(row, **change)], 'delivery', 'PhoneAppNotification')
 
     def test_protocol_client_matches_the_production_locked_client(self):
         root = Path(__file__).resolve().parents[2]
@@ -232,7 +442,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(resolved, client(root / 'tests/blaud/Cargo.lock'))
 
     def test_inventory_keeps_every_supported_factor_and_configuration_in_ci(self):
-        methods = {'PhoneAppOTP', 'OneWaySMS', 'ConsolidatedTelephony', 'EmailOTP',
+        methods = {'PhoneAppNotification', 'PhoneAppOTP', 'OneWaySMS', 'ConsolidatedTelephony', 'EmailOTP',
                    'TwoWayVoiceOffice', 'TwoWayVoiceMobile', 'TwoWayVoiceAlternateMobile',
                    'AccessPass', 'FidoKey'}
         for method in methods:
@@ -246,7 +456,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(any(s.get('primary') == 'fido' for s in SCENARIOS.values()))
         for method in methods:
             if method != 'FidoKey':
-                self.assertTrue(any(s.get('method') == method and s.get('wrong_password') for s in SCENARIOS.values()), method)
+                self.assertTrue(any(s.get('driver') != 'sdk' and s.get('method') == method and s.get('wrong_password') for s in SCENARIOS.values()), method)
         self.assertEqual({s.get('tap') for s in SCENARIOS.values() if s.get('tap')}, {'expired', 'future', 'disabled'})
 
 

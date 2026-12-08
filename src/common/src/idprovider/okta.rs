@@ -1205,7 +1205,7 @@ impl IdProvider for OktaProvider {
                 (id, id)
             }
         };
-        Ok(UserTokenState::LookupOnly(UserToken {
+        Ok(UserTokenState::Provisional(UserToken {
             name: account.into(),
             spn: account.into(),
             uuid: object_id,

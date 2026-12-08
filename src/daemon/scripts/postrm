@@ -32,7 +32,7 @@ if [ "$_is_full_remove" = "1" ]; then
 
     rm -rf /var/cache/himmelblaud/
     rm -rf /var/cache/nss-himmelblau/
-    rm -rf /var/cache/himmelblau-policies/
+    rm -rf /var/cache/himmelblau-intune/
     rm -rf /var/lib/himmelblaud/
 
     # Remove AccountsService entries for Entra users (UPN contains @)

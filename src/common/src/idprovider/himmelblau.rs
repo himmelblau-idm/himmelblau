@@ -1000,7 +1000,7 @@ impl IdProvider for HimmelblauProvider {
                                 uuid: fake_uuid,
                                 gidnumber: uid,
                             }];
-                            return Ok(UserTokenState::LookupOnly(UserToken {
+                            return Ok(UserTokenState::Provisional(UserToken {
                                 name: account_id.clone(),
                                 spn: account_id.clone(),
                                 uuid: fake_uuid,
@@ -5160,7 +5160,13 @@ impl HimmelblauProvider {
                         .enroll(&token, &attrs, &device_id, tpm, machine_key)
                         .await
                     {
-                        Ok((intune_key, intune_device_id)) => Ok((intune_key, intune_device_id)),
+                        Ok((_, intune_device_id)) if intune_device_id.contains(['\r', '\n']) => {
+                            error!(
+                                "Intune enrollment returned a device ID containing a line break."
+                            );
+                            Err(IdpError::BadRequest)
+                        }
+                        Ok(enrollment) => Ok(enrollment),
                         Err(e) => {
                             error!(?e, "Intune device enrollment failed.");
                             Err(IdpError::BadRequest)

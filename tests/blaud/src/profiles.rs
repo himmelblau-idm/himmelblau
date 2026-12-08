@@ -49,30 +49,72 @@ struct Delivery {
     directory: PathBuf,
     denied: bool,
     failure: bool,
-    polls: Mutex<HashMap<String, usize>>,
+    immediate: bool,
+    polls: Mutex<HashMap<String, (usize, String, bool)>>,
 }
 impl DeliveryProvider for Delivery {
-    fn send(&self, _: &str, _: &str, transaction: &str, code: &str) -> Result<()> {
+    fn send(&self, _: &str, method: &str, transaction: &str, code: &str) -> Result<()> {
         ensure!(!self.failure, "test delivery unavailable");
+        let notification = method == "PhoneAppNotification";
+        let path = self.directory.join(if notification {
+            "authenticator-delivery.json"
+        } else {
+            "delivered-code"
+        });
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(self.directory.join("delivered-code"))?;
-        file.write_all(code.as_bytes())?;
-        self.polls.lock().unwrap().insert(transaction.into(), 0);
+            .open(path)?;
+        if notification {
+            serde_json::to_writer(
+                &mut file,
+                &serde_json::json!({"transaction":transaction,"number":code}),
+            )?;
+        } else {
+            file.write_all(code.as_bytes())?;
+        }
+        self.polls
+            .lock()
+            .unwrap()
+            .insert(transaction.into(), (0, code.into(), notification));
         Ok(())
     }
     fn poll(&self, transaction: &str) -> Result<DeliveryStatus> {
         let mut polls = self.polls.lock().unwrap();
-        let count = polls
+        let (count, number, notification) = polls
             .get_mut(transaction)
             .context("unknown delivery transaction")?;
         *count += 1;
-        Ok(if *count == 1 {
-            DeliveryStatus::Pending
-        } else if self.denied {
+        if *count == 1 && !(*notification && self.immediate) {
+            return Ok(DeliveryStatus::Pending);
+        }
+        if *notification {
+            let path = self.directory.join("authenticator-action.json");
+            let action: Value = match fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                Some(action) => action,
+                None => return Ok(DeliveryStatus::Pending),
+            };
+            if action["transaction"].as_str() != Some(transaction) {
+                return Ok(DeliveryStatus::Pending);
+            }
+            return Ok(
+                if action["number"].as_str() != Some(number.as_str())
+                    || action["decision"] == "deny"
+                {
+                    DeliveryStatus::Denied
+                } else if action["decision"] == "approve" {
+                    DeliveryStatus::Approved
+                } else {
+                    DeliveryStatus::Pending
+                },
+            );
+        }
+        Ok(if self.denied {
             DeliveryStatus::Denied
         } else {
             DeliveryStatus::Approved
@@ -163,11 +205,23 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
         }];
     }
     if method.starts_with("TwoWayVoice")
-        || matches!(method, "OneWaySMS" | "ConsolidatedTelephony" | "EmailOTP")
+        || matches!(
+            method,
+            "OneWaySMS" | "ConsolidatedTelephony" | "EmailOTP" | "PhoneAppNotification"
+        )
+        || scenario["remote_ngc"] == true
+        || scenario["primary"] == "authenticator"
         || multiple
     {
         policy.delivery_methods = vec![DeliveryMethod {
-            id: if multiple { "OneWaySMS" } else { method }.into(),
+            id: if multiple {
+                "OneWaySMS"
+            } else if matches!(method, "PhoneAppOTP" | "AccessPass" | "FidoKey" | "") {
+                "PhoneAppNotification"
+            } else {
+                method
+            }
+            .into(),
             display: "***1234".into(),
         }];
         if multiple {
@@ -176,10 +230,25 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
                 display: "u***@example.test".into(),
             });
         }
+        if (method == "PhoneAppNotification"
+            || scenario["remote_ngc"] == true
+            || scenario["primary"] == "authenticator")
+            && !policy
+                .delivery_methods
+                .iter()
+                .any(|m| m.id == "PhoneAppNotification")
+        {
+            policy.delivery_methods.push(DeliveryMethod {
+                id: "PhoneAppNotification".into(),
+                display: "Authenticator".into(),
+            });
+        }
         server.set_delivery_provider(Arc::new(Delivery {
             directory: directory.into(),
             denied: scenario["denied"] == true,
-            failure: scenario["delivery_failure"] == true,
+            failure: scenario["delivery_failure"] == true
+                || scenario["push_delivery_failure"] == true,
+            immediate: scenario["immediate_approval"] == true,
             polls: Mutex::new(HashMap::new()),
         }));
     }
@@ -190,6 +259,10 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
     if scenario["primary"] == "tap" {
         policy.password = None;
         policy.tap_passwordless = true;
+    }
+    policy.remote_ngc = scenario["remote_ngc"] == true || scenario["primary"] == "authenticator";
+    if scenario["primary"] == "authenticator" {
+        policy.password = None;
     }
     if name == "broker" {
         policy.password = Some(Password::new(PASSWORD)?);
@@ -209,4 +282,48 @@ pub fn backend(directory: &Path, name: &str) -> Result<EntraServer> {
     }
     ensure!(!name.is_empty(), "scenario required");
     Ok(server)
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    #[test]
+    fn approval_is_bound_to_notification_transaction_and_matching_number() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let provider = Delivery {
+            directory: directory.path().into(),
+            denied: false,
+            failure: false,
+            immediate: false,
+            polls: Mutex::new(HashMap::new()),
+        };
+        provider.send("user", "PhoneAppNotification", "a", "42")?;
+        assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        for bytes in [b"".as_slice(), b"{\"transaction\":", b"invalid"] {
+            fs::write(directory.path().join("authenticator-action.json"), bytes)?;
+            assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        }
+        fs::write(
+            directory.path().join("authenticator-action.json"),
+            r#"{"transaction":"b","number":"42","decision":"approve"}"#,
+        )?;
+        assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        fs::write(
+            directory.path().join("authenticator-action.json"),
+            r#"{"transaction":"a","number":"43","decision":"approve"}"#,
+        )?;
+        assert!(matches!(provider.poll("a")?, DeliveryStatus::Denied));
+        provider.send("user", "PhoneAppNotification", "b", "55")?;
+        assert!(matches!(provider.poll("b")?, DeliveryStatus::Pending));
+        for bytes in [b"".as_slice(), b"{\"transaction\":", b"invalid"] {
+            fs::write(directory.path().join("authenticator-action.json"), bytes)?;
+            assert!(matches!(provider.poll("a")?, DeliveryStatus::Pending));
+        }
+        fs::write(
+            directory.path().join("authenticator-action.json"),
+            r#"{"transaction":"b","number":"55","decision":"approve"}"#,
+        )?;
+        assert!(matches!(provider.poll("b")?, DeliveryStatus::Approved));
+        Ok(())
+    }
 }

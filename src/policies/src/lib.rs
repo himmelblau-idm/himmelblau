@@ -38,6 +38,7 @@ pub mod cse;
  */
 
 #[cfg(target_family = "unix")]
+mod script_cache;
 pub mod scripts_ext;
 
 #[cfg(target_family = "unix")]

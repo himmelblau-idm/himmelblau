@@ -14,6 +14,18 @@ pub use zbus::Variant;
 
 pub type UnitProperties = Vec<(&'static str, Variant<'static>)>;
 type AuxiliaryUnits = Vec<(String, UnitProperties)>;
+type ListedUnit = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    OwnedObjectPath,
+    u32,
+    String,
+    OwnedObjectPath,
+);
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,6 +41,11 @@ trait Manager {
     fn version(&self) -> zbus::Result<String>;
     fn subscribe(&self) -> zbus::Result<()>;
     fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
+    fn list_units_by_patterns(
+        &self,
+        states: &[&str],
+        patterns: &[&str],
+    ) -> zbus::Result<Vec<ListedUnit>>;
     fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn unref_unit(&self, name: &str) -> zbus::Result<()>;
     fn start_transient_unit(
@@ -58,6 +75,8 @@ trait Unit {
 trait Service {
     #[zbus(property(emits_changed_signal = "false"))]
     fn result(&self) -> zbus::Result<String>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn cache_directory(&self) -> zbus::Result<Vec<String>>;
 }
 
 #[derive(Debug)]
@@ -68,6 +87,11 @@ pub struct TransientUnit {
 
 #[async_trait]
 pub trait UnitManager: Send + Sync {
+    async fn services_with_cache_directory(
+        &self,
+        pattern: &str,
+        directory: &str,
+    ) -> Result<Vec<String>>;
     async fn unit_exists(&self, name: &str) -> Result<bool>;
     async fn stop_unit(&self, name: &str) -> Result<()>;
     async fn start_transient(
@@ -319,6 +343,34 @@ impl Systemd {
 
 #[async_trait]
 impl UnitManager for Systemd {
+    async fn services_with_cache_directory(
+        &self,
+        pattern: &str,
+        directory: &str,
+    ) -> Result<Vec<String>> {
+        tokio::time::timeout(CONTROL_TIMEOUT, async {
+            let connection = self.connection().await?;
+            let manager = ManagerProxy::new(connection).await?;
+            let mut services = Vec::new();
+            for (name, _, _, _, _, _, path, _, _, _) in
+                manager.list_units_by_patterns(&[], &[pattern]).await?
+            {
+                let service = ServiceProxy::builder(connection).path(path).build().await?;
+                match service.cache_directory().await {
+                    Ok(directories) if directories.iter().any(|entry| entry == directory) => {
+                        services.push(name);
+                    }
+                    Ok(_) => (),
+                    Err(e) if missing_unit(&e) => (),
+                    Err(e) => return Err(e).with_context(|| format!("Failed to query {}", name)),
+                }
+            }
+            Ok(services)
+        })
+        .await
+        .context("Timed out finding services with legacy cache directories")?
+    }
+
     async fn unit_exists(&self, name: &str) -> Result<bool> {
         tokio::time::timeout(CONTROL_TIMEOUT, self.unit_exists_inner(name))
             .await
@@ -421,6 +473,7 @@ mod tests {
     fn transient_arguments_have_the_systemd_wire_signatures() {
         assert_eq!(UnitProperties::SIGNATURE.to_string(), "a(sv)");
         assert_eq!(AuxiliaryUnits::SIGNATURE.to_string(), "a(sa(sv))");
+        assert_eq!(<Vec<ListedUnit>>::SIGNATURE.to_string(), "a(ssssssouso)");
         assert_eq!(
             <(u32, OwnedObjectPath, String, String)>::SIGNATURE.to_string(),
             "(uoss)"

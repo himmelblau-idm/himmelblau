@@ -7,7 +7,7 @@
       "OldDeviceCode": "invalid",
       "OriginalRequest": "invalid"
     },
-    "status": 404
+    "status": 400
   },
   {
     "method": "POST",

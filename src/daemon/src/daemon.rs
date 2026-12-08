@@ -110,19 +110,33 @@ enum IntunePolicyThrottleState {
 #[derive(Default)]
 struct ClientCodec;
 
+// Leave room for WebAuthn responses while bounding each client's request buffer.
+const MAX_CLIENT_REQUEST_BYTES: usize = 256 * 1024;
+
 impl Decoder for ClientCodec {
     type Error = io::Error;
     type Item = ClientRequest;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         trace!("Attempting to decode request ...");
+        if src.len() > MAX_CLIENT_REQUEST_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "IPC request exceeds the size limit",
+            ));
+        }
+
         match serde_json::from_slice::<ClientRequest>(src) {
             Ok(msg) => {
                 // Clear the buffer for the next message.
                 src.clear();
                 Ok(Some(msg))
             }
-            _ => Ok(None),
+            Err(err) if err.is_eof() && src.len() < MAX_CLIENT_REQUEST_BYTES => Ok(None),
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid or incomplete IPC request JSON",
+            )),
         }
     }
 }
@@ -273,9 +287,11 @@ async fn handle_task_client(
             }
             Some(Ok(TaskResponse::Error(msg))) => {
                 warn!("Task returned an error: {}", msg);
-                // Send a failure status back via the one-shot so the
-                // caller knows, but don't kill the task connection.
-                let _ = v.1.send(TaskOutcome::Status(1));
+                // A logon script's exit status 1 permits login. Drop its reply
+                // sender to report a task failure without returning that status.
+                if !matches!(v.0, TaskRequest::LogonScript(..)) {
+                    let _ = v.1.send(TaskOutcome::Status(1));
+                }
             }
             Some(Ok(TaskResponse::NonCompliant(rules))) => {
                 debug!(
@@ -308,6 +324,10 @@ async fn handle_task_client(
 /// (`passwd`, `login`, `sshd`). Any other peer may only change its own PIN.
 fn peer_may_change_hello_pin(peer_uid: u32, target_uid: Option<u32>) -> bool {
     peer_uid == 0 || target_uid == Some(peer_uid)
+}
+
+fn peer_may_begin_pam_session(peer_uid: u32) -> bool {
+    peer_uid == 0
 }
 
 async fn is_account_sudoer(
@@ -351,6 +371,47 @@ async fn submit_local_groups_task(
     match time::timeout(LOCAL_GROUPS_TASK_RESPONSE_TIMEOUT, rx).await {
         Ok(Ok(TaskOutcome::Status(0))) => Ok(()),
         _ => Err(()),
+    }
+}
+
+async fn enforce_logon_script(
+    task_channel_tx: &Sender<AsyncTaskRequest>,
+    account_id: String,
+    access_token: String,
+    response_timeout: Duration,
+) -> Result<(), &'static str> {
+    let (tx, rx) = oneshot::channel();
+    // The send error contains the original request, including its access token.
+    if task_channel_tx
+        .send_timeout(
+            (TaskRequest::LogonScript(account_id, access_token), tx),
+            Duration::from_millis(100),
+        )
+        .await
+        .is_err()
+    {
+        error!("Unable to queue logon script task");
+        return Err("Unable to start the logon script");
+    }
+
+    match time::timeout(response_timeout, rx).await {
+        Ok(Ok(TaskOutcome::Status(0 | 1))) => Ok(()),
+        Ok(Ok(TaskOutcome::Status(2))) => {
+            debug!("Authentication was explicitly denied by the logon script");
+            Err("Authentication was explicitly denied by the logon script")
+        }
+        Ok(Ok(_)) => {
+            error!("Logon script returned an unexpected task response");
+            Err("Logon script returned an unexpected task response")
+        }
+        Ok(Err(e)) => {
+            error!("Execution of logon script failed: {:?}", e);
+            Err("Execution of logon script failed")
+        }
+        Err(_) => {
+            error!("Execution of logon script timed out");
+            Err("Execution of logon script timed out")
+        }
     }
 }
 
@@ -597,7 +658,7 @@ async fn handle_client(
                                 .map(|pam_auth_response| pam_auth_response.into())
                                 .unwrap_or(ClientResponse::Error)
                             {
-                                ClientResponse::PamAuthenticateStepResponse(mut resp) => {
+                                ClientResponse::PamAuthenticateStepResponse(resp) => {
                                     match auth_session {
                                         AuthSession::Success(account_id) => {
                                             let account_id = account_id.to_lowercase();
@@ -630,69 +691,16 @@ async fn handle_client(
                                                             None => "".to_string(),
                                                         };
 
-                                                        let (tx, rx) = oneshot::channel();
-
-                                                        match task_channel_tx
-                                                            .send_timeout(
-                                                                (
-                                                                    TaskRequest::LogonScript(
-                                                                        account_id.to_string(),
-                                                                        access_token.to_string(),
-                                                                    ),
-                                                                    tx,
-                                                                ),
-                                                                Duration::from_millis(100),
-                                                            )
-                                                            .await
+                                                        if let Err(msg) = enforce_logon_script(
+                                                            task_channel_tx,
+                                                            account_id.clone(),
+                                                            access_token,
+                                                            Duration::from_secs(cfg.get_logon_script_timeout()),
+                                                        )
+                                                        .await
                                                         {
-                                                            Ok(()) => {
-                                                                // Now wait for the other end OR timeout.
-                                                                match time::timeout_at(
-                                                                    time::Instant::now()
-                                                                        + Duration::from_secs(
-                                                                            cfg.get_logon_script_timeout(),
-                                                                        ),
-                                                                    rx,
-                                                                )
-                                                                .await
-                                                                {
-                                                                    Ok(Ok(TaskOutcome::Status(status))) => {
-                                                                        if status == 2 {
-                                                                            let msg = "Authentication was explicitly denied by the logon script";
-                                                                            debug!(msg);
-                                                                            resp =
-                                                                                PamAuthResponse::Denied(msg.to_string());
-                                                                        }
-                                                                    }
-                                                                    Ok(Ok(_)) => {
-                                                                        let msg = "Logon script returned an unexpected task response";
-                                                                        error!(msg);
-                                                                        resp =
-                                                                            PamAuthResponse::Denied(msg.to_string());
-                                                                    }
-                                                                    Ok(Err(e)) => {
-                                                                        let msg = format!(
-                                                                            "Execution of logon script failed: {:?}",
-                                                                            e
-                                                                        );
-                                                                        error!(msg);
-                                                                        resp =
-                                                                            PamAuthResponse::Denied(msg);
-                                                                    }
-                                                                    Err(e) => {
-                                                                        let msg = format!(
-                                                                            "Execution of logon script timed out: {:?}",
-                                                                            e
-                                                                        );
-                                                                        error!(msg);
-                                                                        resp =
-                                                                            PamAuthResponse::Denied(msg);
-                                                                    }
-                                                                }
-                                                            }
-                                                            Err(e) => {
-                                                                error!("Execution of logon script failed: {:?}", e);
-                                                            }
+                                                            *auth_session = AuthSession::Denied;
+                                                            return PamAuthResponse::Denied(msg.to_string()).into();
                                                         }
                                                     }
 
@@ -865,6 +873,17 @@ async fn handle_client(
                 let span = span!(Level::INFO, "pam account begin session");
                 async {
                     trace!("pam account begin session");
+
+                    // PAM opens a fresh connection for session setup. Trust the
+                    // privileged PAM caller to select the account for provisioning.
+                    if !peer_may_begin_pam_session(ucred.uid()) {
+                        warn!(
+                            peer_uid = ucred.uid(),
+                            "Only root may provision a PAM session"
+                        );
+                        return ClientResponse::Error;
+                    }
+
                     match cachelayer
                         .pam_account_beginsession(account_id.as_str())
                         .await
@@ -1514,8 +1533,78 @@ async fn apply_intune_policy_for_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use himmelblau_unix_common::unix_proto::PamAuthRequest;
+    use tokio::io::AsyncWriteExt;
 
     const ACCOUNT_ID: &str = "user@example.com";
+
+    #[test]
+    fn client_codec_accepts_fragmented_request() -> Result<(), Box<dyn Error>> {
+        let response = serde_json::json!({"id": "é", "response": {"clientDataJSON": "data"}});
+        let request = ClientRequest::PamAuthenticateStep(PamAuthRequest::WebAuthn {
+            response: response.clone(),
+        });
+        let data = serde_json::to_vec(&request)?;
+        let mut codec = ClientCodec;
+        let mut buffer = BytesMut::new();
+
+        for byte in &data[..data.len() - 1] {
+            buffer.extend_from_slice(&[*byte]);
+            assert!(codec.decode(&mut buffer)?.is_none());
+        }
+        buffer.extend_from_slice(&data[data.len() - 1..]);
+        assert!(matches!(
+            codec.decode(&mut buffer)?,
+            Some(ClientRequest::PamAuthenticateStep(
+                PamAuthRequest::WebAuthn {
+                    response: decoded
+                }
+            )) if decoded == response
+        ));
+        assert!(buffer.is_empty());
+        buffer.extend_from_slice(&serde_json::to_vec(&ClientRequest::Status)?);
+        assert!(matches!(
+            codec.decode(&mut buffer)?,
+            Some(ClientRequest::Status)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn client_codec_rejects_malformed_request() {
+        let mut buffer = BytesMut::from(&b"{}"[..]);
+        assert!(matches!(
+            ClientCodec.decode(&mut buffer),
+            Err(err) if err.kind() == io::ErrorKind::InvalidData
+        ));
+    }
+
+    #[test]
+    fn client_codec_enforces_request_size_limit() -> Result<(), Box<dyn Error>> {
+        let mut buffer = BytesMut::new();
+        buffer.resize(MAX_CLIENT_REQUEST_BYTES - 1, b' ');
+        assert!(ClientCodec.decode(&mut buffer)?.is_none());
+        buffer.extend_from_slice(b" ");
+        assert!(matches!(
+            ClientCodec.decode(&mut buffer),
+            Err(err) if err.kind() == io::ErrorKind::InvalidData
+        ));
+
+        let request = serde_json::to_vec(&ClientRequest::Status)?;
+        let mut buffer = BytesMut::from(request.as_slice());
+        buffer.resize(MAX_CLIENT_REQUEST_BYTES, b' ');
+        let mut oversized = buffer.clone();
+        oversized.extend_from_slice(b" ");
+        assert!(matches!(
+            ClientCodec.decode(&mut buffer)?,
+            Some(ClientRequest::Status)
+        ));
+        assert!(matches!(
+            ClientCodec.decode(&mut oversized),
+            Err(err) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
 
     #[test]
     fn default_socket_paths_match_the_systemd_units() {
@@ -1544,6 +1633,89 @@ mod tests {
         assert!(!profile_photo_task_succeeded(&TaskOutcome::NonCompliant(
             Vec::new()
         )));
+    }
+
+    #[tokio::test]
+    async fn logon_script_requires_a_recognized_permitting_status() -> Result<(), Box<dyn Error>> {
+        let unexpected = Err("Logon script returned an unexpected task response");
+        for (reply, expected) in [
+            (TaskResponse::Success(0), Ok(())),
+            (TaskResponse::Success(1), Ok(())),
+            (
+                TaskResponse::Success(2),
+                Err("Authentication was explicitly denied by the logon script"),
+            ),
+            (TaskResponse::Success(127), unexpected),
+            (TaskResponse::NonCompliant(Vec::new()), unexpected),
+            (
+                TaskResponse::Error("Task failed".to_string()),
+                Err("Execution of logon script failed"),
+            ),
+        ] {
+            let (stream, mut worker) = UnixStream::pair()?;
+            let (task_tx, mut task_rx) = channel(1);
+            worker.write_all(&serde_json::to_vec(&reply)?).await?;
+
+            let result = tokio::select! {
+                login = enforce_logon_script(&task_tx, ACCOUNT_ID.to_string(), String::new(), Duration::from_secs(1)) => Some(login),
+                _ = handle_task_client(stream, &task_tx, &mut task_rx) => None,
+            };
+
+            assert_eq!(result, Some(expected), "{reply:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logon_script_denies_when_dispatch_fails() {
+        let (task_tx, mut task_rx) = channel(1);
+        let (reply, _receiver) = oneshot::channel();
+        assert!(task_tx
+            .try_send((
+                TaskRequest::LocalGroups(ACCOUNT_ID.to_string(), false),
+                reply
+            ))
+            .is_ok());
+
+        let login = || {
+            enforce_logon_script(
+                &task_tx,
+                ACCOUNT_ID.to_string(),
+                String::new(),
+                Duration::from_secs(1),
+            )
+        };
+        assert_eq!(login().await, Err("Unable to start the logon script"));
+        task_rx.close();
+        assert_eq!(login().await, Err("Unable to start the logon script"));
+    }
+
+    #[tokio::test]
+    async fn logon_script_denies_when_reply_is_lost_or_times_out() {
+        for (drop_reply, timeout, expected) in [
+            (
+                true,
+                Duration::from_secs(1),
+                "Execution of logon script failed",
+            ),
+            (false, Duration::ZERO, "Execution of logon script timed out"),
+        ] {
+            let (task_tx, mut task_rx) = channel(1);
+            let login =
+                enforce_logon_script(&task_tx, ACCOUNT_ID.to_string(), String::new(), timeout);
+            let worker = async {
+                let request = task_rx.recv().await;
+                assert!(matches!(request, Some((TaskRequest::LogonScript(..), _))));
+                if !drop_reply {
+                    if let Some((_, mut reply)) = request {
+                        reply.closed().await;
+                    }
+                }
+            };
+
+            let ((), result) = tokio::join!(biased; worker, login);
+            assert_eq!(result, Err(expected));
+        }
     }
 
     #[test]
@@ -1737,6 +1909,16 @@ mod tests {
     #[test]
     fn hello_pin_change_denies_unresolvable_account() {
         assert!(!peer_may_change_hello_pin(1000, None));
+    }
+
+    #[test]
+    fn pam_session_setup_allows_root_on_a_fresh_connection() {
+        assert!(peer_may_begin_pam_session(0));
+    }
+
+    #[test]
+    fn pam_session_setup_denies_unprivileged_peers() {
+        assert!(!peer_may_begin_pam_session(1000));
     }
 }
 

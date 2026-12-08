@@ -303,13 +303,13 @@ Restart=on-failure
 RestartSec=1s
 WatchdogSec=120s
 
-CacheDirectory=nss-himmelblau himmelblau-policies
+CacheDirectory=nss-himmelblau himmelblau-intune
 ConfigurationDirectory=himmelblau
 CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID
 AmbientCapabilities=CAP_SETUID CAP_SETGID
 # SystemCallFilter=@aio @basic-io @chown @file-system @io-event @network-io @sync
 ProtectSystem=strict
-ReadWritePaths=/home /run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-policies
+ReadWritePaths=/home /run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-intune
 {os.linesep.join([h for h in hardening if not h.startswith('ProtectSystem=')])}
 PrivateDevices=true
 InaccessiblePaths=-/sys/firmware/efi/mok-variables

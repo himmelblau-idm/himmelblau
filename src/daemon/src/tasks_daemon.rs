@@ -33,7 +33,9 @@ use bytes::{BufMut, BytesMut};
 use futures::{SinkExt, StreamExt};
 use himmelblau::graph::Graph;
 use himmelblau_policies::policies::apply_intune_policy;
-use himmelblau_policies::scripts_ext::restore_configuration_policies;
+use himmelblau_policies::scripts_ext::{
+    restore_configuration_policies, retire_legacy_configuration_policy_schedules,
+};
 use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
 use himmelblau_unix_common::constants::{DEFAULT_CONFIG_PATH, DEFAULT_KERBEROS_CONF_DIR};
 use himmelblau_unix_common::unix_proto::{HomeDirectoryInfo, TaskRequest, TaskResponse};
@@ -763,13 +765,18 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
             }
             Some(Ok(TaskRequest::LogonScript(account_id, access_token))) => {
                 debug!("Received task -> LogonScript(...)");
-                let mut status = 0;
-                if let Some(script) = cfg.get_logon_script() {
-                    status = execute_user_script(&account_id, &script, &access_token);
-                }
+                let response = match cfg.get_logon_script() {
+                    Some(script) => TaskResponse::Success(execute_user_script(
+                        &account_id,
+                        &script,
+                        &access_token,
+                    )),
+                    None => TaskResponse::Error(
+                        "No logon script configured on the task worker".to_string(),
+                    ),
+                };
 
-                // Indicate the status response
-                if let Err(e) = reqs.send(TaskResponse::Success(status)).await {
+                if let Err(e) = reqs.send(response).await {
                     error!("Error -> {:?}", e);
                     return;
                 }
@@ -977,6 +984,13 @@ async fn main() -> ExitCode {
             if ceuid != 0 || cegid != 0 {
                 error!("Refusing to run - this process *MUST* operate as root.");
                 return ExitCode::FAILURE;
+            }
+
+            if systemd_booted {
+                if let Err(e) = retire_legacy_configuration_policy_schedules().await {
+                    error!("Failed to retire legacy configuration policy schedules: {e:#}");
+                    return ExitCode::FAILURE;
+                }
             }
 
             let task_sock_path = cfg.get_task_socket_path();

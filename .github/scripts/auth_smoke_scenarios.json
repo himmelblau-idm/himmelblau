@@ -875,5 +875,335 @@
     "method": null,
     "hello": true,
     "failure": "post-provision-consent"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "wrong_password": true,
+    "name": "authenticator-mfa"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "wrong_password": true,
+    "name": "authenticator-mfa-no-hello"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "wrong_password": true,
+    "name": "authenticator-mfa-console",
+    "console_password_only": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "wrong_password": true,
+    "name": "authenticator-mfa-remote",
+    "remote": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "wrong_password": true,
+    "name": "authenticator-mfa-denied",
+    "denied": true,
+    "authenticator_action": "deny"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "wrong_password": true,
+    "name": "authenticator-mfa-wrong-number",
+    "denied": true,
+    "authenticator_action": "wrong-number"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "wrong_password": true,
+    "name": "authenticator-mfa-timeout",
+    "denied": true,
+    "authenticator_action": "pending",
+    "poll_timeout": true,
+    "driver": "daemon"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "wrong_password": true,
+    "name": "authenticator-mfa-delivery-failed",
+    "denied": true,
+    "delivery_failure": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-no-hello"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-console",
+    "console_password_only": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-remote",
+    "remote": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-denied",
+    "authenticator_retry": "deny"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-wrong-number",
+    "authenticator_retry": "wrong-number"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-timeout",
+    "denied": true,
+    "authenticator_action": "pending",
+    "poll_timeout": true,
+    "driver": "daemon"
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": false,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-delivery-failed",
+    "denied": true,
+    "delivery_failure": true,
+    "startup_failure": true
+  },
+  {
+    "name": "select-authenticator",
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "multiple_methods": true
+  },
+  {
+    "name": "authenticator-password-first",
+    "method": "PhoneAppNotification",
+    "remote_ngc": true,
+    "passwordless": false,
+    "hello": true,
+    "wrong_password": true
+  },
+  {
+    "name": "authenticator-fallback-totp",
+    "method": "PhoneAppOTP",
+    "remote_ngc": true,
+    "passwordless": true,
+    "push_delivery_failure": true,
+    "hello": true
+  },
+  {
+    "name": "authenticator-unenrolled-fallback",
+    "method": "PhoneAppOTP",
+    "passwordless": true,
+    "hello": true
+  },
+  {
+    "name": "sdk-authenticator-mfa",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "approve"
+  },
+  {
+    "name": "sdk-authenticator-mfa-deny",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "deny"
+  },
+  {
+    "name": "sdk-authenticator-mfa-wrong-number",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "wrong-number"
+  },
+  {
+    "name": "sdk-authenticator-mfa-pending",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "pending"
+  },
+  {
+    "name": "sdk-authenticator-mfa-expired",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "expired"
+  },
+  {
+    "name": "sdk-authenticator-mfa-session-binding",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "session-binding"
+  },
+  {
+    "name": "sdk-authenticator-mfa-delivery-failed",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "delivery-failed",
+    "delivery_failure": true
+  },
+  {
+    "name": "sdk-authenticator-ngc",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "approve",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-deny",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "deny",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-wrong-number",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "wrong-number",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-pending",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "pending",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-expired",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "expired",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-session-binding",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "session-binding",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-delivery-failed",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "delivery-failed",
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "delivery_failure": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-binding",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-replay",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "primary": "authenticator",
+    "remote_ngc": true
+  },
+  {
+    "name": "sdk-authenticator-number-as-code",
+    "driver": "sdk",
+    "method": "PhoneAppNotification"
+  },
+  {
+    "name": "sdk-authenticator-ngc-disabled",
+    "driver": "sdk",
+    "method": "PhoneAppNotification"
+  },
+  {
+    "name": "sdk-authenticator-fallback-totp",
+    "driver": "sdk",
+    "method": "PhoneAppOTP",
+    "passwordless": true,
+    "remote_ngc": true,
+    "push_delivery_failure": true
+  },
+  {
+    "name": "sdk-authenticator-unenrolled-fallback",
+    "driver": "sdk",
+    "method": "PhoneAppOTP",
+    "passwordless": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "wrong_password": true,
+    "name": "authenticator-mfa-instant",
+    "immediate_approval": true
+  },
+  {
+    "name": "sdk-authenticator-mfa-instant",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "instant",
+    "immediate_approval": true
+  },
+  {
+    "method": "PhoneAppNotification",
+    "hello": true,
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "name": "authenticator-ngc-instant",
+    "immediate_approval": true
+  },
+  {
+    "name": "sdk-authenticator-ngc-instant",
+    "driver": "sdk",
+    "method": "PhoneAppNotification",
+    "authenticator_action": "instant",
+    "primary": "authenticator",
+    "remote_ngc": true,
+    "immediate_approval": true
+  },
+  {
+    "name": "sdk-voice-denied",
+    "method": "TwoWayVoiceOffice",
+    "driver": "sdk",
+    "denied": true
   }
 ]

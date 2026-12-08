@@ -1763,12 +1763,12 @@ mod tests {
                 expected
             );
         }
-        // An explicitly selected email factor must override the account's SMS default.
+        // An explicitly selected email factor must override the account's polling default.
         let flow = MFAAuthContinue {
-            mfa_methods: vec!["OneWaySMS".into(), "EmailOTP".into()],
+            mfa_methods: vec!["PhoneAppNotification".into(), "EmailOTP".into()],
             mfa_method_details: vec![
                 MfaMethodInfo {
-                    auth_method_id: "OneWaySMS".into(),
+                    auth_method_id: "PhoneAppNotification".into(),
                     display: "***1234".into(),
                     is_default: true,
                 },

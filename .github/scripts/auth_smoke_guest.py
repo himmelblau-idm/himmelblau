@@ -25,9 +25,12 @@ _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
 from package_smoke_guest import command, wait_for, ready
-from auth_smoke_assertions import assert_pam_result, assert_new_events, assert_factor_witnesses, assert_rejection_witnesses, assert_authorization_callback
-from auth_smoke_matrix import SCENARIOS
-from auth_smoke_protocol import PASSWORD, totp, daemon_login, read_request_records
+from auth_smoke_assertions import (
+    assert_authenticator_retry_witnesses, assert_authorization_callback, assert_factor_witnesses,
+    assert_new_events, assert_pam_result, assert_rejection_witnesses, assert_startup_failure,
+)
+from auth_smoke_matrix import SCENARIOS, failure_diagnostic
+from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification, read_request_records
 
 PIN = "58294716"
 PAM_SERVICE = "himmelblau-ci"
@@ -52,7 +55,7 @@ def requests():
     return read_request_records(path)
 
 
-def pam(responses, success=True, account=USER, rejection=None, setup_fault=None):
+def pam(responses, success=True, account=USER, rejection=None, setup_fault=None, *, action_for_delivery=None, startup_failure=False):
     """Use libpam and the installed module; abort unexpected conversations."""
     class Message(C.Structure):
         _fields_ = [("style", C.c_int), ("text", C.c_char_p)]
@@ -120,7 +123,10 @@ def pam(responses, success=True, account=USER, rejection=None, setup_fault=None)
                     output[i].text = libc.strdup((value() if callable(value) else value).encode())
                 else:
                     assert msg.style in (3, 4)
-                    notices.append(msg.text.decode())
+                    notice = msg.text.decode()
+                    notices.append(notice)
+                    acknowledge_notification(notice, SCENARIOS[_FIXTURE['scenario']],
+                                             action_for_delivery=action_for_delivery)
             reply[0] = output
             return 0
         except Exception as error:
@@ -140,7 +146,10 @@ def pam(responses, success=True, account=USER, rejection=None, setup_fault=None)
     try:
         result = lib.pam_authenticate(handle, 0)
         assert not errors, "unexpected PAM conversation: " + repr(prompts) + "; " + repr(errors)
-        assert_pam_result(result, success, observed_denial(), bool(cancelled_after_denial))
+        if startup_failure:
+            assert_startup_failure(result, requests()[request_mark:], prompts)
+        else:
+            assert_pam_result(result, success, observed_denial(), bool(cancelled_after_denial))
         assert next(pending, None) is None, "PAM did not consume expected prompts"
         if success:
             assert lib.pam_acct_mgmt(handle, 0) == 0
@@ -227,6 +236,10 @@ def sso_child(expect_failure=False):
         methods = claims.get('amr')
         assert isinstance(methods, list), 'SSO token has no authentication methods'
         assert bool(set(methods) & {'mfa', 'ngcmfa'}) == profile.get('require_mfa', True), 'SSO changed authentication assurance'
+        if profile.get('push_delivery_failure'):
+            assert 'ngcmfa' not in methods, 'failed push granted Authenticator assurance'
+        if profile.get('method') == 'PhoneAppNotification':
+            assert 'ngcmfa' in methods, 'Authenticator SSO lost ngcmfa assurance'
         timed = native(host, "acquirePrtSsoCookie", account=account, ssoUrl="https://" + HOSTS[0] + "/")
         payload = json.loads(base64.urlsafe_b64decode(timed['cookieContent'].split('.')[1] + '=='))
         assert isinstance(payload.get('iat'), int) and 'request_nonce' not in payload
@@ -302,7 +315,36 @@ def verify_cookie(cookie):
         raise AssertionError('PRT cookie replay accepted')
 
 
+def authenticate_with_push_retry(profile):
+    mark = len(requests())
+    decisions = {}
+
+    def respond(delivery):
+        transaction = delivery['transaction']
+        assert transaction, 'missing phone transaction'
+        if transaction in decisions:
+            return decisions[transaction]
+        if not decisions:
+            decision = profile['authenticator_retry']
+        else:
+            assert len(decisions) == 1, 'PAM requested a third push'
+            assert_rejection_witnesses(requests()[mark:], 'notification', 'PhoneAppNotification')
+            early_success = {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated'}
+            assert early_success.isdisjoint(events()), 'first push authenticated or enrolled the account despite rejection'
+            decision = 'approve'
+        decisions[transaction] = decision
+        return decision
+
+    # Both challenges must occur in one call to the installed PAM module.
+    pam([], action_for_delivery=respond)
+    assert len(decisions) == 2, 'PAM did not present two distinct phone transactions'
+    assert_authenticator_retry_witnesses(requests()[mark:], profile)
+
+
 def authenticate_profile(profile, negatives=True):
+    if profile.get('authenticator_retry') and negatives:
+        authenticate_with_push_retry(profile)
+        return
     method = profile.get('method', '')
     before = events()
     if negatives and profile.get('wrong_password'):
@@ -310,7 +352,7 @@ def authenticate_profile(profile, negatives=True):
         pam([('Password', 'fake-password-that-must-fail')], success=False, rejection=('password',))
         assert_rejection_witnesses(requests()[mark:], 'password')
         assert not set(events()) & {'device_joined', 'prt_issued', 'hello_registered', 'mfa_authenticated', 'fido_authenticated'}
-        assert not Path('/run/fake-entra/delivered-code').exists(), 'bad password triggered delivery'
+        assert not Path('/run/fake-entra/delivered-code').exists() and not Path('/run/fake-entra/authenticator-delivery.json').exists(), 'bad password triggered delivery'
     if profile.get('driver') == 'daemon':
         if negatives and profile.get('wrong_factor'):
             mark = len(requests())
@@ -334,8 +376,8 @@ def authenticate_profile(profile, negatives=True):
     factor = (totp if method == 'PhoneAppOTP' else
               TAP if method == 'AccessPass' else
               lambda: Path('/run/fake-entra/delivered-code').read_text())
-    prompts = [] if profile.get('primary') == 'tap' else [('Password', PASSWORD)]
-    if method and not method.startswith('TwoWayVoice'):
+    prompts = [] if profile.get('primary') in ('tap', 'authenticator') else [('Password', PASSWORD)]
+    if method and not method.startswith('TwoWayVoice') and method != 'PhoneAppNotification':
         if negatives and profile.get('wrong_factor'):
             mark = len(requests())
             pam(prompts + [('Code:', 'invalid-factor')], success=False, rejection=('code', method))
@@ -345,9 +387,14 @@ def authenticate_profile(profile, negatives=True):
     if profile.get('hello', True) and not profile.get('denied'):
         prompts += [('New PIN', PIN), ('Confirm PIN', PIN)]
     mark = len(requests())
-    pam(prompts, success=not profile.get('denied'),
-        rejection=('voice', method) if profile.get('denied') and method.startswith('TwoWayVoice') else None)
+    pam(prompts, success=not profile.get('denied'), startup_failure=profile.get('startup_failure', False),
+        rejection=('delivery', method) if profile.get('delivery_failure') else ('notification', method) if profile.get('denied') and method == 'PhoneAppNotification' and not profile.get('delivery_failure') else ('voice', method) if profile.get('denied') and method.startswith('TwoWayVoice') else None)
     assert_factor_witnesses(requests(), profile, attempt_start=mark)
+    if profile.get('push_delivery_failure'):
+        assert any(r['path'] == '/common/GetOneTimeCode' and r['status'] == 400 for r in requests()[mark:]), 'missing failed push before TOTP fallback'
+        assert 'mfa_delivery_failed' in events()
+    if profile.get('passwordless') and profile.get('method') == 'PhoneAppOTP' and not profile.get('remote_ngc'):
+        assert not any(r['path'] == '/common/GetOneTimeCode' for r in requests()[mark:]), 'unenrolled Authenticator was attempted'
     if profile.get('denied'):
         if method.startswith('TwoWayVoice'):
             assert_rejection_witnesses(requests()[mark:], 'voice', method)
@@ -375,7 +422,7 @@ def main():
         return
     config = Path("/etc/himmelblau/himmelblau.conf")
     config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
-                      f"enable_passwordless = {'true' if legacy_lifecycle or profile.get('primary') == 'tap' else 'false'}\n"
+                      f"enable_passwordless = {'true' if profile.get('passwordless', legacy_lifecycle or profile.get('primary') in ('tap', 'authenticator')) else 'false'}\n"
                       f"enable_hello = {str(profile.get('hello', True)).lower()}\n"
                       f"enable_passwordless_security_key = {str(profile.get('primary') == 'fido' and not profile.get('experimental_fido')).lower()}\n"
                       f"allow_console_password_only = {str(profile.get('console_password_only', False)).lower()}\n"
@@ -425,8 +472,10 @@ def main():
             if profile.get('delivery_failure'):
                 assert 'mfa_delivery_failed' in events()
                 assert not Path('/run/fake-entra/delivered-code').exists()
+                assert not Path('/run/fake-entra/authenticator-delivery.json').exists()
             audit_events()
-            print(scenario + ': explicit authentication denial; no enrollment or PRT')
+            print(scenario + (': startup unavailable; no enrollment or PRT' if profile.get('startup_failure')
+                              else ': explicit authentication denial; no enrollment or PRT'))
             return
     # Subsequent PIN/lifecycle checks use a local PAM service. Remote initial
     # authentication has already been tested with its mandatory MFA policy.
@@ -434,13 +483,13 @@ def main():
         Path('/etc/pam.d/himmelblau-ci').write_text('auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n')
         PAM_SERVICE = 'himmelblau-ci'
     initial = events()
-    expected_cloud_keys = 0
+    expected_cloud_keys = 1 if profile.get("method") == "PhoneAppNotification" else 0
     required = ["device_joined", "prt_issued", "groups_read"]
     if legacy_lifecycle or profile.get('primary') == 'tap':
         required.append('tap_accepted')
     elif profile['method'] == 'FidoKey':
         required.append('fido_authenticated')
-    elif profile.get('method') and profile['method'] != 'AccessPass':
+    elif profile.get('method') and profile['method'] != 'AccessPass' and profile.get('primary') != 'authenticator':
         required.append('mfa_authenticated')
     if is_fallback:
         required += ["post_provision_consent_rejected" if scenario == "fallback-consent" else "post_provision_prt_rejected"]
@@ -456,6 +505,12 @@ def main():
     before = events()
     sso()
     assert_new_events(before, events(), ["prt_access_token"])
+    if profile.get('authenticator_retry'):
+        assert initial.count('device_joined') == 1
+        assert 'hello_registered' not in events()
+        audit_events()
+        print(scenario + ': rejected push, approved retry in one PAM call, NSS and SSO passed')
+        return
     if not profile.get('hello', True):
         assert 'hello_registered' not in events()
         command('systemctl', 'restart', 'himmelblaud', timeout=120)
@@ -524,5 +579,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        print(failure_diagnostic(sys.argv[2] if len(sys.argv)>2 else "fallback"), file=sys.stderr)
+        raise
 

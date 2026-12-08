@@ -218,7 +218,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d /var/cache/nss-himmelblau 0755 root root -"
-      "d /var/cache/himmelblau-policies 0600 root root -"
+      "d /var/cache/himmelblau-intune 0755 root root -"
     ];
 
     programs.firefox = {
@@ -501,7 +501,7 @@ in
             RestartSec = "1s";
             WatchdogSec = "120s";
             User = "root";
-            CacheDirectory = "nss-himmelblau himmelblau-policies";
+            CacheDirectory = "nss-himmelblau himmelblau-intune";
             ConfigurationDirectory = "himmelblau";
             CapabilityBoundingSet = [
               "CAP_CHOWN"
@@ -514,7 +514,7 @@ in
             AmbientCapabilities = [ "CAP_SETUID" "CAP_SETGID" ];
             InaccessiblePaths = [ "-/sys/firmware/efi/mok-variables" ];
             ReadWritePaths =
-              "/home /run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-policies";
+              "/home /run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-intune";
           };
         };
       };
