@@ -223,6 +223,6 @@ jobs:
         with:
           version: "v0.10.0"
       - name: Install cargo-vet
-        run: cargo install --git https://github.com/mozilla/cargo-vet cargo-vet
+        run: cargo install cargo-vet --version '=0.10.2' --locked
       - name: Vet
         run: cargo vet --locked
