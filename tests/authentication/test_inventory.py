@@ -29,6 +29,16 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(witness_matches(dict(probe, token_type='ssh-cert'), pop))
         self.assertFalse(witness_matches(dict(row, signed_grant='device_auth'), ssh))
 
+    def test_remote_ngc_witness_requires_standalone_sdk_origin(self):
+        plan = json.loads(Path(__file__).with_name('coverage-plan.json').read_text())
+        for key in ('auth::get_one_time_code:POST:1', 'auth::request_authorization_passwordless_internal:POST:1', 'auth::acquire_token_by_mfa_flow:POST:2'):
+            case = plan[key]
+            row = dict(scenario=case['scenario'],method=case['method'],path=case['path'],status=case['statuses'][0],driver=case['driver'],origin='sdk')
+            self.assertTrue(witness_matches(row,case))
+            self.assertFalse(witness_matches(dict(row,origin='installed'),case))
+            row.pop('origin')
+            self.assertFalse(witness_matches(row,case))
+
     def test_content_type_semicolon_does_not_hide_a_request(self):
         rows = self.scan('fn sign_in() { client.post(url).header("Content-Type", "application/json; charset=utf-8").send().await; }')
         self.assertEqual([row['id'] for row in rows], ['auth::sign_in:POST:1'])
