@@ -8,8 +8,10 @@ const AI = new Map([
   ['coderabbitai[bot]', 'coderabbit'],
   ['copilot-pull-request-reviewer[bot]', 'copilot'],
   ['chatgpt-codex-connector[bot]', 'codex'],
+  ['cursor[bot]', 'cursor'],
 ]);
 const DELEGATED = /^<!-- review-policy:ai:(coderabbit|copilot|codex) -->\s*$/m;
+const CURSOR_AUTOMATION = /^<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db \| RUN_ID: bc-[a-f0-9-]+ -->\r?\n/;
 
 // These rules come from trusted main, never the candidate PR. Test both
 // names of a rename so moving code cannot shed its review requirement.
@@ -231,8 +233,15 @@ function delegated(review) {
     || (/contributing this review as Codex/i.test(review.body || '') ? 'codex' : null);
 }
 
-function cleanBotReview(review, checks, comments, sha) {
+function botReviewProvider(review) {
   const provider = review.user?.type === 'Bot' && AI.get(review.user.login);
+  // Only trust the Cursor automation configured for this repository.
+  if (provider === 'cursor' && !CURSOR_AUTOMATION.test(review.body || '')) return null;
+  return provider;
+}
+
+function cleanBotReview(review, checks, comments, sha) {
+  const provider = botReviewProvider(review);
   if (!provider || review.commit_id !== sha) return null;
   if (!['COMMENTED', 'APPROVED'].includes(review.state)) return null;
   const body = review.body || '';
@@ -255,8 +264,15 @@ function cleanBotReview(review, checks, comments, sha) {
   }
   if (provider === 'copilot') {
     // "No open issues" alone also appears under "Needs a closer look".
-    return /^<!-- ccr-overview-v2 -->\s*### [^\n]*Ready to approve\s*$/m.test(body)
+    return /^<!-- ccr-overview-v2 -->\s*### (?:🟢[ \t]+)?(?:Ready to approve|Approval recommended)\s*$/m.test(body)
       && /\*\*No open issues\*\*/.test(body) ? provider : null;
+  }
+  if (provider === 'cursor') {
+    // Cursor also submits positive verdicts as COMMENTED reviews, with optional
+    // non-blocking notes above the verdict and an automation footer below it.
+    const summary = body.split(/\r?\n\r?\n<div>/)[0].trimEnd();
+    return review.state === 'APPROVED'
+      || /(?:^|\r?\n\r?\n)No changes requested\.(?:[ \t]+Please [^\r\n]+)?$/.test(summary) ? provider : null;
   }
   // A formal Codex review is commit-bound. Reactions on a PR are not and
   // cannot prove that Codex reviewed its current head.
@@ -287,16 +303,14 @@ function evaluate({ pr, authorCanWrite, permissions, reviews, threads, checks, c
   // approval or changes request. A dismissal does supersede it.
   const decisions = latestBy(reviews.filter(r => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)), r => r.user.login);
   if (decisions.some(r => r.state === 'CHANGES_REQUESTED'
-      && (permissions[r.user.login] || (r.user.type === 'Bot' && AI.has(r.user.login))))) {
+      && (permissions[r.user.login] || botReviewProvider(r)))) {
     reasons.push('An authorized reviewer still requests changes.');
   }
   const votes = new Map();
   for (const review of decisions) {
     if (review.state !== 'APPROVED' || review.commit_id !== pr.head.sha
         || review.user.login === pr.user.login) continue;
-    const provider = review.user.type === 'Bot' && AI.get(review.user.login);
-    // Bot approvals must pass cleanBotReview; do not seed votes from raw APPROVED.
-    if (provider) continue;
+    // Bot approvals are evaluated separately by cleanBotReview.
     if (review.user.type === 'User' && permissions[review.user.login]) {
       const ai = delegated(review);
       votes.set(ai ? `ai:${ai}` : `human:${review.user.login}`, ai ? 'ai' : 'human');
@@ -305,12 +319,10 @@ function evaluate({ pr, authorCanWrite, permissions, reviews, threads, checks, c
   // Use the most recent submitted review by each bot, not an earlier clean
   // assessment superseded by findings on the same head.
   const latestBotReviews = latestBy(reviews.filter(r => r.state !== 'PENDING'
-    && r.user.type === 'Bot' && AI.has(r.user.login) && r.commit_id === pr.head.sha), r => r.user.login);
+    && botReviewProvider(r) && r.commit_id === pr.head.sha), r => r.user.login);
   for (const review of latestBotReviews) {
-    const provider = AI.get(review.user.login);
-    const key = `ai:${provider}`;
     const clean = cleanBotReview(review, checks, comments, pr.head.sha);
-    if (clean && review.user.login !== pr.user.login) votes.set(key, 'ai');
+    if (clean && review.user.login !== pr.user.login) votes.set(`ai:${clean}`, 'ai');
   }
   if (pr.user.login !== 'chatgpt-codex-connector[bot]' && cleanCodexComment(comments, reviews, pr.head.sha)) {
     votes.set('ai:codex', 'ai');

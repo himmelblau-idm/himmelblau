@@ -175,13 +175,32 @@ test('later non-clean bot review or summary supersedes a clean one on the same h
   s.reviews.pop(); s.comments.push({ ...coderabbitSummary(), id: 2, body: '<!-- recent_review_status_start -->Review in progress<!-- recent_review_status_end -->' });
   assert.equal(evaluate(s).eligible, false);
 });
-test('Copilot needs Ready to approve, not merely No open issues', () => {
+test('Copilot needs a positive verdict as well as No open issues', () => {
   const s = { ...snapshot(), reviews: [review('copilot-pull-request-reviewer[bot]', {
     user: bot('copilot-pull-request-reviewer[bot]'), state: 'COMMENTED',
     body: '<!-- ccr-overview-v2 -->\n\n### 🔵 Needs a closer look\n\n**No open issues** 🎉' })] };
   assert.equal(evaluate(s).eligible, false);
   s.reviews[0].body = s.reviews[0].body.replace('🔵 Needs a closer look', '🟢 Ready to approve');
   assert.equal(evaluate(s).eligible, true);
+});
+test('Copilot Approval recommended counts alongside a maintainer on a sensitive external PR', () => {
+  const copilot = review('copilot-pull-request-reviewer[bot]', {
+    id: 2, user: bot('copilot-pull-request-reviewer[bot]'), state: 'COMMENTED',
+    body: '<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\n'
+      + 'No active review issues are reported for the change preserving skeleton symlinks.\n\n'
+      + '**No open issues** 🎉\n\n<sub>Review effort: Balanced</sub>',
+  });
+  const s = { ...snapshot(), authorCanWrite: false,
+    files: [{ filename: 'src/daemon/src/tasks_daemon.rs' }],
+    reviews: [review(), copilot] };
+  const result = evaluate(s);
+  assert.equal(result.eligible, true);
+  assert.deepEqual(result.reviewers, ['human:maintainer', 'ai:copilot']);
+  assert.equal(result.autoEligible, false);
+  assert.equal(evaluate({ ...s, reviews: [copilot] }).eligible, false);
+  assert.equal(evaluate({ ...s, reviews: [review(), { ...copilot, commit_id: OLD }] }).eligible, false);
+  const body = copilot.body.replace('**No open issues**', '**One open issue**');
+  assert.equal(evaluate({ ...s, reviews: [review(), { ...copilot, body }] }).eligible, false);
 });
 test('Codex and Copilot APPROVED still require their clean review bodies', () => {
   const copilot = { ...snapshot(), tested: { by: 'maintainer' },
@@ -196,6 +215,39 @@ test('Codex and Copilot APPROVED still require their clean review bodies', () =>
   assert.equal(evaluate(codex).autoEligible, false);
   codex.reviews[0].body = "### Codex Review: Didn't find any major issues.";
   assert.equal(evaluate(codex).autoEligible, true);
+});
+test('the configured Cursor automation counts a positive verdict with non-blocking notes', () => {
+  const cursor = review('cursor[bot]', {
+    id: 2, user: bot('cursor[bot]'), state: 'COMMENTED',
+    body: '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
+      + 'RUN_ID: bc-a3c2c032-a8f3-48e0-9269-bfef3146fc4d -->\n'
+      + '## Code review\n\n**Non-blocking notes**\n1. Add a label assertion.\n\n'
+      + 'No changes requested.\n\n<div>Automation links</div>',
+  });
+  const s = { ...snapshot(), authorCanWrite: false,
+    files: [{ filename: 'src/daemon/src/tasks_daemon.rs' }],
+    reviews: [review(), cursor] };
+  assert.deepEqual(evaluate(s).reviewers, ['human:maintainer', 'ai:cursor']);
+  assert.equal(evaluate(s).eligible, true);
+  assert.equal(evaluate(s).autoEligible, false);
+  assert.equal(evaluate({ ...s, reviews: [cursor] }).eligible, false);
+
+  for (const changes of [
+    { commit_id: OLD },
+    { user: user('cursor[bot]') },
+    { body: cursor.body.replace('23db8056', 'ffffffff') },
+    { body: cursor.body.replace('No changes requested.', 'Please fix before merging.') },
+    { body: cursor.body.replace('No changes requested.', 'No changes requested. However, please fix first.') },
+  ]) {
+    assert.equal(evaluate({ ...s, reviews: [review(), { ...cursor, ...changes }] }).eligible, false);
+  }
+  const formal = { ...cursor, state: 'APPROVED', body: cursor.body.split('\n')[0] + '\nApproved.' };
+  assert.equal(evaluate({ ...s, reviews: [review(), formal] }).eligible, true);
+  const blocking = { ...cursor, id: 3, state: 'CHANGES_REQUESTED' };
+  assert.ok(evaluate({ ...s, reviews: [...s.reviews, blocking] }).reasons
+    .includes('An authorized reviewer still requests changes.'));
+  const inconclusive = { ...blocking, state: 'COMMENTED', body: cursor.body.replace('No changes requested.', 'Review in progress.') };
+  assert.equal(evaluate({ ...s, reviews: [...s.reviews, inconclusive] }).eligible, false);
 });
 test('Codex clean formal review is accepted, prose mentions and reactions are not', () => {
   const s = { ...snapshot(), reviews: [review('chatgpt-codex-connector[bot]', {
