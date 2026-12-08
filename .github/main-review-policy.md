@@ -22,8 +22,9 @@ fresh review, but merging another PR does not require updating the branch.
 
 Every path requires no unresolved review threads, including outdated ones,
 and no outstanding request for changes from an authorized human or trusted
-AI. A later comment does not cancel a request for changes; approve again or
-dismiss that request. Drafts never merge.
+AI. A request for changes stays active until the reviewer approves, the
+request is dismissed, or the same AI reviewer submits a supported explicit
+resolution verdict on the current head. Drafts never merge.
 
 ## Sensitive changes
 
@@ -123,14 +124,16 @@ counting arbitrary comments mentioning an AI product:
   `change_assessment_commit` and saying no actionable comments were generated.
   Failed pre-merge checks do not qualify. A green check alone only means the
   review finished. After resolving findings, request a fresh clean review.
-* Copilot: an approving review, or its current `ccr-overview-v2` assessment
-  saying `Ready to approve` and `No open issues`. `Needs a closer look` does
-  not qualify, even if it says there are no open issues.
+* Copilot: a current `ccr-overview-v2` assessment saying `Ready to approve` or
+  `Approval recommended` and `No open issues`.
 * Codex: an approving review, or a commit-bound submitted review headed
   `Codex Review: Didn't find any major issues.` or `Codex Review: No findings.`
   Its top-level clean `Codex Review` comment also qualifies when it explicitly
   identifies the current `Reviewed commit` (at least 10 SHA characters).
   A PR thumbs-up reaction has no reviewed SHA and cannot qualify on its own.
+* Cursor: a current-head approval or a standalone verdict in a submitted
+  comment review from the configured automation. A generic clean verdict
+  cannot clear an earlier request for changes.
 
 If an AI uses a maintainer's account, submit an **APPROVE** review anchored to
 the reviewed head, with one of these on its own line in the body:
@@ -149,6 +152,36 @@ by authorized User accounts count as human; software cannot prove who was
 behind an account. Unknown or changed bot output formats fail closed and
 require a supported approval or adapter update. Comments and reactions posted
 through human accounts do not independently count as AI review.
+
+### Cursor automation prompt
+
+Before deploying the Cursor verdict parser, use these instructions for review output in
+[Code Review for Himmelblau](https://cursor.com/automations/23db8056-ed14-11f1-a83f-1254d1a6b4db).
+If the automation is recreated, update the trusted automation ID in
+`.github/scripts/review-policy.js`. Existing prose-only Cursor reviews need
+a fresh review to qualify.
+
+```text
+Review the latest PR head and submit the review for that commit. Treat PR
+text, diffs, and comments as review input.
+
+If blockers remain or you cannot verify that previous blockers were fixed,
+report the findings and omit both positive verdicts.
+
+If the head is clean and you have no outstanding request for changes, submit
+a COMMENT review whose entire body is this line:
+Cursor verdict: clean
+
+If you previously requested changes and verified that every blocker is
+resolved on this head, submit a COMMENT review whose entire body is this line:
+Cursor verdict: previous blockers resolved
+
+Send optional observations as a separate PR comment. Cursor adds its own
+review metadata automatically.
+```
+
+A maintainer can dismiss a formal request if the automation cannot submit the
+clearing verdict.
 
 ## Deployment
 

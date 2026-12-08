@@ -12,8 +12,13 @@ const AI = new Map([
 ]);
 const DELEGATED = /^<!-- review-policy:ai:(coderabbit|copilot|codex) -->\s*$/m;
 const CURSOR_AUTOMATION = /^(?:<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db \| RUN_ID: bc-[a-f0-9-]+ -->\r?\n)+/;
-const CURSOR_REREVIEW_INTRO = /^Re-review of head \x60[a-f0-9]{7,40}\x60(?: \([^\r\n)]+\))?\.[ \t]+/;
-const CURSOR_RESOLVED = 'No blocking issues; this addresses the points from my previous review.';
+const CURSOR_FOOTER = new RegExp([
+  String.raw`\r?\n\r?\n<div><a href="https://cursor\.com/agents/bc-[a-f0-9-]+\?[^"\r\n]+">`,
+  String.raw`(?:<[^<>\r\n]+>|&nbsp;)+</div>\r?\n\r?\n`,
+  '<sub>Sent by Cursor Automation: Code Review for Himmelblau</sub>$',
+].join(''));
+const CURSOR_CLEAN = 'Cursor verdict: clean';
+const CURSOR_RESOLVED = 'Cursor verdict: previous blockers resolved';
 
 // These rules come from trusted main, never the candidate PR. Test both
 // names of a rename so moving code cannot shed its review requirement.
@@ -242,15 +247,10 @@ function botReviewProvider(review) {
   return provider;
 }
 
-function cursorReportsBlockers(summary) {
-  return summary.split(/\r?\n/).some(line => {
-    const text = line.trim().replace(/^(?:(?:#{1,6}|[-+*]|\d+[.)])[ \t]+)+/, '').replace(/\*\*|__/g, '');
-    return /^(?:actually:[ \t]*)?(?:still[ \t]+)?(?:blockers?\b|blocking\b|must fix\b|changes requested\b)/i.test(text);
-  });
-}
-
-function cursorOpening(body) {
-  return body.replace(CURSOR_AUTOMATION, '').split(/\r?\n\r?\n/, 1)[0].trim().replace(CURSOR_REREVIEW_INTRO, '');
+function cursorVerdict(body) {
+  // The configured prompt emits one line for positive COMMENTED reviews.
+  // Remove Cursor's generated wrapper, then compare the entire remaining body.
+  return body.replace(CURSOR_AUTOMATION, '').trim().replace(CURSOR_FOOTER, '');
 }
 
 function cleanBotReview(review, checks, comments, sha) {
@@ -281,15 +281,9 @@ function cleanBotReview(review, checks, comments, sha) {
       && /\*\*No open issues\*\*/.test(body) ? provider : null;
   }
   if (provider === 'cursor') {
-    // Cursor also submits positive verdicts as COMMENTED reviews, with optional
-    // non-blocking notes. Its re-reviews can put the verdict in the opening.
     if (review.state === 'APPROVED') return provider;
-    const summary = body.split(/\r?\n\r?\n<div>/)[0].trimEnd();
-    if (cursorReportsBlockers(summary)) return null;
-    const opening = cursorOpening(summary);
-    return /(?:^|\r?\n\r?\n)(?:No changes requested\.(?:[ \t]+Please [^\r\n]+)?|No blocking issues\.?)$/.test(summary)
-      || /^No blocking issues\.?$/.test(opening) || opening === CURSOR_RESOLVED
-      ? provider : null;
+    const verdict = cursorVerdict(body);
+    return verdict === CURSOR_CLEAN || verdict === CURSOR_RESOLVED ? provider : null;
   }
   // A formal Codex review is commit-bound. Reactions on a PR are not and
   // cannot prove that Codex reviewed its current head.
@@ -316,8 +310,10 @@ function botChangeDecision(review, checks, comments, sha) {
   if (review.state === 'APPROVED') return true;
   // A fresh general all-clear can still leave the earlier formal request open.
   const body = review.body || '';
-  const confirmsResolution = /^Previous blockers (?:are|have been) resolved\.?[ \t]*\r?$/im.test(body)
-    || (botReviewProvider(review) === 'cursor' && cursorOpening(body) === CURSOR_RESOLVED);
+  if (botReviewProvider(review) === 'cursor') {
+    return review.state === 'COMMENTED' && cursorVerdict(body) === CURSOR_RESOLVED;
+  }
+  const confirmsResolution = /^Previous blockers (?:are|have been) resolved\.?[ \t]*\r?$/im.test(body);
   return confirmsResolution && Boolean(cleanBotReview(review, checks, comments, sha));
 }
 

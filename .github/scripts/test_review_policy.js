@@ -26,6 +26,11 @@ const coderabbitSummary = () => ({ id: 1, user: bot('coderabbitai[bot]'), body:
 const codexReview = (extra = {}) => review('chatgpt-codex-connector[bot]', {
   user: bot('chatgpt-codex-connector[bot]'), state: 'COMMENTED',
   body: "### Codex Review: Didn't find any major issues.", ...extra });
+const cursorHeader = '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
+  + 'RUN_ID: bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771 -->\n';
+const cursorReview = (extra = {}) => review('cursor[bot]', {
+  id: 2, user: bot('cursor[bot]'), state: 'COMMENTED',
+  body: cursorHeader + 'Cursor verdict: clean', ...extra });
 
 test('write-access author can merge with one human approval', () => {
   assert.equal(evaluate(snapshot()).eligible, true);
@@ -216,14 +221,8 @@ test('Codex and Copilot APPROVED still require their clean review bodies', () =>
   codex.reviews[0].body = "### Codex Review: Didn't find any major issues.";
   assert.equal(evaluate(codex).autoEligible, true);
 });
-test('the configured Cursor automation counts a positive verdict with non-blocking notes', () => {
-  const cursor = review('cursor[bot]', {
-    id: 2, user: bot('cursor[bot]'), state: 'COMMENTED',
-    body: '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
-      + 'RUN_ID: bc-a3c2c032-a8f3-48e0-9269-bfef3146fc4d -->\n'
-      + '## Code review\n\n**Non-blocking notes**\n1. Add a label assertion.\n\n'
-      + 'No changes requested.\n\n<div>Automation links</div>',
-  });
+test('the configured Cursor automation counts alongside a maintainer on a sensitive external PR', () => {
+  const cursor = cursorReview();
   const s = { ...snapshot(), authorCanWrite: false,
     files: [{ filename: 'src/daemon/src/tasks_daemon.rs' }],
     reviews: [review(), cursor] };
@@ -236,17 +235,15 @@ test('the configured Cursor automation counts a positive verdict with non-blocki
     { commit_id: OLD },
     { user: user('cursor[bot]') },
     { body: cursor.body.replace('23db8056', 'ffffffff') },
-    { body: cursor.body.replace('No changes requested.', 'Please fix before merging.') },
-    { body: cursor.body.replace('No changes requested.', 'No changes requested. However, please fix first.') },
   ]) {
     assert.equal(evaluate({ ...s, reviews: [review(), { ...cursor, ...changes }] }).eligible, false);
   }
-  const formal = { ...cursor, state: 'APPROVED', body: cursor.body.split('\n')[0] + '\nApproved.' };
+  const formal = { ...cursor, state: 'APPROVED', body: cursorHeader + 'Approved.' };
   assert.equal(evaluate({ ...s, reviews: [review(), formal] }).eligible, true);
   const blocking = { ...cursor, id: 3, state: 'CHANGES_REQUESTED' };
   assert.ok(evaluate({ ...s, reviews: [...s.reviews, blocking] }).reasons
     .includes('An authorized reviewer still requests changes.'));
-  const inconclusive = { ...blocking, state: 'COMMENTED', body: cursor.body.replace('No changes requested.', 'Review in progress.') };
+  const inconclusive = { ...blocking, state: 'COMMENTED', body: cursorHeader + 'Review in progress.' };
   assert.equal(evaluate({ ...s, reviews: [...s.reviews, inconclusive] }).eligible, false);
 });
 test('Codex clean formal review is accepted, prose mentions and reactions are not', () => {
@@ -259,38 +256,32 @@ test('Codex clean formal review is accepted, prose mentions and reactions are no
   s.reviews = []; s.comments = [{ user: bot('chatgpt-codex-connector[bot]'), body: '👍' }];
   assert.equal(evaluate(s).eligible, false);
 });
-test('Cursor recognizes the No blocking issues verdict used on PR #2090', () => {
-  const header = '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
-    + 'RUN_ID: bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771 -->\n';
-  const verdict = 'Re-review of head `d2f8d396` (new commit since `ccd2357b`). '
-    + 'No blocking issues; this addresses the points from my previous review.';
-  const cursor = review('cursor[bot]', {
-    user: bot('cursor[bot]'), state: 'COMMENTED',
-    body: header.repeat(2) + verdict + '\n\n**Non-blocking notes**\n1. Optional test coverage.',
-  });
-  const s = { ...snapshot(), reviews: [cursor] };
-  assert.deepEqual(evaluate(s).reviewers, ['ai:cursor']);
-  for (const text of ['No blocking issues.', 'No blocking issues']) {
-    assert.equal(evaluate({ ...s, reviews: [{ ...cursor, body: header + text }] }).eligible, true);
+test('Cursor requires a standalone verdict and allows its generated wrapper', () => {
+  const footer = '\n\n<div><a href="https://cursor.com/agents/bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771'
+    + '?cursor_ref=pr_footer&cursor_cta=open_in_web"><img alt="Open in Web"></a>&nbsp;</div>\n\n'
+    + '<sub>Sent by Cursor Automation: Code Review for Himmelblau</sub>\n';
+  const verdict = 'Cursor verdict: clean';
+  const wrapped = cursorHeader.repeat(2) + verdict + footer;
+  const s = snapshot();
+  for (const body of [wrapped, wrapped.replaceAll('\n', '\r\n')]) {
+    assert.deepEqual(evaluate({ ...s, reviews: [cursorReview({ body })] }).reviewers, ['ai:cursor']);
   }
   for (const text of [
-    'There are blocking issues.\n\n> No blocking issues.',
-    'No blocking issues with the tests, but the implementation needs changes.',
-    'No blocking issues; do not merge until the implementation is corrected.',
-    'No blocking issues.\n\nActually: BLOCKING data loss.',
-    'No blocking issues.\n\n### **Blocking findings**\n1. Data loss.',
-    'No blocking issues.\n\n- **Blocker:** data loss.',
-    '**Blocking**\n\nData loss.\n\nNo changes requested.',
+    'No blocking issues.',
+    'No changes requested. Please check the findings before merging.',
+    '> ' + verdict,
+    verdict + '\n\nThe retry loop still needs changes.',
+    'The retry loop still needs changes.\n\n' + verdict,
+    verdict + '\nCursor verdict: previous blockers resolved',
+    verdict + '\n\n<div>Additional review text</div>',
+    verdict + footer.replace('</div>', 'The retry loop still needs changes.</div>'),
+    verdict + footer + '\nThe retry loop still needs changes.',
   ]) {
-    assert.equal(evaluate({ ...s, reviews: [{ ...cursor, body: header + text }] }).eligible, false);
+    assert.equal(evaluate({ ...s, reviews: [cursorReview({ body: cursorHeader + text })] }).eligible, false, text);
   }
 });
 test('latest AI review is selected by submission time before checking the head or verdict', () => {
-  const clear = review('cursor[bot]', {
-    id: 3, user: bot('cursor[bot]'), state: 'COMMENTED', submitted_at: '2026-12-01T10:00:00Z',
-    body: '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
-      + 'RUN_ID: bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771 -->\nNo blocking issues.',
-  });
+  const clear = cursorReview({ id: 3, submitted_at: '2026-12-01T10:00:00Z' });
   const request = { ...clear, id: 2, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-02T10:00:00Z' };
   const s = { ...snapshot(), reviews: [request, review(), clear] };
   const blocked = evaluate(s);
@@ -299,7 +290,7 @@ test('latest AI review is selected by submission time before checking the head o
   assert.equal(blocked.eligible, false);
 
   const fresh = { ...clear, id: 4, submitted_at: '2026-12-03T10:00:00Z',
-    body: clear.body.replace('No blocking issues.', 'No blocking issues; this addresses the points from my previous review.') };
+    body: cursorHeader + 'Cursor verdict: previous blockers resolved' };
   assert.deepEqual(evaluate({ ...s, reviews: [...s.reviews, fresh] }).reviewers,
     ['human:maintainer', 'ai:cursor']);
   assert.equal(evaluate({ ...s, reviews: [...s.reviews, fresh] }).eligible, true);
@@ -308,20 +299,20 @@ test('latest AI review is selected by submission time before checking the head o
   assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, state: 'PENDING' }] }).reviewers, ['ai:cursor']);
 });
 test('a bot change request stays active until a review explicitly clears it', () => {
-  const header = '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
-    + 'RUN_ID: bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771 -->\n';
-  const request = review('cursor[bot]', {
-    id: 2, user: bot('cursor[bot]'), state: 'CHANGES_REQUESTED', body: header + 'Still blocking: data loss.',
+  const request = cursorReview({
+    state: 'CHANGES_REQUESTED', commit_id: OLD, body: cursorHeader + 'Still blocking: data loss.',
   });
-  const followup = { ...request, id: 3, state: 'COMMENTED' };
-  const resolved = header + 'No blocking issues; this addresses the points from my previous review.';
+  const followup = cursorReview({ id: 3 });
+  const resolved = cursorHeader + 'Cursor verdict: previous blockers resolved';
   const s = snapshot();
   for (const changes of [
-    { body: header + 'Still blocking: data loss.' },
-    { body: header + 'Still blocking: data loss.', commit_id: OLD },
-    { body: header + 'No blocking issues.' },
+    { body: request.body },
+    { body: request.body, commit_id: OLD },
+    { body: followup.body },
+    { body: cursorHeader + 'Previous blockers are resolved.' },
     { body: resolved, commit_id: OLD },
-    { body: resolved + '\n\nActually: BLOCKING data loss.' },
+    { body: resolved + '\n\nThe retry loop still needs changes.' },
+    { body: resolved.replace('23db8056', 'ffffffff') },
     { state: 'APPROVED', commit_id: OLD },
     { state: 'PENDING', body: resolved },
   ]) {
