@@ -31,7 +31,7 @@ rsa-0-9-999 = { package = "rsa", path = "src/overrides/rsa/0.9.999" }
 serde_cbor-0-11-2 = { package = "serde_cbor", path = "src/serde_cbor" }
 
 [workspace.package]
-version = "2.3.16"
+version = "2.3.17"
 authors = [
     "David Mulder <dmulder@suse.com>"
 ]
