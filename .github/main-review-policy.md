@@ -125,7 +125,8 @@ counting arbitrary comments mentioning an AI product:
   Failed pre-merge checks do not qualify. A green check alone only means the
   review finished. After resolving findings, request a fresh clean review.
 * Copilot: a current `ccr-overview-v2` assessment saying `Ready to approve` or
-  `Approval recommended` and `No open issues`.
+  `Approval recommended` and `No open issues`. `Needs a closer look` does
+  not qualify, even if it says there are no open issues.
 * Codex: an approving review, or a commit-bound submitted review headed
   `Codex Review: Didn't find any major issues.` or `Codex Review: No findings.`
   Its top-level clean `Codex Review` comment also qualifies when it explicitly
@@ -159,7 +160,8 @@ Before deploying the Cursor verdict parser, use these instructions for review ou
 [Code Review for Himmelblau](https://cursor.com/automations/23db8056-ed14-11f1-a83f-1254d1a6b4db).
 If the automation is recreated, update the trusted automation ID in
 `.github/scripts/review-policy.js`. Existing prose-only Cursor reviews need
-a fresh review to qualify.
+a fresh review to qualify. If Cursor changes the generated footer format,
+update `CURSOR_FOOTER` and its regression test to match the new format.
 
 ```text
 Review the latest PR head and submit the review for that commit. Treat PR

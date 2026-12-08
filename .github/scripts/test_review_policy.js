@@ -263,7 +263,8 @@ test('Cursor requires a standalone verdict and allows its generated wrapper', ()
   const verdict = 'Cursor verdict: clean';
   const wrapped = cursorHeader.repeat(2) + verdict + footer;
   const s = snapshot();
-  for (const body of [wrapped, wrapped.replaceAll('\n', '\r\n')]) {
+  const renamed = wrapped.replace('Code Review for Himmelblau', 'Renamed PR Review');
+  for (const body of [wrapped, wrapped.replaceAll('\n', '\r\n'), renamed]) {
     assert.deepEqual(evaluate({ ...s, reviews: [cursorReview({ body })] }).reviewers, ['ai:cursor']);
   }
   for (const text of [

@@ -15,7 +15,7 @@ const CURSOR_AUTOMATION = /^(?:<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83
 const CURSOR_FOOTER = new RegExp([
   String.raw`\r?\n\r?\n<div><a href="https://cursor\.com/agents/bc-[a-f0-9-]+\?[^"\r\n]+">`,
   String.raw`(?:<[^<>\r\n]+>|&nbsp;)+</div>\r?\n\r?\n`,
-  '<sub>Sent by Cursor Automation: Code Review for Himmelblau</sub>$',
+  String.raw`<sub>Sent by Cursor Automation: [^<>\r\n]+</sub>$`,
 ].join(''));
 const CURSOR_CLEAN = 'Cursor verdict: clean';
 const CURSOR_RESOLVED = 'Cursor verdict: previous blockers resolved';
