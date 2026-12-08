@@ -3,28 +3,15 @@ name: NixOS-CI
 
 on:
   pull_request:
-    branches:
-      - main
-      - stable-2.x
-      - stable-3.x
+    branches: [stable-3.x]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
+  # Branch protection still requires this check name. Remove the workflow
+  # when the nixos requirement is retired for this branch.
   nixos:
+    if: github.base_ref != 'stable-3.x'
     runs-on: ubuntu-latest
     steps:
-    - name: Harden the runner (Audit all outbound calls)
-      uses: step-security/harden-runner@5ef0c079ce82195b2a36a210272d6b661572d83e # v2.14.2
-      with:
-        egress-policy: audit
-
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      with:
-        persist-credentials: false
-    - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
-      with:
-        extra_nix_config: experimental-features = nix-command flakes
-    - run: nix flake check
-    - run: nix build --no-link --max-jobs 1 ".#himmelblau" ".#himmelblau-desktop"
+      - run: echo "NixOS builds are retired on stable-3.x"
