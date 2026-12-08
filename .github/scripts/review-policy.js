@@ -11,7 +11,7 @@ const AI = new Map([
   ['cursor[bot]', 'cursor'],
 ]);
 const DELEGATED = /^<!-- review-policy:ai:(coderabbit|copilot|codex) -->\s*$/m;
-const CURSOR_AUTOMATION = /^<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db \| RUN_ID: bc-[a-f0-9-]+ -->\r?\n/;
+const CURSOR_AUTOMATION = /^(?:<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db \| RUN_ID: bc-[a-f0-9-]+ -->\r?\n)+/;
 
 // These rules come from trusted main, never the candidate PR. Test both
 // names of a rename so moving code cannot shed its review requirement.
@@ -219,9 +219,9 @@ async function linkedIssue(github, owner, repo, pr, number) {
   return false;
 }
 
-function latestBy(items, key) {
+function latestBy(items, key, timestamp = () => 0) {
   const result = new Map();
-  for (const item of [...items].sort((a, b) => Number(a.id) - Number(b.id))) {
+  for (const item of [...items].sort((a, b) => timestamp(a) - timestamp(b) || Number(a.id) - Number(b.id))) {
     result.set(key(item), item);
   }
   return [...result.values()];
@@ -269,10 +269,13 @@ function cleanBotReview(review, checks, comments, sha) {
   }
   if (provider === 'cursor') {
     // Cursor also submits positive verdicts as COMMENTED reviews, with optional
-    // non-blocking notes above the verdict and an automation footer below it.
+    // non-blocking notes. Its re-reviews can put the verdict in the opening.
     const summary = body.split(/\r?\n\r?\n<div>/)[0].trimEnd();
+    const opening = summary.replace(CURSOR_AUTOMATION, '').split(/\r?\n\r?\n/, 1)[0].trim();
     return review.state === 'APPROVED'
-      || /(?:^|\r?\n\r?\n)No changes requested\.(?:[ \t]+Please [^\r\n]+)?$/.test(summary) ? provider : null;
+      || /(?:^|\r?\n\r?\n)(?:No changes requested\.(?:[ \t]+Please [^\r\n]+)?|No blocking issues\.?)$/.test(summary)
+      || /^(?:Re-review of head \x60[a-f0-9]{7,40}\x60(?: \([^\r\n)]+\))?\.[ \t]+)?No blocking issues(?:\.|; this addresses the points from my previous review\.)?$/.test(opening)
+      ? provider : null;
   }
   // A formal Codex review is commit-bound. Reactions on a PR are not and
   // cannot prove that Codex reviewed its current head.
@@ -288,9 +291,8 @@ function cleanCodexComment(comments, reviews, sha) {
   const reviewed = /Reviewed commit:\s*`([a-f0-9]{10,40})`/.exec(body)?.[1];
   if (!reviewed || !sha.startsWith(reviewed)
       || !/^(?:#{1,3}\s*)?(?:[💡🤖]+\s*)?Codex Review:\s*Didn't find any major issues\./mu.test(body)) return false;
-  // A newer submitted review can supersede this comment with findings.
+  // A newer submitted review can supersede this comment, even on another head.
   return !reviews.some(r => r.user?.type === 'Bot' && r.user.login === login
-    && r.state !== 'PENDING' && r.commit_id === sha
     && Date.parse(r.submitted_at) > Date.parse(latest.updated_at || latest.created_at));
 }
 
@@ -299,32 +301,28 @@ function evaluate({ pr, authorCanWrite, permissions, reviews, threads, checks, c
   if (pr.base.ref !== 'main') return { eligible: false, reasons: ['Only main is eligible.'] };
   if (pr.state !== 'open' || pr.draft) reasons.push('PR must be open and ready for review.');
   if (threads.some(t => !t.isResolved)) reasons.push('Unresolved review threads remain (including outdated threads).');
-  // PENDING reviews, comments, and replies do not supersede a submitted
-  // approval or changes request. A dismissal does supersede it.
-  const decisions = latestBy(reviews.filter(r => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)), r => r.user.login);
-  if (decisions.some(r => r.state === 'CHANGES_REQUESTED'
-      && (permissions[r.user.login] || botReviewProvider(r)))) {
+  // Human decisions persist across comments. Bots can give a new verdict in
+  // a COMMENTED review, so choose their latest submitted review before
+  // checking the head or the verdict. Review IDs reflect creation order.
+  const decisions = latestBy(reviews.filter(r => r.user.type === 'User'
+    && permissions[r.user.login] && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)), r => r.user.login);
+  const latestBotReviews = latestBy(reviews.filter(r => r.state !== 'PENDING' && botReviewProvider(r)),
+    r => r.user.login, r => Date.parse(r.submitted_at) || 0);
+  if ([...decisions, ...latestBotReviews].some(r => r.state === 'CHANGES_REQUESTED')) {
     reasons.push('An authorized reviewer still requests changes.');
   }
   const votes = new Map();
   for (const review of decisions) {
     if (review.state !== 'APPROVED' || review.commit_id !== pr.head.sha
         || review.user.login === pr.user.login) continue;
-    // Bot approvals are evaluated separately by cleanBotReview.
-    if (review.user.type === 'User' && permissions[review.user.login]) {
-      const ai = delegated(review);
-      votes.set(ai ? `ai:${ai}` : `human:${review.user.login}`, ai ? 'ai' : 'human');
-    }
+    const ai = delegated(review);
+    votes.set(ai ? `ai:${ai}` : `human:${review.user.login}`, ai ? 'ai' : 'human');
   }
-  // Use the most recent submitted review by each bot, not an earlier clean
-  // assessment superseded by findings on the same head.
-  const latestBotReviews = latestBy(reviews.filter(r => r.state !== 'PENDING'
-    && botReviewProvider(r) && r.commit_id === pr.head.sha), r => r.user.login);
   for (const review of latestBotReviews) {
     const clean = cleanBotReview(review, checks, comments, pr.head.sha);
     if (clean && review.user.login !== pr.user.login) votes.set(`ai:${clean}`, 'ai');
   }
-  if (pr.user.login !== 'chatgpt-codex-connector[bot]' && cleanCodexComment(comments, reviews, pr.head.sha)) {
+  if (pr.user.login !== 'chatgpt-codex-connector[bot]' && cleanCodexComment(comments, latestBotReviews, pr.head.sha)) {
     votes.set('ai:codex', 'ai');
   }
   const humanCount = [...votes.values()].filter(v => v === 'human').length;
