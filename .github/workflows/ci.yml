@@ -54,7 +54,8 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
-      - name: Install dependencies
+      - &install-dependencies
+        name: Install dependencies
         run: |
           sudo apt-get update && \
           sudo apt-get install -y \
@@ -112,6 +113,7 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
+      - *install-dependencies
       - name: "Run clippy"
         run: cargo clippy --all-features
         continue-on-error: true
