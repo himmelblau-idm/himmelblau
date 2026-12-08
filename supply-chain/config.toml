@@ -388,6 +388,33 @@ criteria = "safe-to-deploy"
 version = "0.10.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake2]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = """
+Automated exemption, not certification, for blake2 0.11.0; reviewed by codex. AI severity: MEDIUM; malicious: false. Findings remain unresolved and are accepted under --auto-exempt policy.
+
+Certification is withheld because reset discards personalization, trailing-zero labels can select the same domain, public initialization paths can panic on oversized inputs, empty keys and zero-length MAC tags can defeat authentication in affected callers, and the optional zeroize path leaves the retained reset key unwiped.
+Confirmed findings:
+source-1:findings:1: src/lib.rs:56–73 and 104–121 expose customized hashes through digest's buffered wrapper. In digest 0.11.3, src/buffer_macros/variable.rs:69–77 and 148–157 call CtOutWrapper::reset, which replaces the customized core with a default core at src/block_api/ct_variable.rs:147–155. Both Reset and finalize_reset therefore discard personalization, even with blake2's reset feature disabled. Callers that reuse customized hashers for security domain separation can produce identical hashes for the same data across distinct domains after reset. ()
+source-1:findings:2: src/macros.rs:33–39 and 261–265 make the new CustomizedInit path panic on personalization longer than 16 bytes for BLAKE2b or 8 bytes for BLAKE2s. The blanket TryCustomizedInit implementation in digest 0.11.3 src/lib.rs:221–226 calls the same path and advertises an Infallible error type. An application forwarding attacker-controlled customization bytes can lose a request or abort the process, depending on its panic handling. ()
+source-1:findings:3: src/macros.rs:305–324 retains the older fallible MAC constructor's validation mismatch. It accepts keys up to 128 or 64 bytes and salt or personalization up to 32 or 16 bytes for BLAKE2b or BLAKE2s, respectively. The assertions at src/macros.rs:33–39 impose actual maxima of 64 or 32 bytes for keys and 16 or 8 bytes for salt and personalization. Inputs between those limits panic before the caller can handle InvalidLength. Denial of service requires a caller to forward attacker-controlled parameters. ()
+source-1:findings:4: src/macros.rs:305–324 and 353–363 expose inconsistent empty-key handling. The revised personalized constructor rejects Some(empty) and deliberately accepts None for unkeyed hashing. KeyInit::new_from_slice still accepts an empty slice and initializes a predictable MAC with no secret key. Authentication can fail open if a missing or empty key reaches either successful unkeyed path and the application uses the result for verification. ()
+source-1:findings:5: src/macros.rs:279–282 and 386–402 still allow U0 as the MAC output size and emit an empty tag. The full-tag verification path in digest 0.11.3 src/mac.rs:139–145 accepts an empty tag for that type. A downstream verifier must instantiate a zero-length MAC for this to matter, but once it does, verification can succeed for arbitrary messages without knowledge of the key. [RFC 7693](https://datatracker.ietf.org/doc/html/rfc7693) ()
+source-1:findings:6: src/macros.rs:285–286 and 453–471 leave the retained reset key in its original field when both reset and zeroize are enabled. The key array is Copy, so the by-value pattern copies it and zeroizes the local copy while the original field receives no explicit wipe. The attacker needs a separate ability to recover stale process memory, such as a memory disclosure or dump. ()
+source-1:findings:7: src/macros.rs:63–79 and 261–265 map customization bytes directly to zero-padded BLAKE2 personalization. Distinct labels that differ only in trailing zero bytes select the same domain. This matters when a caller uses arbitrary byte strings as distinct security domains and permits such labels. ()
+Review scope: 65046 original characters (1986 lines); 10 deleted-file bodies intentionally omitted (16087 patch characters). Remaining review material: 49714 characters (1475 lines), 1 initial source tasks. Source limits: 240000 characters / 6000 lines. Coverage applies to the retained diff and deletion metadata.
+Review artifacts: /home/dmulder/code/himmelblau2/.cargo-vet-review-c7hnk17m.review"""
+
+[[exemptions.blake3]]
+version = "1.8.9"
+criteria = "safe-to-deploy"
+notes = """
+Exemption pending manual review. All nine source review batches completed, covering 49,434 lines of diff material. Codex flagged the final integration pass for possible cybersecurity risk and blocked it from completing. The automated result was BLOCK with a reported HIGH severity and no reported malicious behavior. The completed source review provides the basis for this exemption. Approval was withheld because the findings remain unresolved and their applicability to Himmelblau builds and call paths has yet to be verified.
+
+The source batches reported potential out-of-bounds native reads on x32 and writes through the benchmark batch API on affected 32-bit builds. They also identified possible incorrect digests or keyed outputs from Unix SIMD assembly argument handling, missing Windows unwind metadata that can interfere with exception recovery, and crashes if callers explicitly select a SIMD backend the CPU cannot run. Other findings include crashes when a memory-mapped input file is truncated during hashing, key disclosure through debug formatting of a low-level keyed mode, and upstream release workflow risks from unpinned tooling and unchecked build failures.
+"""
+
 [[exemptions.block-buffer]]
 version = "0.11.0-rc.5"
 criteria = "safe-to-deploy"
@@ -416,6 +443,21 @@ criteria = "safe-to-deploy"
 version = "0.1.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.chacha20poly1305]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = """
+Automated exemption, not certification, for chacha20poly1305 0.11.0; reviewed by codex. AI severity: MEDIUM; malicious: false. Findings remain unresolved and are accepted under --auto-exempt policy.
+
+Workspace rationale: We accept leaving the zeroize feature disabled for this update. Snow's default features pull in chacha20poly1305, and its only workspace consumer, libwebauthn 0.9.0, explicitly selects AES-256-GCM for both caBLE handshake variants. Revisit this exemption if a workspace consumer starts using ChaCha20-Poly1305.
+
+Withheld safe-to-deploy certification because the workspace upgrade disables previously unconditional key erasure. The published lockfile also permits an unsound Poly1305 destructor under the dependency feature combination described above.
+Confirmed findings:
+source-1:findings:1: Cargo.toml:51 and Cargo.toml:79, src/lib.rs:296, and src/cipher.rs:34 make previously unconditional erasure of the stored AEAD key, temporary Poly1305 key, and ChaCha state opt-in. The workspace lockfile at Cargo.lock:819 and Snow 0.10.3's dependency declaration at Cargo.toml:164 show that the workspace resolves the crate without this feature. An attacker who can recover stale process memory through a separate disclosure, crash dump, or memory snapshot could recover session keys or per-message authentication material after use. [Published crate features](https://docs.rs/crate/chacha20poly1305/0.11.0/features) ()
+source-1:findings:2: The manifest at Cargo.toml:87 permits Poly1305 0.9.0, which the published crate lockfile selects. If another dependency enables poly1305/zeroize on that version and the x86 autodetect backend is compiled, dropping MAC state forms a mutable byte reference over potentially uninitialized union storage and padding, causing undefined behavior in poly1305/src/backend/autodetect.rs:94. The crate's own zeroize feature does not activate that dependency feature, and the workspace resolves the corrected 0.9.1. [Upstream fix](https://github.com/RustCrypto/universal-hashes/pull/343) ()
+Review scope: 38668 original characters (1120 lines); 2 deleted-file bodies intentionally omitted (339 patch characters). Remaining review material: 38477 characters (1120 lines), 1 initial source tasks. Source limits: 240000 characters / 6000 lines. Coverage applies to the retained diff and deletion metadata.
+Review artifacts: /home/dmulder/code/himmelblau2/.cargo-vet-review-pejzwqq4.review"""
+
 [[exemptions.clang-sys]]
 version = "1.8.1"
 criteria = "safe-to-deploy"
@@ -435,6 +477,18 @@ criteria = "safe-to-deploy"
 [[exemptions.console-subscriber]]
 version = "0.4.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.constant_time_eq]]
+version = "0.6.2"
+criteria = "safe-to-deploy"
+notes = """
+Automated exemption, not certification, for constant_time_eq 0.6.2; reviewed by codex. AI severity: MEDIUM; malicious: false. Findings remain unresolved and are accepted under --auto-exempt policy.
+
+Withheld safe-to-deploy certification because optimized AArch64 callers can execute secret-dependent operations before the new DIT guard takes effect.
+Confirmed findings:
+source-1:findings:1: src/dit.rs:210 and src/neon.rs:187. The DIT guard does not reliably keep sensitive operations after DIT enablement. In an optimized rustc 1.99.0 build of a direct constant_time_eq_32 caller, default aarch64-apple-darwin code generation placed both input loads before `msr DIT, #1` and `sb`. On aarch64-unknown-linux-gnu with `+dit,+sb`, both loads and the NEON compare and mask reduction ran before DIT enablement. When DIT is off on entry, these operations lose the intended hardware timing protection. A timing leak would require operand-dependent timing on the deployed CPU, secret comparison inputs, and an attacker able to observe the timing difference. The assembly confirms the protection gap. Key recovery was not demonstrated. [Apple ARM64 DIT guidance](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) ()
+Review scope: 94751 original characters (2934 lines); 0 deleted-file bodies intentionally omitted (0 patch characters). Remaining review material: 94751 characters (2934 lines), 1 initial source tasks. Source limits: 240000 characters / 6000 lines. Coverage applies to the retained diff and deletion metadata.
+Review artifacts: /home/dmulder/code/himmelblau2/.cargo-vet-review-8oapltmd.review"""
 
 [[exemptions.cookie]]
 version = "0.18.1"
@@ -1018,18 +1072,6 @@ criteria = "safe-to-deploy"
 version = "0.5.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.serde_json]]
-version = "1.0.154"
-criteria = "safe-to-deploy"
-notes = """
-Automated exemption, not certification, for serde_json 1.0.154; reviewed by codex. AI severity: MEDIUM; malicious: false. Findings remain unresolved and are accepted under --auto-exempt policy.
-
-Withhold unconditional safe-to-deploy certification because preserve_order without serde_json/std now selects a hasher explicitly unsuitable for interactive attackers, including for consumers whose unchanged feature declarations previously selected the standard hasher. This creates conditional CPU-denial-of-service exposure when parsing untrusted object keys. The supplied workspace avoids that path. No additional security findings or unresolved assessment context remain.
-Confirmed findings:
-source-1:findings:1: src/map.rs:43-46 and Cargo.toml's preserve_order feature introduce weaker collision-attack resistance when preserve_order is enabled without serde_json/std. Previously preserve_order necessarily enabled std and selected its RandomState; the same downstream feature configuration can now select foldhash. JSON object keys reach this hasher through src/value/de.rs:136-141. The new documentation and foldhash 0.2.0's documentation explicitly acknowledge insufficient protection against adaptive attackers. A long-running application accepting attacker-controlled object keys, with sufficient observable feedback to develop colliding inputs and insufficient input or execution limits, could suffer excessive CPU consumption from collision-heavy map operations. This is a conditional denial-of-service concern; no practical collision attack was demonstrated during this review. (Medium severity, non-malicious conditional denial of service. Cargo.toml removes std from preserve_order; src/map.rs selects foldhash::fast::RandomState when preserve_order is enabled without serde_json/std. src/value/de.rs::visit_map inserts input keys into that map. foldhash-0.2.0/src/lib.rs documents inadequate resistance to interactive attackers, and src/seed.rs derives randomness from addresses and mutable seed state rather than a cryptographic entropy source in this configuration. Existing consumers disabling defaults and relying on preserve_order to enable std can therefore lose collision-attack resistance on upgrade. Exploitation requires attacker-controlled keys, sufficient feedback or seed predictability to construct collision-heavy inputs, and inadequate resource limits. No practical collision exploit was demonstrated.)
-Review scope: 7766 original characters (246 lines); 0 deleted-file bodies intentionally omitted (0 patch characters). Remaining review material: 7766 characters (246 lines), 1 initial source tasks. Source limits: 240000 characters / 6000 lines. Coverage applies to the retained diff and deletion metadata.
-Review artifacts: /home/dmulder/code/himmelblau2/.cargo-vet-review-puh0b_di.review"""
-
 [[exemptions.serde_plain]]
 version = "1.0.2"
 criteria = "safe-to-deploy"
@@ -1068,8 +1110,19 @@ version = "0.3.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.snow]]
-version = "0.10.0"
+version = "0.10.3"
 criteria = "safe-to-deploy"
+notes = """
+Automated exemption, not certification, for snow 0.10.3; reviewed by codex. AI severity: LOW; malicious: false. Findings remain unresolved and are accepted under --auto-exempt policy.
+
+The upgrade fixes the known handshake rollback vulnerability. Certification is withheld because the upgrade disables automatic erasure of temporary ChaCha20-Poly1305 key material, adds unzeroized checkpoint copies of handshake keys, and expands CI execution to additional floating tool versions. The revised P-256 path also retains its invalid-scalar panic. No intentional malicious behavior was found.
+Confirmed findings:
+source-1:findings:1: Cargo.toml:164–167 upgrades ChaCha20-Poly1305 to 0.11 without enabling its zeroize feature. The workspace lockfile also shows that zeroize is disabled for this dependency. In 0.10.1, temporary AEAD key copies and derived Poly1305 keys were explicitly erased. In 0.11.0, that erasure is feature-gated. An attacker with a separate way to read stale stack memory, crash dumps, or process snapshots could recover key material left by ChaChaPoly or XChaChaPoly operations. [Published dependency features](https://docs.rs/crate/chacha20poly1305/0.11.0/features) ()
+source-1:findings:2: src/symmetricstate.rs:11–23 and :174–183 add a raw handshake cipher key to the state and copy it into each checkpoint. The saved key is not explicitly erased when a checkpoint is discarded or the handshake state is dropped. This increases the number of locations from which stale handshake key material can be recovered. Exploitation requires a separate process-memory disclosure or access to a memory dump. ()
+source-1:findings:3: src/builder.rs:230–249 validates P-256 private key length, but src/resolvers/default.rs:273–276 still unwraps scalar decoding. A 32-byte zero or out-of-range local key can therefore panic if the application supplies it. The existing generation path at src/resolvers/default.rs:306–311 also samples once without rejection sampling, so a handshake that generates a P-256 ephemeral has roughly a one-in-2^32 chance of panicking. A remote peer can only exercise the latter path if the application performs P-256 key generation in response to its handshake traffic, and cannot choose the sampled scalar. ()
+source-1:findings:4: .github/workflows/rust.yml:23–39 and :52–58 add a mise-based CI path, and mise.toml:1–5 selects cargo-nextest, cargo-deny, and cargo-binstall at latest. A compromised upstream action or tool release could execute in the maintainer's CI runner with its available credentials and cache access. This requires control of a selected upstream release or action reference. Ordinary builds of the published dependency do not run these jobs. ()
+Review scope: 139763 original characters (4103 lines); 4 deleted-file bodies intentionally omitted (7078 patch characters). Remaining review material: 132984 characters (3942 lines), 1 initial source tasks. Source limits: 240000 characters / 6000 lines. Coverage applies to the retained diff and deletion metadata.
+Review artifacts: /home/dmulder/code/himmelblau2/.cargo-vet-review-5v14gw9j.review"""
 
 [[exemptions.spki]]
 version = "0.7.3"

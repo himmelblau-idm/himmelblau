@@ -95,6 +95,22 @@ pub unsafe extern "C" fn cleanup<T>(_: *const PamHandle, c_data: *mut PamDataT, 
 
 pub type PamResult<T> = Result<T, PamResultCode>;
 
+// On success, a non-null value must point to a valid T for the returned reference's lifetime.
+unsafe fn pam_value<'a, T>(
+    result: PamResultCode,
+    value: *const T,
+    function: &str,
+) -> PamResult<&'a T> {
+    if result != PamResultCode::PAM_SUCCESS {
+        return Err(result);
+    }
+    if value.is_null() {
+        error!("Null pointer returned from `{function}`");
+        return Err(PAM_BUF_ERR);
+    }
+    Ok(&*value)
+}
+
 /// # Safety
 ///
 /// Type-level mapping for safely retrieving values with `get_item`.
@@ -123,17 +139,7 @@ impl PamHandle {
         let c_key = CString::new(key).unwrap();
         let mut ptr: *const PamDataT = ptr::null();
         let res = pam_get_data(self, c_key.as_ptr(), &mut ptr);
-        if ptr.is_null() {
-            error!("Null pointer returned from `pam_get_data`");
-            return Err(PAM_BUF_ERR);
-        }
-        if PamResultCode::PAM_SUCCESS == res {
-            let typed_ptr: *const T = ptr as *const T;
-            let data: &T = &*typed_ptr;
-            Ok(data)
-        } else {
-            Err(res)
-        }
+        pam_value(res, ptr.cast(), "pam_get_data")
     }
 
     /// Stores a value that can be retrieved later with `get_data`.  The value lives
@@ -162,21 +168,8 @@ impl PamHandle {
     /// <http://www.linux-pam.org/Linux-PAM-html/mwg-expected-by-module-item.html>
     pub fn get_item<'a, T: PamItem>(&self) -> PamResult<&'a T> {
         let mut ptr: *const PamItemT = ptr::null();
-        let (res, item) = unsafe {
-            let r = pam_get_item(self, T::item_type(), &mut ptr);
-            if ptr.is_null() {
-                error!("Null pointer returned from `pam_get_item`");
-                return Err(PAM_BUF_ERR);
-            }
-            let typed_ptr: *const T = ptr as *const T;
-            let t: &T = &*typed_ptr;
-            (r, t)
-        };
-        if PamResultCode::PAM_SUCCESS == res {
-            Ok(item)
-        } else {
-            Err(res)
-        }
+        let res = unsafe { pam_get_item(self, T::item_type(), &mut ptr) };
+        unsafe { pam_value(res, ptr.cast(), "pam_get_item") }
     }
 
     pub fn get_item_string<T: PamItem>(&self) -> PamResult<Option<String>> {
@@ -320,5 +313,36 @@ pub trait PamHooks {
     /// authenticated but before a session has been established.
     fn sm_setcred(pamh: &PamHandle, args: Vec<&CStr>, flags: PamFlag) -> PamResultCode {
         PamResultCode::PAM_IGNORE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pam_value_preserves_error_with_or_without_output() {
+        use PamResultCode::PAM_SYSTEM_ERR;
+
+        let value = 42;
+        for output in [ptr::null(), &value] {
+            assert_eq!(
+                unsafe { pam_value(PAM_SYSTEM_ERR, output, "test") },
+                Err(PAM_SYSTEM_ERR)
+            );
+        }
+    }
+
+    #[test]
+    fn pam_value_rejects_null_output_on_success() {
+        let result = unsafe { pam_value::<u32>(PamResultCode::PAM_SUCCESS, ptr::null(), "test") };
+        assert_eq!(result, Err(PAM_BUF_ERR));
+    }
+
+    #[test]
+    fn pam_value_returns_output_on_success() {
+        let value = 42;
+        let result = unsafe { pam_value(PamResultCode::PAM_SUCCESS, &value, "test") };
+        assert_eq!(result, Ok(&value));
     }
 }

@@ -295,7 +295,7 @@ WantedBy=multi-user.target
     # tasks requires PrivateDevices=true
     tasks_private_devices = "PrivateDevices=true" if supported("PrivateDevices") else ""
     # ReadWritePaths needed for tasks
-    rw_paths = "/home /run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-policies"
+    rw_paths = "/home /run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-intune"
     rw_line = f"ReadWritePaths={rw_paths}" if rw_paths_available else ""
 
     # Intune CustomCompliance discovery scripts commonly shell out to `mokutil`
@@ -344,7 +344,7 @@ Restart=on-failure
 RestartSec=1s
 WatchdogSec=120s
 
-CacheDirectory=nss-himmelblau
+CacheDirectory=nss-himmelblau himmelblau-intune
 CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID
 AmbientCapabilities=CAP_SETUID CAP_SETGID
 # SystemCallFilter=@aio @basic-io @chown @file-system @io-event @network-io @sync

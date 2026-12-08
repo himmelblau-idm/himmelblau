@@ -135,6 +135,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d /var/cache/nss-himmelblau 0755 root root -"
+      "d /var/cache/himmelblau-intune 0755 root root -"
     ];
 
     programs.firefox = {
@@ -313,9 +314,9 @@ in
             WatchdogSec = "120s";
             User = "root";
             ProtectSystem = "strict";
-            CacheDirectory = "himmelblau-policies"; # /var/cache/himmelblau-policies
+            CacheDirectory = "himmelblau-intune"; # /var/cache/himmelblau-intune
             ReadWritePaths =
-              "/home /var/run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-policies";
+              "/home /var/run/himmelblaud /tmp /etc/krb5.conf.d /etc /var/lib /var/cache/nss-himmelblau /var/cache/himmelblau-intune";
             RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
           };
         };

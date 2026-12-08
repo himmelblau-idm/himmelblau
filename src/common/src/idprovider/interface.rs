@@ -64,6 +64,8 @@ pub enum UserTokenState {
     Update(UserToken),
     /// Return an identity for lookup without persisting it as authenticated.
     LookupOnly(UserToken),
+    /// Return a lookup-only identity with a placeholder UUID.
+    Provisional(UserToken),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

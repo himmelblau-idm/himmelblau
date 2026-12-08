@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::config::InitgroupsMode;
 use crate::constants::SERVER_CONFIG_PATH;
-use crate::db::{Cache, CacheTxn, Db};
+use crate::db::{Cache, CacheError, CacheTxn, Db};
 use crate::idprovider::interface::{
     AuthCacheAction,
     AuthCredHandler,
@@ -81,6 +81,7 @@ enum CacheUpdateResult {
     Updated,
     Superseded,
     IdentityChanged,
+    UidConflict,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -322,6 +323,8 @@ mod tests {
                     Ok(UserTokenState::LookupOnly(test_token()))
                 }
                 6 => Ok(UserTokenState::Update(self.auth_token())),
+                8 => Ok(UserTokenState::LookupOnly(self.auth_token())),
+                9 => Ok(UserTokenState::Provisional(self.auth_token())),
                 _ => Ok(UserTokenState::UseCached),
             }
         }
@@ -393,7 +396,7 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
             _shutdown_rx: &broadcast::Receiver<()>,
         ) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
-            if matches!(self.user_get_error.load(Ordering::Acquire), 3..=5 | 7) {
+            if matches!(self.user_get_error.load(Ordering::Acquire), 3..=5 | 7 | 9) {
                 return Ok((
                     AuthRequest::Password {
                         prompt: None,
@@ -607,7 +610,7 @@ mod tests {
         extra_groups: Vec<GroupToken>,
     ) -> Resolver<OfflineFallbackProvider> {
         let db = Db::new("").expect("failed to create test db");
-        setup_resolver_with_db(db, expiry, initgroups_mode, extra_groups).await
+        setup_resolver_with_db(db, expiry, initgroups_mode, extra_groups, test_token()).await
     }
 
     async fn setup_resolver_with_db(
@@ -615,10 +618,10 @@ mod tests {
         expiry: u64,
         initgroups_mode: InitgroupsMode,
         extra_groups: Vec<GroupToken>,
+        mut token: UserToken,
     ) -> Resolver<OfflineFallbackProvider> {
         let mut dbtxn = db.write().await;
         dbtxn.migrate().expect("failed to migrate test db");
-        let mut token = test_token();
         let named_group = token.groups[0].clone();
         token.groups.extend(extra_groups);
         dbtxn
@@ -670,7 +673,8 @@ mod tests {
         );
         let conn = rusqlite::Connection::open(&uri).unwrap();
         let db = Db::new(&uri).unwrap();
-        let resolver = setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new()).await;
+        let resolver =
+            setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new(), test_token()).await;
         (resolver, conn)
     }
 
@@ -956,7 +960,8 @@ mod tests {
     async fn background_lookup_does_not_wait_for_provider_work() {
         let file = crate::db::TestDbFile::new();
         let db = Db::new(&file.0).expect("failed to create test db");
-        let resolver = setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new()).await;
+        let resolver =
+            setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new(), test_token()).await;
         let token = test_token();
         resolver
             .client
@@ -1321,7 +1326,8 @@ mod tests {
         let (_shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
         let file = crate::db::TestDbFile::new();
         let db = Db::new(&file.0).expect("failed to create test db");
-        let resolver = setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new()).await;
+        let resolver =
+            setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new(), test_token()).await;
         let token = test_token();
         resolver.client.user_get_error.store(6, Ordering::Release);
         resolver
@@ -1467,6 +1473,119 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[tokio::test]
+    async fn colliding_account_is_hidden_from_lookup_and_denied_after_authentication() {
+        let resolver = setup_resolver().await;
+        let owner = test_token();
+        resolver
+            .set_cache_userpassword(owner.uuid, "owner-password")
+            .await
+            .unwrap();
+        let other = UserToken {
+            uuid: uuid::Uuid::new_v4(),
+            name: "other".to_string(),
+            spn: "other@example.com".to_string(),
+            ..owner.clone()
+        };
+        *resolver.client.auth_token.write().unwrap() = other.clone();
+
+        for mode in [8, 9, 6] {
+            resolver
+                .client
+                .user_get_error
+                .store(mode, Ordering::Release);
+            assert!(resolver
+                .get_nssaccount_name(&other.spn, OnExpiry::Refresh)
+                .await
+                .unwrap()
+                .is_none());
+        }
+
+        // A preliminary lookup can differ from the identity derived from
+        // authenticated claims. Check the final UID before returning success.
+        *resolver.client.auth_token.write().unwrap() = UserToken {
+            uuid: uuid::Uuid::new_v4(),
+            gidnumber: other.gidnumber + 1,
+            ..other.clone()
+        };
+        resolver.client.user_get_error.store(9, Ordering::Release);
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let (mut session, prompt) = resolver
+            .pam_account_authenticate_init(&other.spn, "sshd", false, false, shutdown_rx)
+            .await
+            .unwrap();
+        assert!(matches!(prompt, PamAuthResponse::Password { .. }));
+        *resolver.client.auth_token.write().unwrap() = other;
+        resolver.client.user_get_error.store(3, Ordering::Release);
+        let response = resolver
+            .pam_account_authenticate_step(
+                &mut session,
+                PamAuthRequest::Password {
+                    cred: "other-password".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(response, PamAuthResponse::Denied(_)));
+        assert!(matches!(session, AuthSession::Denied));
+        let cached = resolver.get_cached_usertokens().await.unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].uuid, owner.uuid);
+        assert!(resolver
+            .check_cache_userpassword(owner.uuid, "owner-password")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn evicted_uid_owner_can_still_be_discovered_for_login() {
+        let mut resolver = setup_resolver().await;
+        resolver.pam_allow_groups.clear();
+        let owner = test_token();
+        resolver.delete_cache_usertoken(owner.uuid).await.unwrap();
+        let provisional = UserToken {
+            uuid: uuid::Uuid::new_v4(),
+            ..owner.clone()
+        };
+        *resolver.client.auth_token.write().unwrap() = provisional;
+        resolver.client.user_get_error.store(9, Ordering::Release);
+
+        let user = resolver
+            .get_nssaccount_name(&owner.spn, OnExpiry::Refresh)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!user.cacheable);
+        // Account authorization for the reserved UID requires its real UUID.
+        assert_eq!(
+            resolver.pam_account_allowed(&owner.spn).await.unwrap(),
+            None
+        );
+
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let (mut session, prompt) = resolver
+            .pam_account_authenticate_init(&owner.spn, "sshd", false, false, shutdown_rx)
+            .await
+            .unwrap();
+        assert!(matches!(prompt, PamAuthResponse::Password { .. }));
+        *resolver.client.auth_token.write().unwrap() = owner.clone();
+        resolver.client.user_get_error.store(3, Ordering::Release);
+        let response = resolver
+            .pam_account_authenticate_step(
+                &mut session,
+                PamAuthRequest::Password {
+                    cred: "owner-password".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(response, PamAuthResponse::Success));
+        assert_eq!(
+            resolver.pam_account_allowed(&owner.spn).await.unwrap(),
+            Some(true)
+        );
     }
 
     #[tokio::test]
@@ -1891,7 +2010,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_pin_cannot_restore_identity_replaced_through_any_cache_alias() {
-        for collision in ["all", "name", "spn", "gid", "tenant"] {
+        for collision in ["name-and-spn", "name", "spn", "tenant"] {
             for replacement in ["password", "failed-password", "passwordless", "refresh"] {
                 let (resolver, conn) = setup_sql_resolver().await;
                 resolver
@@ -1907,14 +2026,12 @@ mod tests {
                 newer_token.displayname = "Replacement identity".to_string();
                 newer_token.groups.clear();
                 match collision {
-                    "all" => {
+                    "name-and-spn" => {
                         newer_token.name = test_token().name;
                         newer_token.spn = test_token().spn;
-                        newer_token.gidnumber = test_token().gidnumber;
                     }
                     "name" => newer_token.name = test_token().name,
                     "spn" => newer_token.spn = test_token().spn,
-                    "gid" => newer_token.gidnumber = test_token().gidnumber,
                     "tenant" => {
                         newer_token.uuid = test_token().uuid;
                         newer_token.tenant_id = Some(uuid::Uuid::new_v4());
@@ -1988,6 +2105,7 @@ mod tests {
         let mut older = stage_test_pin(&resolver, false).await;
         let mut replacement = test_token();
         replacement.uuid = uuid::Uuid::new_v4();
+        replacement.gidnumber += 1;
         *resolver.client.auth_token.write().unwrap() = replacement.clone();
         complete_test_auth(&resolver, false).await;
         *resolver.client.auth_token.write().unwrap() = test_token();
@@ -2038,6 +2156,7 @@ mod tests {
                 }
                 let mut replacement = test_token();
                 replacement.uuid = uuid::Uuid::new_v4();
+                replacement.gidnumber += 1;
                 *resolver.client.auth_token.write().unwrap() = replacement.clone();
                 complete_test_auth(&resolver, true).await;
                 *resolver.client.auth_token.write().unwrap() = test_token();
@@ -2129,6 +2248,7 @@ mod tests {
         let resolver = setup_resolver().await;
         let mut newer = test_token();
         newer.uuid = uuid::Uuid::new_v4();
+        newer.gidnumber += 1;
         assert_eq!(
             resolver
                 .set_cache_usertoken_guarded(&mut newer, 2, None)
@@ -2310,11 +2430,13 @@ mod tests {
             (6, token.uuid, other_tenant),
             (6, token.uuid, None),
         ] {
-            let resolver = setup_resolver().await;
-            resolver.delete_cache_usertoken(token.uuid).await.unwrap();
             let mut cached = token.clone();
             cached.uuid = cached_uuid;
             cached.tenant_id = cached_tenant;
+            let db = Db::new("").unwrap();
+            let resolver =
+                setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new(), cached.clone())
+                    .await;
             cached.groups.clear();
             resolver
                 .set_cache_usertoken(&mut cached, false)
@@ -2437,8 +2559,10 @@ mod tests {
                         current.groups.clear();
                         if change == "uuid" {
                             current.uuid = uuid::Uuid::new_v4();
+                            current.gidnumber += 1;
                         } else if change == "tenant" {
                             current.tenant_id = Some(uuid::Uuid::new_v4());
+                            current.gidnumber += 1;
                         }
                         resolver
                             .set_cache_usertoken(&mut current, false)
@@ -3279,6 +3403,15 @@ where
                 && latest_identity_generation.is_some_and(|latest| latest > generation))
         {
             // Never restore stale identity claims or group memberships either.
+            if self
+                .db
+                .read()
+                .await
+                .uid_conflicts(token)
+                .map_err(|_| ResolverError)?
+            {
+                return Ok(CacheUpdateResult::UidConflict);
+            }
             return Ok(CacheUpdateResult::Superseded);
         }
 
@@ -3295,7 +3428,11 @@ where
             };
             *token = current;
         }
-        self.set_cache_usertoken(token, password.is_some()).await?;
+        match self.set_cache_usertoken(token, password.is_some()).await {
+            Ok(()) => {}
+            Err(CacheError::UidConflict) => return Ok(CacheUpdateResult::UidConflict),
+            Err(_) => return Err(ResolverError),
+        }
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
             PasswordCacheKey::Name(token.name.clone()),
@@ -3333,13 +3470,14 @@ where
         &self,
         token: &mut UserToken,
         clear_password: bool,
-    ) -> ResolverResult<()> {
+    ) -> Result<(), CacheError> {
         // Set an expiry
         let ex_time = SystemTime::now() + Duration::from_secs(self.timeout_seconds);
         let offset = ex_time
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|e| {
                 error!("time conversion error - ex_time less than epoch? {:?}", e);
+                CacheError::Parse
             })?;
 
         // Check if requested `shell` exists on the system, else use `default_shell`
@@ -3377,8 +3515,7 @@ where
         let mut dbtxn = self.db.write().await;
         let clear_password = clear_password
             || dbtxn
-                .get_account(&Id::Name(token.uuid.hyphenated().to_string()))
-                .map_err(|_| ResolverError)?
+                .get_account(&Id::Name(token.uuid.hyphenated().to_string()))?
                 .is_some_and(|(cached, _)| {
                     cached.uuid == token.uuid && cached.tenant_id != token.tenant_id
                 });
@@ -3401,7 +3538,6 @@ where
                 }
             })
             .and_then(|_| dbtxn.commit())
-            .map_err(|_| ResolverError)
     }
 
     async fn set_cache_grouptoken(&self, token: &GroupToken) -> ResolverResult<()> {
@@ -3482,6 +3618,15 @@ where
                 &self.machine_key,
             )
             .await;
+        let lookup_uid_conflicts = match &user_get_result {
+            Ok(UserTokenState::LookupOnly(token)) => dbtxn.uid_conflicts(token, false),
+            // A placeholder for the owning SPN is still needed to start PAM
+            // authentication after eviction. Only the authenticated UUID can
+            // claim the UID when the login completes.
+            Ok(UserTokenState::Provisional(token)) => dbtxn.uid_conflicts(token, true),
+            _ => Ok(false),
+        }
+        .map_err(|_| ResolverError)?;
 
         // Order this provider observation before another request can replace it.
         let generation = self.password_generation.fetch_add(1, Ordering::Relaxed);
@@ -3495,6 +3640,7 @@ where
                     .await?
                 {
                     CacheUpdateResult::Updated => Ok(Some((n_tok, true))),
+                    CacheUpdateResult::UidConflict => Ok(None),
                     CacheUpdateResult::Superseded | CacheUpdateResult::IdentityChanged => {
                         // A newer observation won. Never return the stale token
                         // as authenticated/cacheable after discarding its write.
@@ -3504,7 +3650,9 @@ where
                     }
                 }
             }
-            Ok(UserTokenState::LookupOnly(n_tok)) => Ok(Some((n_tok, false))),
+            Ok(UserTokenState::LookupOnly(n_tok) | UserTokenState::Provisional(n_tok)) => {
+                Ok((!lookup_uid_conflicts).then_some((n_tok, false)))
+            }
             Ok(UserTokenState::NotFound) => {
                 // It previously existed, so now purge it.
                 if let Some((tok, _)) = token {
@@ -3784,9 +3932,25 @@ where
     }
 
     pub async fn get_usertoken(&self, account_id: Id) -> ResolverResult<Option<UserToken>> {
-        self.get_usertoken_with_cacheability(account_id, OnExpiry::Refresh)
-            .await
-            .map(|result| result.map(|(token, _)| token))
+        let Some((token, cacheable)) = self
+            .get_usertoken_with_cacheability(account_id, OnExpiry::Refresh)
+            .await?
+        else {
+            return Ok(None);
+        };
+        // NSS and PAM initialization can use a placeholder to discover an
+        // account. Authorization for a reserved UID requires the owning UUID.
+        if !cacheable
+            && self
+                .db
+                .read()
+                .await
+                .uid_conflicts(&token)
+                .map_err(|_| ResolverError)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(token))
     }
 
     // Keep the result's persistence eligibility alongside the token so a
@@ -4642,18 +4806,23 @@ where
                         ),
                         _ => return Err(ResolverError),
                     };
-                    if self
+                    let result = self
                         .set_cache_usertoken_guarded(&mut token, generation, pending_password)
-                        .await?
-                        == CacheUpdateResult::IdentityChanged
-                    {
+                        .await?;
+                    let denial = match result {
+                        CacheUpdateResult::UidConflict => {
+                            Some("Account UID belongs to another identity.")
+                        }
                         // Success(name) would let the old session sign in as the
                         // replacement identity even if no cache write occurred.
+                        CacheUpdateResult::IdentityChanged => {
+                            Some("Account identity changed during authentication; sign in again.")
+                        }
+                        CacheUpdateResult::Updated | CacheUpdateResult::Superseded => None,
+                    };
+                    if let Some(message) = denial {
                         *auth_session = AuthSession::Denied;
-                        return Ok(PamAuthResponse::Denied(
-                            "Account identity changed during authentication; sign in again."
-                                .to_string(),
-                        ));
+                        return Ok(PamAuthResponse::Denied(message.to_string()));
                     }
                     *auth_session = AuthSession::Success(token.spn);
 

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aad-tool"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "anyhow",
  "broker-client",
@@ -173,7 +173,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apparmor"
-version = "4.0.10"
+version = "4.0.11"
 
 [[package]]
 name = "ar_archive_writer"
@@ -200,7 +200,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
 dependencies = [
  "base64ct",
- "blake2",
+ "blake2 0.10.6",
  "cpufeatures 0.2.17",
  "password-hash",
 ]
@@ -210,6 +210,12 @@ name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "asn1-rs"
@@ -582,9 +588,9 @@ dependencies = [
 
 [[package]]
 name = "binrw"
-version = "0.15.0"
+version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81419ff39e6ed10a92a7f125290859776ced35d9a08a665ae40b23e7ca702f30"
+checksum = "6ad120d555272286c1017d25165ab8bd74806f13fc85b258484ec7e4ce75458f"
 dependencies = [
  "array-init",
  "binrw_derive",
@@ -593,9 +599,9 @@ dependencies = [
 
 [[package]]
 name = "binrw_derive"
-version = "0.15.0"
+version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "376404e55ec40d0d6f8b4b7df3f87b87954bd987f0cf9a7207ea3b6ea5c9add4"
+checksum = "6df92e0e9baae4dc82c7bad7715ca40c0a5c71539057bf2ea04a5c29c980410b"
 dependencies = [
  "either",
  "owo-colors",
@@ -639,6 +645,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest 0.11.3",
+]
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq 0.6.2",
+ "cpufeatures 0.3.0",
 ]
 
 [[package]]
@@ -743,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "broker"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "dbus",
  "himmelblau_unix_common",
@@ -759,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "broker-client"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "serde_json",
  "zbus",
@@ -900,37 +928,26 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
 name = "chacha20"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
-dependencies = [
- "cfg-if",
- "cipher 0.4.4",
- "cpufeatures 0.2.17",
-]
-
-[[package]]
-name = "chacha20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
+ "cipher 0.5.2",
  "cpufeatures 0.3.0",
  "rand_core 0.10.0",
 ]
 
 [[package]]
 name = "chacha20poly1305"
-version = "0.10.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
 dependencies = [
- "aead 0.5.2",
- "chacha20 0.9.1",
- "cipher 0.4.4",
+ "aead 0.6.1",
+ "chacha20",
+ "cipher 0.5.2",
  "poly1305",
- "zeroize",
 ]
 
 [[package]]
@@ -949,7 +966,6 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common 0.1.6",
  "inout 0.1.4",
- "zeroize",
 ]
 
 [[package]]
@@ -1127,6 +1143,15 @@ name = "constant_time_eq"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "cookie"
@@ -2456,7 +2481,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau-fuzz"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "arbitrary",
  "himmelblau_unix_common",
@@ -2468,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau-orchestrator"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2487,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau_policies"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2507,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau_unix_common"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2556,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblaud"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2909,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "idmap"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "murmur3",
  "unicode-normalization",
@@ -3757,7 +3782,7 @@ checksum = "5e0826a989adedc2a244799e823aece04662b66609d96af8dff7ac6df9a8925d"
 
 [[package]]
 name = "nss_himmelblau"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "himmelblau_unix_common",
  "libc",
@@ -3844,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "o365"
-version = "4.0.10"
+version = "4.0.11"
 
 [[package]]
 name = "oauth2"
@@ -4196,7 +4221,7 @@ dependencies = [
 
 [[package]]
 name = "pam_himmelblau"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "himmelblau_unix_common",
  "libc",
@@ -4456,9 +4481,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.16"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinentry"
@@ -4571,13 +4596,12 @@ dependencies = [
 
 [[package]]
 name = "poly1305"
-version = "0.8.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
- "cpufeatures 0.2.17",
- "opaque-debug",
- "universal-hash 0.5.1",
+ "cpufeatures 0.3.0",
+ "universal-hash 0.6.1",
 ]
 
 [[package]]
@@ -4773,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "qr-greeter"
-version = "4.0.10"
+version = "4.0.11"
 
 [[package]]
 name = "qrcodegen"
@@ -4836,7 +4860,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
 dependencies = [
- "chacha20 0.10.2",
+ "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.0",
 ]
@@ -5372,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "selinux"
-version = "4.0.10"
+version = "4.0.11"
 
 [[package]]
 name = "semver"
@@ -5502,9 +5526,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -5780,19 +5804,20 @@ checksum = "8917285742e9f3e1683f0a9c4e6b57960b7314d0b08d30d1ecd426713ee2eee9"
 
 [[package]]
 name = "snow"
-version = "0.10.0"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
+checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
 dependencies = [
- "aes-gcm 0.10.3",
- "blake2",
+ "aes-gcm 0.11.1",
+ "blake2 0.11.0",
+ "blake3",
  "chacha20poly1305",
- "curve25519-dalek 4.1.3",
- "getrandom 0.3.3",
- "p256 0.13.2",
+ "curve25519-dalek 5.1.0",
+ "getrandom 0.4.3",
+ "p256 0.14.0",
  "ring",
  "rustc_version",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "subtle",
 ]
 
@@ -5837,11 +5862,11 @@ dependencies = [
 
 [[package]]
 name = "sshd-config"
-version = "4.0.10"
+version = "4.0.11"
 
 [[package]]
 name = "sso"
-version = "4.0.10"
+version = "4.0.11"
 dependencies = [
  "broker-client",
  "clap",
@@ -5853,7 +5878,7 @@ dependencies = [
 
 [[package]]
 name = "sso-policies"
-version = "4.0.10"
+version = "4.0.11"
 
 [[package]]
 name = "stable_deref_trait"
@@ -6285,7 +6310,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50e69a15e21b2ff22c415446983978bded3244195f17d59cb113551c1e806f91"
 dependencies = [
  "base32",
- "constant_time_eq",
+ "constant_time_eq 0.3.1",
  "hmac 0.12.1",
  "qrcodegen-image",
  "rand 0.9.5",

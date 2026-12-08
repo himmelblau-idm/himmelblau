@@ -539,10 +539,19 @@ allow himmelblaud_tasks_t himmelblau_etc_t:lnk_file { getattr read };
 allow himmelblaud_tasks_t himmelblau_nss_cache_t:dir { add_name getattr open read remove_name search write };
 allow himmelblaud_tasks_t himmelblau_nss_cache_t:file { create getattr lock open read setattr unlink write };
 allow himmelblaud_tasks_t himmelblau_var_cache_t:dir { add_name create getattr open read remove_name rename rmdir search setattr write };
-allow himmelblaud_tasks_t himmelblau_var_cache_t:file { create getattr lock open read setattr unlink write };
+allow himmelblaud_tasks_t himmelblau_var_cache_t:file { create getattr lock open read rename setattr unlink write };
 allow himmelblaud_tasks_t himmelblau_server_conf_t:file { create getattr lock open read setattr unlink write };
 type_transition himmelblaud_tasks_t himmelblau_var_cache_t:file himmelblau_server_conf_t "himmelblau.conf";
 allow himmelblaud_tasks_t himmelblau_var_cache_t:lnk_file { getattr read };
+optional {
+	require {
+		type var_t;
+		type var_cache_t;
+		class dir { getattr search };
+	}
+	# Validate the policy cache's parent directories before traversing them.
+	allow himmelblaud_tasks_t { var_t var_cache_t }:dir { getattr search };
+}
 allow himmelblaud_tasks_t himmelblau_var_lib_t:dir { add_name getattr open read setattr write };
 allow himmelblaud_tasks_t himmelblau_var_lib_t:file { create getattr open read setattr write };
 allow himmelblaud_tasks_t himmelblau_var_lib_t:lnk_file read;
@@ -643,7 +652,7 @@ optional {
 	allow himmelblaud_tasks_t sysfs_t:dir search;
 	allow himmelblaud_tasks_t sysfs_t:lnk_file read;
 	allow himmelblaud_tasks_t sysfs_t:file { getattr open read };
-	allow himmelblaud_tasks_t var_lib_t:dir search;
+	allow himmelblaud_tasks_t var_lib_t:dir { getattr search };
 	allow himmelblaud_tasks_t urandom_device_t:chr_file { getattr open read };
 	allow himmelblaud_tasks_t self:netlink_audit_socket { create nlmsg_relay read write };
 	allow himmelblaud_tasks_t self:capability chown;
@@ -1023,6 +1032,9 @@ optional {
 	}
 	allow init_t system_cron_spool_t:dir { add_name create getattr open read remove_name search write };
 	allow init_t system_cron_spool_t:file { create getattr open read setattr unlink write };
+	# Install and retire Intune policy jobs.
+	allow himmelblaud_tasks_t system_cron_spool_t:dir { add_name getattr open read remove_name search write };
+	allow himmelblaud_tasks_t system_cron_spool_t:file { create getattr open read rename setattr unlink write };
 }
 
 # init_t needs to execute temp files (for himmelblaud_tasks scripts)

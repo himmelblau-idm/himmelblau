@@ -41,9 +41,9 @@ use crate::constants::{
     DEFAULT_ORCHESTRATOR_SOCK_PATH, DEFAULT_PASSWORD_ONLY_REMOTE_SERVICES_DENY_LIST,
     DEFAULT_POLICIES_DB_DIR, DEFAULT_REQUEST_TIMEOUT, DEFAULT_SELINUX,
     DEFAULT_SFA_FALLBACK_ENABLED, DEFAULT_SHELL, DEFAULT_SOCK_PATH, DEFAULT_TASK_SOCK_PATH,
-    DEFAULT_TPM_TCTI_NAME, DEFAULT_USER_MAP_FILE, DEFAULT_USE_ETC_SKEL, MAPPED_NAME_CACHE,
-    NSS_IGNORE_EXACT, NSS_IGNORE_PREFIX, RUNTIME_CONFIG_PATH, SERVER_CONFIG_PATH,
-    VENDOR_CONFIG_PATH,
+    DEFAULT_TPM_TCTI_NAME, DEFAULT_USER_MAP_FILE, DEFAULT_USE_ETC_SKEL, LEGACY_POLICIES_DB_DIR,
+    MAPPED_NAME_CACHE, NSS_IGNORE_EXACT, NSS_IGNORE_PREFIX, RUNTIME_CONFIG_PATH,
+    SERVER_CONFIG_PATH, VENDOR_CONFIG_PATH,
 };
 use crate::mapping::{MappedNameCache, Mode};
 use crate::unix_config::{HomeAttr, HsmType};
@@ -361,6 +361,44 @@ fn load_config_hierarchy(
     Ok(effective_config_paths)
 }
 
+fn retain_server_config(config: &mut Ini) {
+    const PERMITTED_KEYS: [&str; 6] = [
+        "authority_host",
+        "tenant_id",
+        "graph_url",
+        "domain_aliases",
+        "device_id",
+        "intune_device_id",
+    ];
+
+    config.get_mut_map().retain(|section, keys| {
+        keys.retain(|key, _| PERMITTED_KEYS.contains(&key.as_str()));
+        section != "global" && !keys.is_empty()
+    });
+}
+
+fn load_server_config(config: &mut Ini, path: &Path) -> Result<(), String> {
+    let mut server_config = Ini::new();
+    server_config.load(path).map_err(|error| {
+        format!(
+            "failed to read config from {} - cannot start up: {} Quitting.",
+            path.display(),
+            error
+        )
+    })?;
+
+    // Apply the same restrictions to existing cache files as to newly written ones.
+    retain_server_config(&mut server_config);
+    for (section, keys) in server_config.get_mut_map().drain() {
+        config
+            .get_mut_map()
+            .entry(section)
+            .or_default()
+            .extend(keys);
+    }
+    Ok(())
+}
+
 impl HimmelblauConfig {
     pub fn new(config_path: Option<&str>) -> Result<HimmelblauConfig, String> {
         let mut sconfig = Ini::new();
@@ -381,14 +419,9 @@ impl HimmelblauConfig {
         let effective_config_paths = load_config_hierarchy(&mut sconfig, &config_paths)?;
 
         // Apply server generated config (generated during domain join)
-        let srv_cfg_path: PathBuf = PathBuf::from(SERVER_CONFIG_PATH.to_string());
+        let srv_cfg_path = Path::new(SERVER_CONFIG_PATH);
         if srv_cfg_path.exists() {
-            if let Err(e) = sconfig.load_and_append(SERVER_CONFIG_PATH) {
-                return Err(format!(
-                    "failed to read config from {} - cannot start up: {} Quitting.",
-                    SERVER_CONFIG_PATH, e
-                ));
-            }
+            load_server_config(&mut sconfig, srv_cfg_path)?;
         }
         Ok(HimmelblauConfig {
             config: sconfig,
@@ -606,8 +639,8 @@ impl HimmelblauConfig {
 
     pub fn get_policies_db_path(&self) -> String {
         match self.config.get("global", "policies_db_path") {
-            Some(val) => val,
-            None => DEFAULT_POLICIES_DB_DIR.to_string(),
+            Some(val) if Path::new(&val) != Path::new(LEGACY_POLICIES_DB_DIR) => val,
+            _ => DEFAULT_POLICIES_DB_DIR.to_string(),
         }
     }
 
@@ -669,30 +702,29 @@ impl HimmelblauConfig {
     }
 
     pub fn write_server_config(&self) -> Result<(), Error> {
-        let mut srv_conf = self.config.clone();
-        srv_conf.remove_section("global");
+        self.write_server_config_to(Path::new(SERVER_CONFIG_PATH))
+    }
 
-        let permitted_keys = [
-            "authority_host",
-            "tenant_id",
-            "graph_url",
-            "domain_aliases",
-            "device_id",
-            "intune_device_id",
-        ];
-        let mut keys_to_remove = Vec::new();
-        for (section, keys) in srv_conf.get_map_ref() {
-            for key in keys.keys() {
-                if !permitted_keys.contains(&key.as_str()) {
-                    keys_to_remove.push((section.to_string(), key.clone()));
-                }
+    fn write_server_config_to(&self, path: &Path) -> Result<(), Error> {
+        let mut server_config = self.config.clone();
+        retain_server_config(&mut server_config);
+
+        // The INI writer emits line breaks verbatim. Validate before opening the file.
+        for (section, keys) in server_config.get_map_ref() {
+            if section.contains(['\r', '\n'])
+                || keys
+                    .values()
+                    .flatten()
+                    .any(|value| value.contains(['\r', '\n']))
+            {
+                return Err(Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Server configuration contains a line break in a section name or value",
+                ));
             }
         }
-        for (section, key) in keys_to_remove {
-            srv_conf.remove_key(&section, &key);
-        }
 
-        srv_conf.write(SERVER_CONFIG_PATH)
+        server_config.write(path)
     }
 
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
@@ -1098,6 +1130,67 @@ mod tests {
         HimmelblauConfig::new(Some(&temp_file)).unwrap()
     }
 
+    #[test]
+    fn test_write_server_config_rejects_line_breaks() {
+        let device_id = "123e4567-e89b-12d3-a456-426614174000";
+        let filename = create_temp_config("");
+        let path = Path::new(&filename);
+        let mut config = HimmelblauConfig {
+            config: Ini::new(),
+            filename: filename.clone(),
+            effective_config_paths: Vec::new(),
+        };
+        config.set("example.com", "intune_device_id", device_id);
+        config.write_server_config_to(path).unwrap();
+        let original = fs::read_to_string(path).unwrap();
+
+        let mut loaded = Ini::new();
+        load_server_config(&mut loaded, path).unwrap();
+        assert_eq!(
+            loaded.get("example.com", "intune_device_id").as_deref(),
+            Some(device_id)
+        );
+
+        for invalid_device_id in ["device\nid", "device\rid", "device\r\nid"] {
+            config.set("example.com", "intune_device_id", invalid_device_id);
+            let error = config.write_server_config_to(path).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read_to_string(path).unwrap(), original);
+        }
+
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn test_load_server_config_only_merges_enrollment_settings() {
+        let filename = create_temp_config(
+            "[global]\nshell = cached\ndevice_id = ignored\n\
+             [example.com]\nshell = cached\ndevice_id = enrolled\n\
+             [other.example]\nshell = cached\n",
+        );
+        let path = Path::new(&filename);
+        let mut config = Ini::new();
+        config
+            .read(
+                "[global]\nshell = admin\n[example.com]\nshell = domain\ndevice_id = old\n".into(),
+            )
+            .unwrap();
+        load_server_config(&mut config, path).unwrap();
+        fs::remove_file(path).unwrap();
+
+        assert_eq!(config.get("global", "shell").as_deref(), Some("admin"));
+        assert_eq!(config.get("global", "device_id"), None);
+        assert_eq!(
+            config.get("example.com", "shell").as_deref(),
+            Some("domain")
+        );
+        assert_eq!(
+            config.get("example.com", "device_id").as_deref(),
+            Some("enrolled")
+        );
+        assert!(!config.get_map_ref().contains_key("other.example"));
+    }
+
     #[cfg(unix)]
     fn write_temp_config(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().unwrap()).expect("Failed to create config directory");
@@ -1448,6 +1541,26 @@ mod tests {
         assert_eq!(config.get_hsm_pin_path(), "/custom/pin/path");
 
         env::remove_var("HIMMELBLAU_HSM_PIN_PATH");
+    }
+
+    #[test]
+    fn test_policy_cache_uses_a_fresh_default_directory() {
+        for (settings, expected) in [
+            ("", DEFAULT_POLICIES_DB_DIR),
+            (
+                "[global]\npolicies_db_path = /var/cache/./himmelblau-policies\n",
+                DEFAULT_POLICIES_DB_DIR,
+            ),
+            (
+                "[global]\npolicies_db_path = /var/lib/custom-intune\n",
+                "/var/lib/custom-intune",
+            ),
+        ] {
+            let file = create_temp_config(settings);
+            let result = HimmelblauConfig::new(Some(&file));
+            fs::remove_file(file).unwrap();
+            assert_eq!(result.unwrap().get_policies_db_path(), expected);
+        }
     }
 
     #[test]

@@ -62,6 +62,7 @@ pub enum CacheError {
     TooManyResults,
     TransactionInvalidState,
     Tpm,
+    UidConflict,
 }
 
 pub trait CacheTxn {
@@ -274,6 +275,31 @@ impl fmt::Debug for Db {
 }
 
 impl<'a> DbTxn<'a> {
+    pub(crate) fn uid_conflicts(
+        &self,
+        account: &UserToken,
+        provisional: bool,
+    ) -> Result<bool, CacheError> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM account_uid_t WHERE uid = :uid
+                    AND ((tenant_id IS NOT NULL AND tenant_id IS NOT :tenant_id)
+                         OR CASE WHEN :provisional THEN spn != :spn COLLATE NOCASE
+                                 ELSE uuid != :uuid END)
+                )",
+                named_params! {
+                    ":uid": account.gidnumber,
+                    ":uuid": account.uuid.to_string(),
+                    ":tenant_id": account.tenant_id.map(|id| id.to_string()),
+                    ":spn": &account.spn,
+                    ":provisional": provisional,
+                },
+                |row| row.get(0),
+            )
+            .map_err(|e| self.sqlite_error("check account UID ownership", &e))
+    }
+
     fn new(conn: MutexGuard<'a, Connection>, crypto_policy: &'a CryptoPolicy) -> Self {
         // Start the transaction
         // trace!("Starting db WR txn ...");
@@ -594,7 +620,51 @@ impl<'a> CacheTxn for DbTxn<'a> {
                 .map_err(|e| self.sqlite_error("invalidate legacy accounts", &e))?;
         }
 
-        self.set_db_version(DBV_MAIN, 2)?;
+        if db_version < 3 {
+            // Unix credentials and file ownership can outlive cached account
+            // rows. Keep UID ownership independent of the account cache.
+            self.conn
+                .execute(
+                    "CREATE TABLE account_uid_t (
+                        uid INTEGER PRIMARY KEY,
+                        uuid TEXT NOT NULL,
+                        spn TEXT NOT NULL,
+                        tenant_id TEXT
+                    )",
+                    [],
+                )
+                .map_err(|e| self.sqlite_error("create account UID ownership table", &e))?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT gidnumber, uuid, spn, token FROM account_t")
+                .map_err(|e| self.sqlite_error("read existing account UIDs", &e))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, u32>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                    ))
+                })
+                .map_err(|e| self.sqlite_error("query existing account UIDs", &e))?;
+            for row in rows {
+                let (uid, uuid, spn, token) =
+                    row.map_err(|e| self.sqlite_error("read existing account UID row", &e))?;
+                let tenant_id = serde_json::from_slice::<UserToken>(&token)
+                    .ok()
+                    .and_then(|token| token.tenant_id)
+                    .map(|id| id.to_string());
+                self.conn
+                    .execute(
+                        "INSERT INTO account_uid_t (uid, uuid, spn, tenant_id) VALUES (?1, ?2, ?3, ?4)",
+                        params![uid, uuid, spn, tenant_id],
+                    )
+                    .map_err(|e| self.sqlite_error("preserve existing account UID", &e))?;
+            }
+        }
+
+        self.set_db_version(DBV_MAIN, 3)?;
 
         Ok(())
     }
@@ -853,18 +923,40 @@ impl<'a> CacheTxn for DbTxn<'a> {
         // to manually manage the update or insert :( :(
         let account_uuid = account.uuid.as_hyphenated().to_string();
 
-        // Find anything conflicting and purge it.
-        self.conn.execute("DELETE FROM account_t WHERE NOT uuid = :uuid AND (name = :name OR spn = :spn OR gidnumber = :gidnumber)",
-            named_params!{
-                ":uuid": &account_uuid,
-                ":name": &account.name,
-                ":spn": &account.spn,
-                ":gidnumber": &account.gidnumber,
-            }
+        let uid_claimed = self
+            .conn
+            .execute(
+                "INSERT INTO account_uid_t (uid, uuid, spn, tenant_id) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(uid) DO UPDATE SET spn = excluded.spn, tenant_id = excluded.tenant_id
+                 WHERE uuid = excluded.uuid
+                 AND (tenant_id IS NULL OR tenant_id IS excluded.tenant_id)",
+                params![
+                    account.gidnumber,
+                    &account_uuid,
+                    &account.spn,
+                    account.tenant_id.map(|id| id.to_string())
+                ],
             )
-            .map_err(|e| {
-                self.sqlite_error("delete account_t duplicate", &e)
-            })
+            .map_err(|e| self.sqlite_error("reserve account UID", &e))?;
+        if uid_claimed == 0 {
+            warn!(
+                uid = account.gidnumber,
+                "Account UID belongs to another identity"
+            );
+            return Err(CacheError::UidConflict);
+        }
+
+        // Names and SPNs can be reassigned independently of UID ownership.
+        self.conn
+            .execute(
+                "DELETE FROM account_t WHERE NOT uuid = :uuid AND (name = :name OR spn = :spn)",
+                named_params! {
+                    ":uuid": &account_uuid,
+                    ":name": &account.name,
+                    ":spn": &account.spn,
+                },
+            )
+            .map_err(|e| self.sqlite_error("delete account_t duplicate", &e))
             .map(|_| ())?;
 
         let updated = self.conn.execute(
@@ -1210,6 +1302,10 @@ impl<'a> Drop for DbTxn<'a> {
 }
 
 impl DbReadTxn<'_> {
+    pub(crate) fn uid_conflicts(&self, account: &UserToken) -> Result<bool, CacheError> {
+        self.txn.uid_conflicts(account, false)
+    }
+
     pub fn get_account(&mut self, account_id: &Id) -> Result<Option<(UserToken, u64)>, CacheError> {
         self.txn.get_account(account_id)
     }
@@ -1300,6 +1396,81 @@ mod tests {
         dbtxn.update_account(&test_account(), 300).unwrap();
         dbtxn.commit().unwrap();
         db
+    }
+
+    #[tokio::test]
+    async fn account_uid_ownership_survives_migration_and_cache_eviction() {
+        let file = TestDbFile::new();
+        let db = setup_file_db(&file).await;
+        let mut dbtxn = db.write().await;
+        dbtxn.conn.execute("DROP TABLE account_uid_t", []).unwrap();
+        dbtxn.set_db_version(DBV_MAIN, 2).unwrap();
+        dbtxn.invalidate().unwrap();
+        dbtxn.commit().unwrap();
+
+        let owner = test_account();
+        let mut other = UserToken {
+            uuid: uuid::Uuid::new_v4(),
+            name: "other".to_string(),
+            spn: "other@example.com".to_string(),
+            gidnumber: owner.gidnumber + 1,
+            ..owner.clone()
+        };
+        let mut dbtxn = db.write().await;
+        dbtxn.migrate().unwrap();
+        dbtxn.update_account(&other, 300).unwrap();
+        let other_uid = other.gidnumber;
+        other.gidnumber = owner.gidnumber;
+        assert!(matches!(
+            dbtxn.update_account(&other, 300),
+            Err(CacheError::UidConflict)
+        ));
+        assert_eq!(
+            dbtxn
+                .get_account(&Id::Gid(other_uid))
+                .unwrap()
+                .unwrap()
+                .0
+                .uuid,
+            other.uuid
+        );
+        let (cached, expiry) = dbtxn
+            .get_account(&Id::Gid(owner.gidnumber))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.uuid, owner.uuid);
+        assert_eq!(expiry, 0);
+
+        let mut renamed = owner.clone();
+        renamed.name = "renamed".to_string();
+        renamed.spn = "renamed@example.com".to_string();
+        renamed.gidnumber += 2;
+        dbtxn.update_account(&renamed, 300).unwrap();
+        assert!(dbtxn
+            .get_account(&Id::Gid(owner.gidnumber))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            dbtxn.update_account(&other, 300),
+            Err(CacheError::UidConflict)
+        ));
+        dbtxn.clear().unwrap();
+        dbtxn.commit().unwrap();
+        drop(db);
+
+        let db = Db::new(&file.0).unwrap();
+        let mut dbtxn = db.write().await;
+        dbtxn.migrate().unwrap();
+        let mut other_tenant = owner.clone();
+        other_tenant.tenant_id = Some(uuid::Uuid::new_v4());
+        for conflicting in [&other, &other_tenant] {
+            assert!(matches!(
+                dbtxn.update_account(conflicting, 300),
+                Err(CacheError::UidConflict)
+            ));
+        }
+        dbtxn.update_account(&owner, 300).unwrap();
+        dbtxn.commit().unwrap();
     }
 
     #[tokio::test]
@@ -1410,11 +1581,12 @@ mod tests {
         let key_data = "existing sealed credential".to_string();
         dbtxn.insert_tagged_hsm_key(key_tag, &key_data).unwrap();
         assert_eq!(dbtxn.get_unexpired_accounts(100).unwrap().len(), 2);
+        dbtxn.conn.execute("DROP TABLE account_uid_t", []).unwrap();
         dbtxn.commit().unwrap();
 
         let mut dbtxn = db.write().await;
         dbtxn.migrate().unwrap();
-        assert_eq!(dbtxn.get_db_version(DBV_MAIN), 2);
+        assert_eq!(dbtxn.get_db_version(DBV_MAIN), 3);
         assert!(dbtxn.get_unexpired_accounts(100).unwrap().is_empty());
         for account in [&lookup_only, &authenticated] {
             let (stored, expiry) = dbtxn

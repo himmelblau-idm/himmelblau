@@ -857,7 +857,7 @@ rec {
           }
           {
             name = "blake2";
-            packageId = "blake2";
+            packageId = "blake2 0.10.6";
             usesDefaultFeatures = false;
           }
           {
@@ -900,6 +900,21 @@ rec {
           "Michal 'vorner' Vaner <vorner@vorner.cz>"
         ];
 
+      };
+      "arrayvec" = rec {
+        crateName = "arrayvec";
+        version = "0.7.9";
+        edition = "2018";
+        sha256 = "0pb7z6bfckqqrznj702y32wclzgi591h3bgk7jg3w4kfs07lm9j7";
+        authors = [
+          "bluss"
+        ];
+        features = {
+          "borsh" = [ "dep:borsh" ];
+          "default" = [ "std" ];
+          "serde" = [ "dep:serde" ];
+          "zeroize" = [ "dep:zeroize" ];
+        };
       };
       "asn1-rs" = rec {
         crateName = "asn1-rs";
@@ -2227,7 +2242,7 @@ rec {
         ];
 
       };
-      "blake2" = rec {
+      "blake2 0.10.6" = rec {
         crateName = "blake2";
         version = "0.10.6";
         edition = "2018";
@@ -2254,6 +2269,82 @@ rec {
           "simd_asm" = [ "simd_opt" ];
           "simd_opt" = [ "simd" ];
           "std" = [ "digest/std" ];
+        };
+      };
+      "blake2 0.11.0" = rec {
+        crateName = "blake2";
+        version = "0.11.0";
+        edition = "2024";
+        sha256 = "0vwz8wjm7n94f9nqw6kl1yqxqz5g1z9nlhpqq37qxvilk244spav";
+        authors = [
+          "RustCrypto Developers"
+        ];
+        dependencies = [
+          {
+            name = "digest";
+            packageId = "digest 0.11.3";
+            features = [ "mac" ];
+          }
+        ];
+        devDependencies = [
+          {
+            name = "digest";
+            packageId = "digest 0.11.3";
+            features = [ "dev" ];
+          }
+        ];
+        features = {
+          "alloc" = [ "digest/alloc" ];
+          "default" = [ "alloc" ];
+          "zeroize" = [ "digest/zeroize" ];
+        };
+        resolvedDefaultFeatures = [ "alloc" ];
+      };
+      "blake3" = rec {
+        crateName = "blake3";
+        version = "1.8.9";
+        edition = "2024";
+        sha256 = "1mk4cbarp61njvjbvvvg3sw9jgfz77zp76djzw03v6yxhzl7kzk8";
+        authors = [
+          "Jack O'Connor <oconnor663@gmail.com>"
+          "Samuel Neves"
+        ];
+        dependencies = [
+          {
+            name = "arrayvec";
+            packageId = "arrayvec";
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "cfg-if";
+            packageId = "cfg-if";
+          }
+          {
+            name = "constant_time_eq";
+            packageId = "constant_time_eq 0.6.2";
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "cpufeatures";
+            packageId = "cpufeatures 0.3.0";
+            target = { target, features }: (("x86" == target."arch" or null) || ("x86_64" == target."arch" or null));
+          }
+        ];
+        buildDependencies = [
+          {
+            name = "cc";
+            packageId = "cc";
+          }
+        ];
+        features = {
+          "default" = [ "std" ];
+          "digest" = [ "dep:digest" ];
+          "mmap" = [ "std" "dep:memmap2" ];
+          "rayon" = [ "dep:rayon-core" ];
+          "serde" = [ "dep:serde" ];
+          "std" = [ "constant_time_eq/std" ];
+          "traits-preview" = [ "dep:digest" ];
+          "zeroize" = [ "dep:zeroize" "arrayvec/zeroize" ];
         };
         resolvedDefaultFeatures = [ "std" ];
       };
@@ -3059,7 +3150,7 @@ rec {
         ];
 
       };
-      "chacha20 0.10.2" = rec {
+      "chacha20" = rec {
         crateName = "chacha20";
         version = "0.10.2";
         edition = "2024";
@@ -3073,6 +3164,12 @@ rec {
             packageId = "cfg-if";
           }
           {
+            name = "cipher";
+            packageId = "cipher 0.5.2";
+            optional = true;
+            features = [ "stream-wrapper" ];
+          }
+          {
             name = "cpufeatures";
             packageId = "cpufeatures 0.3.0";
             target = { target, features }: (("x86_64" == target."arch" or null) || ("x86" == target."arch" or null));
@@ -3084,6 +3181,13 @@ rec {
             usesDefaultFeatures = false;
           }
         ];
+        devDependencies = [
+          {
+            name = "cipher";
+            packageId = "cipher 0.5.2";
+            features = [ "dev" ];
+          }
+        ];
         features = {
           "cipher" = [ "dep:cipher" ];
           "default" = [ "cipher" ];
@@ -3092,93 +3196,53 @@ rec {
           "xchacha" = [ "cipher" ];
           "zeroize" = [ "dep:zeroize" ];
         };
-        resolvedDefaultFeatures = [ "rng" ];
-      };
-      "chacha20 0.9.1" = rec {
-        crateName = "chacha20";
-        version = "0.9.1";
-        edition = "2021";
-        sha256 = "0678wipx6kghp71hpzhl2qvx80q7caz3vm8vsvd07b1fpms3yqf3";
-        authors = [
-          "RustCrypto Developers"
-        ];
-        dependencies = [
-          {
-            name = "cfg-if";
-            packageId = "cfg-if";
-          }
-          {
-            name = "cipher";
-            packageId = "cipher 0.4.4";
-          }
-          {
-            name = "cpufeatures";
-            packageId = "cpufeatures 0.2.17";
-            target = { target, features }: (("x86_64" == target."arch" or null) || ("x86" == target."arch" or null));
-          }
-        ];
-        devDependencies = [
-          {
-            name = "cipher";
-            packageId = "cipher 0.4.4";
-            features = [ "dev" ];
-          }
-        ];
-        features = {
-          "std" = [ "cipher/std" ];
-          "zeroize" = [ "cipher/zeroize" ];
-        };
-        resolvedDefaultFeatures = [ "zeroize" ];
+        resolvedDefaultFeatures = [ "cipher" "rng" "xchacha" ];
       };
       "chacha20poly1305" = rec {
         crateName = "chacha20poly1305";
-        version = "0.10.1";
-        edition = "2021";
-        sha256 = "0dfwq9ag7x7lnd0znafpcn8h7k4nfr9gkzm0w7sc1lcj451pkk8h";
+        version = "0.11.0";
+        edition = "2024";
+        sha256 = "1jsiqyx8j1ynwha1hqkxmb7svq3s3dp3y0ld5b4bj9p9872f32cv";
         authors = [
           "RustCrypto Developers"
         ];
         dependencies = [
           {
             name = "aead";
-            packageId = "aead 0.5.2";
+            packageId = "aead 0.6.1";
             usesDefaultFeatures = false;
           }
           {
             name = "chacha20";
-            packageId = "chacha20 0.9.1";
-            features = [ "zeroize" ];
+            packageId = "chacha20";
+            usesDefaultFeatures = false;
+            features = [ "xchacha" ];
           }
           {
             name = "cipher";
-            packageId = "cipher 0.4.4";
+            packageId = "cipher 0.5.2";
           }
           {
             name = "poly1305";
             packageId = "poly1305";
           }
-          {
-            name = "zeroize";
-            packageId = "zeroize";
-            usesDefaultFeatures = false;
-          }
         ];
         devDependencies = [
           {
             name = "aead";
-            packageId = "aead 0.5.2";
+            packageId = "aead 0.6.1";
             usesDefaultFeatures = false;
             features = [ "dev" ];
           }
         ];
         features = {
           "alloc" = [ "aead/alloc" ];
+          "arrayvec" = [ "aead/arrayvec" ];
+          "bytes" = [ "aead/bytes" ];
           "default" = [ "alloc" "getrandom" ];
-          "getrandom" = [ "aead/getrandom" "rand_core" ];
-          "heapless" = [ "aead/heapless" ];
+          "getrandom" = [ "aead/getrandom" ];
           "rand_core" = [ "aead/rand_core" ];
-          "std" = [ "aead/std" "alloc" ];
-          "stream" = [ "aead/stream" ];
+          "zeroize" = [ "dep:zeroize" "chacha20/zeroize" ];
         };
       };
       "chrono" = rec {
@@ -3225,12 +3289,6 @@ rec {
             name = "inout";
             packageId = "inout 0.1.4";
           }
-          {
-            name = "zeroize";
-            packageId = "zeroize";
-            optional = true;
-            usesDefaultFeatures = false;
-          }
         ];
         features = {
           "blobby" = [ "dep:blobby" ];
@@ -3240,7 +3298,7 @@ rec {
           "std" = [ "alloc" "crypto-common/std" "inout/std" ];
           "zeroize" = [ "dep:zeroize" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "block-padding" "zeroize" ];
+        resolvedDefaultFeatures = [ "alloc" "block-padding" ];
       };
       "cipher 0.5.2" = rec {
         crateName = "cipher";
@@ -3783,7 +3841,7 @@ rec {
         };
         resolvedDefaultFeatures = [ "db" "std" ];
       };
-      "constant_time_eq" = rec {
+      "constant_time_eq 0.3.1" = rec {
         crateName = "constant_time_eq";
         version = "0.3.1";
         edition = "2021";
@@ -3793,6 +3851,25 @@ rec {
         ];
         features = {
         };
+      };
+      "constant_time_eq 0.6.2" = rec {
+        crateName = "constant_time_eq";
+        version = "0.6.2";
+        edition = "2021";
+        sha256 = "1dspvd3vvml6bff86h3gmagrf55lk3v4fvc1nx045647w0fpykhl";
+        authors = [
+          "Cesar Eduardo Barros <cesarb@cesarb.eti.br>"
+        ];
+        buildDependencies = [
+          {
+            name = "rustversion";
+            packageId = "rustversion";
+          }
+        ];
+        features = {
+          "default" = [ "std" ];
+        };
+        resolvedDefaultFeatures = [ "std" ];
       };
       "cookie" = rec {
         crateName = "cookie";
@@ -14785,9 +14862,9 @@ rec {
       };
       "pin-project-lite" = rec {
         crateName = "pin-project-lite";
-        version = "0.2.16";
+        version = "0.2.19";
         edition = "2018";
-        sha256 = "16wzc7z7dfkf9bmjin22f5282783f6mdksnr0nv0j5ym5f9gyg1v";
+        sha256 = "1zhg936sbx39c5mxhs1y9b2xdg3wd2bfxmzzyb9and0v0bawh87i";
         libName = "pin_project_lite";
 
       };
@@ -15143,30 +15220,24 @@ rec {
       };
       "poly1305" = rec {
         crateName = "poly1305";
-        version = "0.8.0";
-        edition = "2021";
-        sha256 = "1grs77skh7d8vi61ji44i8gpzs3r9x7vay50i6cg8baxfa8bsnc1";
+        version = "0.9.1";
+        edition = "2024";
+        sha256 = "0k4h0b52w29bhm337riz68aqln9dg6s6xpy3qwji814pn9rh0bbf";
         authors = [
           "RustCrypto Developers"
         ];
         dependencies = [
           {
             name = "cpufeatures";
-            packageId = "cpufeatures 0.2.17";
+            packageId = "cpufeatures 0.3.0";
             target = { target, features }: (("x86_64" == target."arch" or null) || ("x86" == target."arch" or null));
           }
           {
-            name = "opaque-debug";
-            packageId = "opaque-debug";
-          }
-          {
             name = "universal-hash";
-            packageId = "universal-hash 0.5.1";
-            usesDefaultFeatures = false;
+            packageId = "universal-hash 0.6.1";
           }
         ];
         features = {
-          "std" = [ "universal-hash/std" ];
           "zeroize" = [ "dep:zeroize" ];
         };
       };
@@ -15802,7 +15873,7 @@ rec {
         dependencies = [
           {
             name = "chacha20";
-            packageId = "chacha20 0.10.2";
+            packageId = "chacha20";
             optional = true;
             usesDefaultFeatures = false;
             features = [ "rng" ];
@@ -18350,9 +18421,9 @@ rec {
       };
       "serde_json" = rec {
         crateName = "serde_json";
-        version = "1.0.154";
+        version = "1.0.157";
         edition = "2021";
-        sha256 = "1mjby21g8fxhrsfp73yz8wg6n2f4h23ah0nczds409l53f5wrsg7";
+        sha256 = "1k5rgrb1glikgq6gqn0lb9zgmj6v6gc1wp5px74xyn2bhpbhgg6y";
         dependencies = [
           {
             name = "itoa";
@@ -19251,9 +19322,9 @@ rec {
       };
       "snow" = rec {
         crateName = "snow";
-        version = "0.10.0";
+        version = "0.10.3";
         edition = "2024";
-        sha256 = "10ids1m6vyv04m1n9j963r6476h0hgvjri2bhkvqrzsarin516sr";
+        sha256 = "0by480nf6rqyxalgzcggb3gmdj3ip2j5ic2jpzx9mply9m2jzp4w";
         authors = [
           "Jake McGinty <me@jakebot.org>"
           "trevp"
@@ -19261,14 +19332,20 @@ rec {
         dependencies = [
           {
             name = "aes-gcm";
-            packageId = "aes-gcm 0.10.3";
+            packageId = "aes-gcm 0.11.1";
             optional = true;
             usesDefaultFeatures = false;
             features = [ "aes" ];
           }
           {
             name = "blake2";
-            packageId = "blake2";
+            packageId = "blake2 0.11.0";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "blake3";
+            packageId = "blake3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -19280,19 +19357,20 @@ rec {
           }
           {
             name = "curve25519-dalek";
-            packageId = "curve25519-dalek 4.1.3";
+            packageId = "curve25519-dalek 5.1.0";
             optional = true;
             usesDefaultFeatures = false;
           }
           {
             name = "getrandom";
-            packageId = "getrandom 0.3.3";
+            packageId = "getrandom 0.4.3";
             optional = true;
           }
           {
             name = "p256";
-            packageId = "p256 0.13.2";
+            packageId = "p256 0.14.0";
             optional = true;
+            usesDefaultFeatures = false;
             features = [ "ecdh" ];
           }
           {
@@ -19302,7 +19380,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.10.9";
+            packageId = "sha2 0.11.1";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -19321,23 +19399,25 @@ rec {
         features = {
           "aes-gcm" = [ "dep:aes-gcm" ];
           "blake2" = [ "dep:blake2" ];
+          "blake3" = [ "dep:blake3" ];
           "chacha20poly1305" = [ "dep:chacha20poly1305" ];
           "curve25519-dalek" = [ "dep:curve25519-dalek" ];
           "default" = [ "default-resolver" "default-resolver-crypto" "std" ];
           "default-resolver-crypto" = [ "use-aes-gcm" "use-chacha20poly1305" "use-blake2" "use-sha2" "use-curve25519" "use-getrandom" ];
           "getrandom" = [ "dep:getrandom" ];
-          "nightly" = [ "blake2/simd_opt" "subtle/nightly" ];
+          "nightly" = [ "subtle/nightly" ];
           "p256" = [ "dep:p256" ];
           "pqclean_kyber1024" = [ "use-pqcrypto-kyber1024" ];
           "pqcrypto-kyber" = [ "dep:pqcrypto-kyber" ];
           "pqcrypto-traits" = [ "dep:pqcrypto-traits" ];
           "ring" = [ "dep:ring" ];
-          "ring-accelerated" = [ "ring-resolver" "default-resolver" "std" ];
-          "ring-resolver" = [ "ring" "std" ];
+          "ring-accelerated" = [ "ring-resolver" "default-resolver" "use-blake2" "use-curve25519" ];
+          "ring-resolver" = [ "ring" ];
           "sha2" = [ "dep:sha2" ];
-          "std" = [ "getrandom/std" "subtle/std" "ring/std" "blake2/std" "sha2/std" ];
+          "std" = [ "getrandom?/std" "subtle/std" "ring?/std" "blake2?/alloc" "blake3?/std" "p256?/std" "sha2?/alloc" ];
           "use-aes-gcm" = [ "aes-gcm" "default-resolver" ];
           "use-blake2" = [ "blake2" "default-resolver" ];
+          "use-blake3" = [ "blake3" "default-resolver" ];
           "use-chacha20poly1305" = [ "chacha20poly1305" "default-resolver" ];
           "use-curve25519" = [ "curve25519-dalek" "default-resolver" ];
           "use-getrandom" = [ "getrandom" "default-resolver" ];
@@ -19347,7 +19427,7 @@ rec {
           "use-xchacha20poly1305" = [ "chacha20poly1305" "default-resolver" ];
           "xchachapoly" = [ "use-xchacha20poly1305" ];
         };
-        resolvedDefaultFeatures = [ "aes-gcm" "blake2" "chacha20poly1305" "curve25519-dalek" "default" "default-resolver" "default-resolver-crypto" "getrandom" "p256" "ring" "sha2" "std" "use-aes-gcm" "use-blake2" "use-chacha20poly1305" "use-curve25519" "use-getrandom" "use-p256" "use-sha2" ];
+        resolvedDefaultFeatures = [ "aes-gcm" "blake2" "chacha20poly1305" "curve25519-dalek" "default" "default-resolver" "default-resolver-crypto" "getrandom" "p256" "sha2" "std" "use-aes-gcm" "use-blake2" "use-chacha20poly1305" "use-curve25519" "use-getrandom" "use-p256" "use-sha2" ];
       };
       "socket2 0.5.9" = rec {
         crateName = "socket2";
@@ -20939,7 +21019,7 @@ rec {
           }
           {
             name = "constant_time_eq";
-            packageId = "constant_time_eq";
+            packageId = "constant_time_eq 0.3.1";
           }
           {
             name = "hmac";
