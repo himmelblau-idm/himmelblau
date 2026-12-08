@@ -277,6 +277,10 @@ test('Cursor recognizes the No blocking issues verdict used on PR #2090', () => 
     'There are blocking issues.\n\n> No blocking issues.',
     'No blocking issues with the tests, but the implementation needs changes.',
     'No blocking issues; do not merge until the implementation is corrected.',
+    'No blocking issues.\n\nActually: BLOCKING data loss.',
+    'No blocking issues.\n\n### **Blocking findings**\n1. Data loss.',
+    'No blocking issues.\n\n- **Blocker:** data loss.',
+    '**Blocking**\n\nData loss.\n\nNo changes requested.',
   ]) {
     assert.equal(evaluate({ ...s, reviews: [{ ...cursor, body: header + text }] }).eligible, false);
   }
@@ -294,13 +298,54 @@ test('latest AI review is selected by submission time before checking the head o
   assert.ok(blocked.reasons.includes('An authorized reviewer still requests changes.'));
   assert.equal(blocked.eligible, false);
 
-  const fresh = { ...clear, id: 4, submitted_at: '2026-12-03T10:00:00Z' };
+  const fresh = { ...clear, id: 4, submitted_at: '2026-12-03T10:00:00Z',
+    body: clear.body.replace('No blocking issues.', 'No blocking issues; this addresses the points from my previous review.') };
   assert.deepEqual(evaluate({ ...s, reviews: [...s.reviews, fresh] }).reviewers,
     ['human:maintainer', 'ai:cursor']);
   assert.equal(evaluate({ ...s, reviews: [...s.reviews, fresh] }).eligible, true);
   assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, commit_id: OLD }] }).reviewers, []);
   assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, state: 'DISMISSED' }] }).reviewers, []);
   assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, state: 'PENDING' }] }).reviewers, ['ai:cursor']);
+});
+test('a bot change request stays active until a review explicitly clears it', () => {
+  const header = '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
+    + 'RUN_ID: bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771 -->\n';
+  const request = review('cursor[bot]', {
+    id: 2, user: bot('cursor[bot]'), state: 'CHANGES_REQUESTED', body: header + 'Still blocking: data loss.',
+  });
+  const followup = { ...request, id: 3, state: 'COMMENTED' };
+  const resolved = header + 'No blocking issues; this addresses the points from my previous review.';
+  const s = snapshot();
+  for (const changes of [
+    { body: header + 'Still blocking: data loss.' },
+    { body: header + 'Still blocking: data loss.', commit_id: OLD },
+    { body: header + 'No blocking issues.' },
+    { body: resolved, commit_id: OLD },
+    { body: resolved + '\n\nActually: BLOCKING data loss.' },
+    { state: 'APPROVED', commit_id: OLD },
+    { state: 'PENDING', body: resolved },
+  ]) {
+    const result = evaluate({ ...s, reviews: [...s.reviews, request, { ...followup, ...changes }] });
+    assert.equal(result.eligible, false, JSON.stringify(changes));
+    assert.deepEqual(result.reviewers, ['human:maintainer']);
+    assert.ok(result.reasons.includes('An authorized reviewer still requests changes.'));
+  }
+  for (const changes of [
+    { body: resolved },
+    { state: 'APPROVED' },
+    { state: 'DISMISSED' },
+  ]) {
+    assert.equal(evaluate({ ...s, reviews: [...s.reviews, request, { ...followup, ...changes }] }).eligible,
+      true, JSON.stringify(changes));
+  }
+});
+test('a neutral follow-up leaves another AI provider’s change request active', () => {
+  const request = codexReview({ id: 2, state: 'CHANGES_REQUESTED' });
+  const comment = codexReview({ id: 3, body: 'Still looking into this.' });
+  const s = snapshot();
+  const result = evaluate({ ...s, reviews: [...s.reviews, request, comment] });
+  assert.equal(result.eligible, false);
+  assert.ok(result.reasons.includes('An authorized reviewer still requests changes.'));
 });
 test('mandatory CI must exist and succeed from the Actions app', () => {
   const checks = REQUIRED_CI.map(name => check(name));

@@ -12,6 +12,8 @@ const AI = new Map([
 ]);
 const DELEGATED = /^<!-- review-policy:ai:(coderabbit|copilot|codex) -->\s*$/m;
 const CURSOR_AUTOMATION = /^(?:<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db \| RUN_ID: bc-[a-f0-9-]+ -->\r?\n)+/;
+const CURSOR_REREVIEW_INTRO = /^Re-review of head \x60[a-f0-9]{7,40}\x60(?: \([^\r\n)]+\))?\.[ \t]+/;
+const CURSOR_RESOLVED = 'No blocking issues; this addresses the points from my previous review.';
 
 // These rules come from trusted main, never the candidate PR. Test both
 // names of a rename so moving code cannot shed its review requirement.
@@ -240,6 +242,17 @@ function botReviewProvider(review) {
   return provider;
 }
 
+function cursorReportsBlockers(summary) {
+  return summary.split(/\r?\n/).some(line => {
+    const text = line.trim().replace(/^(?:(?:#{1,6}|[-+*]|\d+[.)])[ \t]+)+/, '').replace(/\*\*|__/g, '');
+    return /^(?:actually:[ \t]*)?(?:still[ \t]+)?(?:blockers?\b|blocking\b|must fix\b|changes requested\b)/i.test(text);
+  });
+}
+
+function cursorOpening(body) {
+  return body.replace(CURSOR_AUTOMATION, '').split(/\r?\n\r?\n/, 1)[0].trim().replace(CURSOR_REREVIEW_INTRO, '');
+}
+
 function cleanBotReview(review, checks, comments, sha) {
   const provider = botReviewProvider(review);
   if (!provider || review.commit_id !== sha) return null;
@@ -270,11 +283,12 @@ function cleanBotReview(review, checks, comments, sha) {
   if (provider === 'cursor') {
     // Cursor also submits positive verdicts as COMMENTED reviews, with optional
     // non-blocking notes. Its re-reviews can put the verdict in the opening.
+    if (review.state === 'APPROVED') return provider;
     const summary = body.split(/\r?\n\r?\n<div>/)[0].trimEnd();
-    const opening = summary.replace(CURSOR_AUTOMATION, '').split(/\r?\n\r?\n/, 1)[0].trim();
-    return review.state === 'APPROVED'
-      || /(?:^|\r?\n\r?\n)(?:No changes requested\.(?:[ \t]+Please [^\r\n]+)?|No blocking issues\.?)$/.test(summary)
-      || /^(?:Re-review of head \x60[a-f0-9]{7,40}\x60(?: \([^\r\n)]+\))?\.[ \t]+)?No blocking issues(?:\.|; this addresses the points from my previous review\.)?$/.test(opening)
+    if (cursorReportsBlockers(summary)) return null;
+    const opening = cursorOpening(summary);
+    return /(?:^|\r?\n\r?\n)(?:No changes requested\.(?:[ \t]+Please [^\r\n]+)?|No blocking issues\.?)$/.test(summary)
+      || /^No blocking issues\.?$/.test(opening) || opening === CURSOR_RESOLVED
       ? provider : null;
   }
   // A formal Codex review is commit-bound. Reactions on a PR are not and
@@ -296,19 +310,34 @@ function cleanCodexComment(comments, reviews, sha) {
     && Date.parse(r.submitted_at) > Date.parse(latest.updated_at || latest.created_at));
 }
 
+function botChangeDecision(review, checks, comments, sha) {
+  if (['CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) return true;
+  if (review.commit_id !== sha) return false;
+  if (review.state === 'APPROVED') return true;
+  // A fresh general all-clear can still leave the earlier formal request open.
+  const body = review.body || '';
+  const confirmsResolution = /^Previous blockers (?:are|have been) resolved\.?[ \t]*\r?$/im.test(body)
+    || (botReviewProvider(review) === 'cursor' && cursorOpening(body) === CURSOR_RESOLVED);
+  return confirmsResolution && Boolean(cleanBotReview(review, checks, comments, sha));
+}
+
 function evaluate({ pr, authorCanWrite, permissions, reviews, threads, checks, comments, files, tested = null }) {
   const reasons = [];
   if (pr.base.ref !== 'main') return { eligible: false, reasons: ['Only main is eligible.'] };
   if (pr.state !== 'open' || pr.draft) reasons.push('PR must be open and ready for review.');
   if (threads.some(t => !t.isResolved)) reasons.push('Unresolved review threads remain (including outdated threads).');
-  // Human decisions persist across comments. Bots can give a new verdict in
-  // a COMMENTED review, so choose their latest submitted review before
-  // checking the head or the verdict. Review IDs reflect creation order.
+  // Human decisions persist across comments.
   const decisions = latestBy(reviews.filter(r => r.user.type === 'User'
     && permissions[r.user.login] && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)), r => r.user.login);
-  const latestBotReviews = latestBy(reviews.filter(r => r.state !== 'PENDING' && botReviewProvider(r)),
-    r => r.user.login, r => Date.parse(r.submitted_at) || 0);
-  if ([...decisions, ...latestBotReviews].some(r => r.state === 'CHANGES_REQUESTED')) {
+  const botReviews = reviews.filter(r => r.state !== 'PENDING' && botReviewProvider(r));
+  // Use submission time for bot reviews; review IDs reflect creation order.
+  const byLogin = r => r.user.login;
+  const submittedAt = r => Date.parse(r.submitted_at) || 0;
+  const latestBotReviews = latestBy(botReviews, byLogin, submittedAt);
+  const botDecisions = latestBy(botReviews.filter(r => botChangeDecision(r, checks, comments, pr.head.sha)),
+    byLogin, submittedAt);
+  const blockedBots = new Set(botDecisions.filter(r => r.state === 'CHANGES_REQUESTED').map(byLogin));
+  if (blockedBots.size || decisions.some(r => r.state === 'CHANGES_REQUESTED')) {
     reasons.push('An authorized reviewer still requests changes.');
   }
   const votes = new Map();
@@ -320,9 +349,12 @@ function evaluate({ pr, authorCanWrite, permissions, reviews, threads, checks, c
   }
   for (const review of latestBotReviews) {
     const clean = cleanBotReview(review, checks, comments, pr.head.sha);
-    if (clean && review.user.login !== pr.user.login) votes.set(`ai:${clean}`, 'ai');
+    if (clean && review.user.login !== pr.user.login && !blockedBots.has(review.user.login)) {
+      votes.set(`ai:${clean}`, 'ai');
+    }
   }
-  if (pr.user.login !== 'chatgpt-codex-connector[bot]' && cleanCodexComment(comments, latestBotReviews, pr.head.sha)) {
+  const codex = 'chatgpt-codex-connector[bot]';
+  if (pr.user.login !== codex && !blockedBots.has(codex) && cleanCodexComment(comments, latestBotReviews, pr.head.sha)) {
     votes.set('ai:codex', 'ai');
   }
   const humanCount = [...votes.values()].filter(v => v === 'human').length;
