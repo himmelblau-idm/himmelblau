@@ -93,7 +93,7 @@ fn compliance_unit(
             ("ProtectKernelModules", true.into()),
             ("ProtectControlGroups", true.into()),
             ("MemoryDenyWriteExecute", true.into()),
-            // The policy cache is packaged as mode 0600, so loading the script needs search bypass.
+            // A custom policy cache path may have restricted traversal permissions.
             ("CapabilityBoundingSet", CAP_DAC_READ_SEARCH_MASK.into()),
             (
                 "InaccessiblePaths",
@@ -128,7 +128,6 @@ fn prepare_script(script: &[u8], directory: &Path) -> Result<(TempPath, bool, Ve
     };
 
     // The tasks daemon has PrivateTmp: the new unit cannot see its /tmp.
-    std::fs::create_dir_all(directory).context("Failed to create policy script directory")?;
     let mut file = NamedTempFile::new_in(directory).context("Failed to create temp file")?;
     file.write_all(&contents)
         .context("Failed to write script")?;
@@ -142,6 +141,7 @@ fn prepare_script(script: &[u8], directory: &Path) -> Result<(TempPath, bool, Ve
 
 async fn execute_script(script: Vec<u8>, directory: PathBuf, policy_id: &str) -> Result<String> {
     let _guard = COMPLIANCE_UNIT_LOCK.lock().await;
+    crate::script_cache::ensure_directory(&directory, true).await?;
     let systemd = Systemd::default();
     let version = systemd.version().await?;
     let (temp_path, has_shebang, contents) =

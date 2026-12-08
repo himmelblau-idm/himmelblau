@@ -16,6 +16,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 use crate::cse::CSE;
+use crate::script_cache::{ensure_directory, read_definition};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
@@ -23,6 +24,7 @@ use base64::Engine;
 use himmelblau::intune::{ComplianceState, IntuneStatus, PolicyStatus};
 use himmelblau_unix_common::{
     config::HimmelblauConfig,
+    constants::LEGACY_POLICIES_DB_DIR,
     systemd_api::{Systemd, TransientUnit, UnitManager, Variant},
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,9 @@ use tokio::fs;
 use tokio::process::Command;
 use tracing::{debug, error};
 
+const POLICY_UNIT_PREFIX: &str = "himmelblaud-policy@";
+const LEGACY_CACHE_DIRECTORY: &str = "himmelblau-policies";
+
 fn policy_unit_name(policy_id: &str) -> Result<String> {
     if policy_id.is_empty()
         || policy_id.len() > 200
@@ -46,7 +51,7 @@ fn policy_unit_name(policy_id: &str) -> Result<String> {
     {
         bail!("Invalid Intune policy ID: {:?}", policy_id);
     }
-    Ok(format!("himmelblaud-policy@{}", policy_id))
+    Ok(format!("{POLICY_UNIT_PREFIX}{policy_id}"))
 }
 
 fn calendar_schedule(frequency: &str) -> Result<&'static str> {
@@ -166,20 +171,17 @@ impl ScriptPolicy {
     }
 
     async fn load(path: &Path) -> Result<Option<Self>> {
-        match fs::read_to_string(path).await {
-            Ok(data) => {
-                let policy: Self = serde_json::from_str(&data)?;
-                policy.validate()?;
-                Ok(Some(policy))
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).with_context(|| format!("Failed to read {}", path.display())),
-        }
+        let Some(data) = read_definition(path).await? else {
+            return Ok(None);
+        };
+        let policy: Self = serde_json::from_str(&data)?;
+        policy.validate()?;
+        Ok(Some(policy))
     }
 
     async fn save(&self, cache_dir: &Path) -> Result<()> {
         self.validate()?;
-        fs::create_dir_all(cache_dir).await?;
+        ensure_directory(cache_dir, true).await?;
         write_atomic(
             &self.definition_path(cache_dir),
             &serde_json::to_string(self)?,
@@ -191,7 +193,7 @@ impl ScriptPolicy {
     async fn materialize(&self, cache_dir: &Path) -> Result<()> {
         self.validate()?;
         let script_dir = cache_dir.join("bin");
-        fs::create_dir_all(&script_dir).await?;
+        ensure_directory(&script_dir, true).await?;
         let script_path = script_dir.join(format!("policy_{}_script.sh", self.policy_id));
         write_atomic(&script_path, &self.script, 0o755).await?;
         write_atomic(
@@ -273,7 +275,6 @@ fn policy_units(
                 ("Type", "oneshot".into()),
                 ("User", policy.execution_uid.to_string().into()),
                 ("WorkingDirectory", "~".into()),
-                ("CacheDirectory", Variant::new(vec!["himmelblau-policies"])),
                 ("TimeoutStartUSec", u64::MAX.into()),
                 ("KillMode", "control-group".into()),
                 ("Environment", Variant::new(vec![format!("PATH={}", path)])),
@@ -310,11 +311,12 @@ async fn restore_policies(
     legacy_cron_dir: &Path,
     systemd: &dyn UnitManager,
 ) -> Result<()> {
-    let mut entries = match fs::read_dir(cache_dir).await {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).context("Failed to read configuration policy definitions"),
-    };
+    if !ensure_directory(cache_dir, false).await? {
+        return Ok(());
+    }
+    let mut entries = fs::read_dir(cache_dir)
+        .await
+        .context("Failed to read configuration policy definitions")?;
     let mut failures = 0;
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name();
@@ -326,9 +328,6 @@ async fn restore_policies(
         }
         let path = entry.path();
         let result = async {
-            if !entry.file_type().await?.is_file() {
-                bail!("Policy definition is not a regular file");
-            }
             let policy = ScriptPolicy::load(&path)
                 .await?
                 .context("Policy definition disappeared during startup")?;
@@ -351,6 +350,65 @@ async fn restore_policies(
     Ok(())
 }
 
+async fn retire_legacy_policies(systemd: &dyn UnitManager) -> Result<()> {
+    let pattern = format!("{POLICY_UNIT_PREFIX}*.service");
+    for service in systemd
+        .services_with_cache_directory(&pattern, LEGACY_CACHE_DIRECTORY)
+        .await?
+    {
+        if let Some(unit) = service.strip_suffix(".service") {
+            retire_policy(systemd, unit).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn remove_legacy_cached_cron_jobs(cron_dir: &Path) -> Result<()> {
+    let mut entries = match fs::read_dir(cron_dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("Failed to inspect legacy policy cron jobs"),
+    };
+    let legacy_scripts = Path::new(LEGACY_POLICIES_DB_DIR).join("bin");
+    while let Some(entry) = entries.next_entry().await? {
+        let file_name = entry.file_name();
+        let Some(id) = file_name
+            .to_str()
+            .and_then(|name| name.strip_prefix("policy_"))
+        else {
+            continue;
+        };
+        if policy_unit_name(id).is_err() || !entry.file_type().await?.is_file() {
+            continue;
+        }
+        let wrapper = legacy_scripts.join(format!("policy_{id}_wrapper.sh"));
+        let path = entry.path();
+        let contents = match fs::read_to_string(&path).await {
+            Ok(contents) => contents,
+            Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::NotFound) => continue,
+            Err(e) => return Err(e).with_context(|| format!("Reading {}", path.display())),
+        };
+        // The old scheduler wrote a single cron entry pointing directly to this wrapper.
+        if contents.lines().any(|line| {
+            line.split_whitespace()
+                .nth(6)
+                .is_some_and(|command| Path::new(command) == wrapper)
+        }) {
+            remove_if_exists(&path).await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn retire_legacy_configuration_policy_schedules() -> Result<()> {
+    retire_legacy_policies(&Systemd::default()).await?;
+    match fs::symlink_metadata(LEGACY_POLICIES_DB_DIR).await {
+        Ok(_) => remove_legacy_cached_cron_jobs(Path::new("/etc/cron.d")).await,
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).context("Failed to inspect legacy policy cache"),
+    }
+}
+
 pub async fn restore_configuration_policies(config: &HimmelblauConfig) -> Result<()> {
     restore_policies(
         Path::new(&config.get_policies_db_path()),
@@ -368,11 +426,10 @@ pub struct PolicyCache {
 
 impl PolicyCache {
     /// Loads the cache from the given file path. If the file does not exist, returns an empty cache.
-    pub async fn load(path: &PathBuf) -> Result<Self> {
-        match fs::read_to_string(path).await {
-            Ok(data) => Ok(serde_json::from_str(&data)?),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(PolicyCache::default()),
-            Err(e) => Err(e.into()),
+    pub async fn load(path: &Path) -> Result<Self> {
+        match read_definition(path).await? {
+            Some(data) => Ok(serde_json::from_str(&data)?),
+            None => Ok(PolicyCache::default()),
         }
     }
 
@@ -413,7 +470,8 @@ impl CSE for ScriptsCSE {
 
     async fn process_group_policy(&self, policies: &mut IntuneStatus) -> Result<bool> {
         let cache_dir = PathBuf::from(self.config.get_policies_db_path());
-        fs::create_dir_all(&cache_dir).await?;
+        ensure_directory(&cache_dir, true).await?;
+        ensure_directory(&cache_dir.join("bin"), false).await?;
         let systemd = Systemd::default();
         // Generate the persistent cache path.
         let cache_path_str = self
@@ -488,7 +546,7 @@ impl CSE for ScriptsCSE {
                         cache.update_for_user(&self.username, tracked_policy_ids.clone());
                         cache.save(&cache_path).await?;
                     }
-                    self.apply_policy(policy, &systemd).await
+                    self.apply_policy(policy, &cache_dir, &systemd).await
                 }
                 .await;
                 if let Err(e) = result {
@@ -539,6 +597,7 @@ impl ScriptsCSE {
     async fn apply_policy(
         &self,
         policy: &mut PolicyStatus,
+        cache_dir: &Path,
         systemd: &dyn UnitManager,
     ) -> Result<()> {
         let unit = policy_unit_name(&policy.policy_id)?;
@@ -597,8 +656,7 @@ impl ScriptsCSE {
             script: String::from_utf8(script_bytes).context("Failed to convert script to UTF-8")?,
         };
         definition.validate()?;
-        let cache_dir = PathBuf::from(self.config.get_policies_db_path());
-        let previous = ScriptPolicy::load(&definition.definition_path(&cache_dir)).await?;
+        let previous = ScriptPolicy::load(&definition.definition_path(cache_dir)).await?;
         let replace_units = match previous {
             Some(previous) => definition.unit_settings_changed(&previous),
             None => true,
@@ -606,14 +664,14 @@ impl ScriptsCSE {
         if replace_units {
             retire_policy(systemd, &unit).await?;
         }
-        definition.save(&cache_dir).await?;
+        definition.save(cache_dir).await?;
         remove_if_exists(Path::new(&format!(
             "/etc/cron.d/policy_{}",
             policy.policy_id
         )))
         .await?;
-        definition.materialize(&cache_dir).await?;
-        ensure_policy(systemd, &definition, &cache_dir).await?;
+        definition.materialize(cache_dir).await?;
+        ensure_policy(systemd, &definition, cache_dir).await?;
 
         for detail in &mut policy.details {
             if matches!(
@@ -647,6 +705,7 @@ mod tests {
     #[derive(Default)]
     struct FakeState {
         units: HashSet<String>,
+        legacy_services: Vec<String>,
         starts: Vec<(TransientUnit, Vec<TransientUnit>)>,
         stops: Vec<String>,
         fail_query: bool,
@@ -659,6 +718,16 @@ mod tests {
 
     #[async_trait]
     impl UnitManager for FakeSystemd {
+        async fn services_with_cache_directory(
+            &self,
+            pattern: &str,
+            directory: &str,
+        ) -> Result<Vec<String>> {
+            assert_eq!(pattern, "himmelblaud-policy@*.service");
+            assert_eq!(directory, "himmelblau-policies");
+            Ok(self.state.lock().unwrap().legacy_services.clone())
+        }
+
         async fn unit_exists(&self, name: &str) -> Result<bool> {
             let state = self.state.lock().unwrap();
             if state.fail_query {
@@ -775,16 +844,21 @@ mod tests {
             u64::try_from(property(service, "TimeoutStartUSec")).unwrap(),
             u64::MAX
         );
-        let directories: Vec<String> = property(service, "CacheDirectory")
-            .try_clone()
-            .unwrap()
-            .downcast()
-            .unwrap();
-        assert_eq!(directories, ["himmelblau-policies"]);
         assert!(!service.properties.iter().any(|(name, _)| matches!(
             *name,
-            "RuntimeDirectory" | "RuntimeDirectoryMode" | "BindPaths" | "BindReadOnlyPaths"
+            "CacheDirectory"
+                | "RuntimeDirectory"
+                | "RuntimeDirectoryMode"
+                | "BindPaths"
+                | "BindReadOnlyPaths"
         )));
+        let mut root_policy = policy();
+        root_policy.execution_uid = 0;
+        let (_, root_auxiliary) = policy_units(&root_policy, cache_dir, true).unwrap();
+        assert!(!root_auxiliary[0]
+            .properties
+            .iter()
+            .any(|(name, _)| *name == "CacheDirectory"));
         let commands: Vec<(String, Vec<String>, bool)> = property(service, "ExecStart")
             .try_clone()
             .unwrap()
@@ -799,6 +873,113 @@ mod tests {
         let (timer, auxiliary) = policy_units(&policy(), cache_dir, false).unwrap();
         assert_eq!(timer.name, "himmelblaud-policy@test.timer");
         assert!(auxiliary.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retires_legacy_units_even_without_a_cached_definition() {
+        let systemd = FakeSystemd::default();
+        {
+            let mut state = systemd.state.lock().unwrap();
+            state.units.extend(
+                [
+                    "himmelblaud-policy@legacy.timer",
+                    "himmelblaud-policy@legacy.service",
+                    "himmelblaud-policy@current.service",
+                ]
+                .map(str::to_owned),
+            );
+            state
+                .legacy_services
+                .push("himmelblaud-policy@legacy.service".to_owned());
+        }
+
+        retire_legacy_policies(&systemd).await.unwrap();
+
+        let state = systemd.state.lock().unwrap();
+        assert_eq!(
+            state.stops,
+            [
+                "himmelblaud-policy@legacy.timer",
+                "himmelblaud-policy@legacy.service"
+            ]
+        );
+        assert!(state.units.contains("himmelblaud-policy@current.service"));
+        assert!(state.starts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retires_cron_jobs_that_execute_wrappers_from_the_old_cache() {
+        let cron = tempdir().unwrap();
+        let legacy = cron.path().join("policy_legacy");
+        let other = cron.path().join("policy_other");
+        fs::write(
+            &legacy,
+            format!("0 * * * * root {LEGACY_POLICIES_DB_DIR}/bin/policy_legacy_wrapper.sh\n"),
+        )
+        .await
+        .unwrap();
+        fs::write(
+            &other,
+            "0 * * * * root /usr/local/bin/policy_other_wrapper.sh\n",
+        )
+        .await
+        .unwrap();
+
+        remove_legacy_cached_cron_jobs(cron.path()).await.unwrap();
+        assert!(!legacy.exists());
+        assert!(other.exists());
+    }
+
+    #[tokio::test]
+    async fn startup_rejects_writable_cache_directories_and_symlinks() {
+        let root = tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let cron = root.path().join("cron");
+        policy().save(&cache).await.unwrap();
+        let systemd = FakeSystemd::default();
+        let link = root.path().join("link");
+        fs::symlink(&cache, &link).await.unwrap();
+        assert!(restore_policies(&link.join("."), &cron, &systemd)
+            .await
+            .is_err());
+
+        fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o775))
+            .await
+            .unwrap();
+        assert!(restore_policies(&cache, &cron, &systemd).await.is_err());
+
+        fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        fs::symlink(root.path(), cache.join("bin")).await.unwrap();
+        assert!(restore_policies(&cache, &cron, &systemd).await.is_err());
+        assert!(systemd.state.lock().unwrap().starts.is_empty());
+        assert!(!root.path().join("policy_test_wrapper.sh").exists());
+    }
+
+    #[tokio::test]
+    async fn startup_rejects_writable_and_symlinked_definitions() {
+        let root = tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let cron = root.path().join("cron");
+        let policy = policy();
+        policy.save(&cache).await.unwrap();
+        let definition = policy.definition_path(&cache);
+        let systemd = FakeSystemd::default();
+
+        fs::set_permissions(&definition, std::fs::Permissions::from_mode(0o666))
+            .await
+            .unwrap();
+        assert!(restore_policies(&cache, &cron, &systemd).await.is_err());
+
+        let target = root.path().join("definition");
+        fs::rename(&definition, &target).await.unwrap();
+        fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+            .await
+            .unwrap();
+        fs::symlink(&target, &definition).await.unwrap();
+        assert!(restore_policies(&cache, &cron, &systemd).await.is_err());
+        assert!(systemd.state.lock().unwrap().starts.is_empty());
     }
 
     #[tokio::test]
