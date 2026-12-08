@@ -1,17 +1,17 @@
 ---
 name: NixOS
+on:
+  push:
+    branches: [stable-2.x]
+
 permissions:
   contents: read
 
-# Trigger the workflow on push or pull request
-on:
-  pull_request:
-    branches:
-      - stable-2.x
-
 jobs:
-  nixos:
+  publish:
+    if: github.repository == 'himmelblau-idm/himmelblau'
     runs-on: ubuntu-latest
+    environment: cachix-publish
     steps:
     - name: Harden the runner (Audit all outbound calls)
       uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
@@ -19,12 +19,21 @@ jobs:
         egress-policy: audit
 
     - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      with:
+        persist-credentials: false
     - uses: cachix/install-nix-action@456688f15bc354bef6d396e4a35f4f89d40bf2b7 # v31.8.2
       with:
         extra_nix_config: experimental-features = nix-command flakes
-    - uses: cachix/cachix-action@0fc020193b5a1fa3ac4575aa3a7d3aa6a35435ad # v16
-      with:
-        name: himmelblau
-        signingKey: '${{ secrets.CACHIX_SIGNING_KEY }}'
-    - run: nix flake check
-    - run: nix build --no-link --print-out-paths --max-jobs 1 ".#himmelblau" ".#himmelblau-desktop" | cachix push himmelblau
+    - name: Check and build stable packages
+      run: |
+        nix flake check --no-update-lock-file
+        nix build --no-update-lock-file --no-link --print-out-paths --max-jobs 1 \
+          ".#himmelblau" ".#himmelblau-desktop" > "$RUNNER_TEMP/package-paths"
+    - name: Install Cachix from the locked nixpkgs input
+      run: nix build --inputs-from . --no-update-lock-file --out-link "$RUNNER_TEMP/cachix" nixpkgs#cachix
+    - name: Publish stable packages
+      env:
+        CACHIX_SIGNING_KEY: ${{ secrets.CACHIX_SIGNING_KEY }}
+      run: |
+        : "${CACHIX_SIGNING_KEY:?Configure the cachix-publish environment signing key}"
+        "$RUNNER_TEMP/cachix/bin/cachix" push himmelblau < "$RUNNER_TEMP/package-paths"
