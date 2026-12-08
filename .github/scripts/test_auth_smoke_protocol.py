@@ -39,6 +39,19 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(json.JSONDecodeError):
                 read_request_records(path)
 
+    def test_request_snapshot_splits_only_at_lf_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'requests.jsonl'
+            for malformed in (b'not-json\r{"status":200}\n', b'  \r\r\n'):
+                with self.subTest(malformed=malformed):
+                    path.write_bytes(malformed)
+                    with self.assertRaises(json.JSONDecodeError):
+                        read_request_records(path)
+            path.write_bytes(b'\n\r\n{"status":200}\r\nnot-json\r')
+            self.assertEqual(read_request_records(path), [{'status': 200}])
+            path.write_bytes(b'{"status":200}\nnot-json\r{"next":1}')
+            self.assertEqual(read_request_records(path), [{'status': 200}])
+
     def test_totp_independent_rfc6238_sha1_vectors(self):
         for now, expected in ((59, '287082'), (1111111109, '081804'),
                               (1111111111, '050471'), (1234567890, '005924'),

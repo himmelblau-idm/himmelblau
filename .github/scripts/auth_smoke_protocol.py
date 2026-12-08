@@ -24,8 +24,8 @@ def read_request_records(path):
     # Newline is the record boundary. The writer may be in the middle of a
     # JSON token or UTF-8 character; never parse that uncommitted suffix.
     # Malformed completed records must still fail the smoke test.
-    return [json.loads(line) for line in path.read_bytes().splitlines(keepends=True)
-            if line.endswith(b'\n') and line not in (b'\n', b'\r\n')]
+    return [json.loads(line) for line in path.read_bytes().split(b'\n')[:-1]
+            if line not in (b'', b'\r')]
 
 
 PASSWORD = 'Smoke-test-password-42!'
