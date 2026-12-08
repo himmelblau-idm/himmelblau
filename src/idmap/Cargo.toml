@@ -14,6 +14,6 @@ name = "idmap"
 path = "src/lib.rs"
 
 [dependencies]
-murmur3 = "0.5.2"
+murmur3 = "0.6.1"
 unicode-normalization = "0.1.26"
 uuid.workspace = true
