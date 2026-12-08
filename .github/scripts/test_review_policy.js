@@ -26,6 +26,11 @@ const coderabbitSummary = () => ({ id: 1, user: bot('coderabbitai[bot]'), body:
 const codexReview = (extra = {}) => review('chatgpt-codex-connector[bot]', {
   user: bot('chatgpt-codex-connector[bot]'), state: 'COMMENTED',
   body: "### Codex Review: Didn't find any major issues.", ...extra });
+const cursorHeader = '<!-- CURSOR_AUTOMATION_ID: 23db8056-ed14-11f1-a83f-1254d1a6b4db | '
+  + 'RUN_ID: bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771 -->\n';
+const cursorReview = (extra = {}) => review('cursor[bot]', {
+  id: 2, user: bot('cursor[bot]'), state: 'COMMENTED',
+  body: cursorHeader + 'Cursor verdict: clean', ...extra });
 
 test('write-access author can merge with one human approval', () => {
   assert.equal(evaluate(snapshot()).eligible, true);
@@ -175,13 +180,32 @@ test('later non-clean bot review or summary supersedes a clean one on the same h
   s.reviews.pop(); s.comments.push({ ...coderabbitSummary(), id: 2, body: '<!-- recent_review_status_start -->Review in progress<!-- recent_review_status_end -->' });
   assert.equal(evaluate(s).eligible, false);
 });
-test('Copilot needs Ready to approve, not merely No open issues', () => {
+test('Copilot needs a positive verdict as well as No open issues', () => {
   const s = { ...snapshot(), reviews: [review('copilot-pull-request-reviewer[bot]', {
     user: bot('copilot-pull-request-reviewer[bot]'), state: 'COMMENTED',
     body: '<!-- ccr-overview-v2 -->\n\n### 🔵 Needs a closer look\n\n**No open issues** 🎉' })] };
   assert.equal(evaluate(s).eligible, false);
   s.reviews[0].body = s.reviews[0].body.replace('🔵 Needs a closer look', '🟢 Ready to approve');
   assert.equal(evaluate(s).eligible, true);
+});
+test('Copilot Approval recommended counts alongside a maintainer on a sensitive external PR', () => {
+  const copilot = review('copilot-pull-request-reviewer[bot]', {
+    id: 2, user: bot('copilot-pull-request-reviewer[bot]'), state: 'COMMENTED',
+    body: '<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\n'
+      + 'No active review issues are reported for the change preserving skeleton symlinks.\n\n'
+      + '**No open issues** 🎉\n\n<sub>Review effort: Balanced</sub>',
+  });
+  const s = { ...snapshot(), authorCanWrite: false,
+    files: [{ filename: 'src/daemon/src/tasks_daemon.rs' }],
+    reviews: [review(), copilot] };
+  const result = evaluate(s);
+  assert.equal(result.eligible, true);
+  assert.deepEqual(result.reviewers, ['human:maintainer', 'ai:copilot']);
+  assert.equal(result.autoEligible, false);
+  assert.equal(evaluate({ ...s, reviews: [copilot] }).eligible, false);
+  assert.equal(evaluate({ ...s, reviews: [review(), { ...copilot, commit_id: OLD }] }).eligible, false);
+  const body = copilot.body.replace('**No open issues**', '**One open issue**');
+  assert.equal(evaluate({ ...s, reviews: [review(), { ...copilot, body }] }).eligible, false);
 });
 test('Codex and Copilot APPROVED still require their clean review bodies', () => {
   const copilot = { ...snapshot(), tested: { by: 'maintainer' },
@@ -197,6 +221,31 @@ test('Codex and Copilot APPROVED still require their clean review bodies', () =>
   codex.reviews[0].body = "### Codex Review: Didn't find any major issues.";
   assert.equal(evaluate(codex).autoEligible, true);
 });
+test('the configured Cursor automation counts alongside a maintainer on a sensitive external PR', () => {
+  const cursor = cursorReview();
+  const s = { ...snapshot(), authorCanWrite: false,
+    files: [{ filename: 'src/daemon/src/tasks_daemon.rs' }],
+    reviews: [review(), cursor] };
+  assert.deepEqual(evaluate(s).reviewers, ['human:maintainer', 'ai:cursor']);
+  assert.equal(evaluate(s).eligible, true);
+  assert.equal(evaluate(s).autoEligible, false);
+  assert.equal(evaluate({ ...s, reviews: [cursor] }).eligible, false);
+
+  for (const changes of [
+    { commit_id: OLD },
+    { user: user('cursor[bot]') },
+    { body: cursor.body.replace('23db8056', 'ffffffff') },
+  ]) {
+    assert.equal(evaluate({ ...s, reviews: [review(), { ...cursor, ...changes }] }).eligible, false);
+  }
+  const formal = { ...cursor, state: 'APPROVED', body: cursorHeader + 'Approved.' };
+  assert.equal(evaluate({ ...s, reviews: [review(), formal] }).eligible, true);
+  const blocking = { ...cursor, id: 3, state: 'CHANGES_REQUESTED' };
+  assert.ok(evaluate({ ...s, reviews: [...s.reviews, blocking] }).reasons
+    .includes('An authorized reviewer still requests changes.'));
+  const inconclusive = { ...blocking, state: 'COMMENTED', body: cursorHeader + 'Review in progress.' };
+  assert.equal(evaluate({ ...s, reviews: [...s.reviews, inconclusive] }).eligible, false);
+});
 test('Codex clean formal review is accepted, prose mentions and reactions are not', () => {
   const s = { ...snapshot(), reviews: [review('chatgpt-codex-connector[bot]', {
     user: bot('chatgpt-codex-connector[bot]'), state: 'COMMENTED',
@@ -206,6 +255,89 @@ test('Codex clean formal review is accepted, prose mentions and reactions are no
   assert.equal(evaluate(s).eligible, false);
   s.reviews = []; s.comments = [{ user: bot('chatgpt-codex-connector[bot]'), body: '👍' }];
   assert.equal(evaluate(s).eligible, false);
+});
+test('Cursor requires a standalone verdict and allows its generated wrapper', () => {
+  const footer = '\n\n<div><a href="https://cursor.com/agents/bc-da5db3d9-07c9-4d93-9e26-2b66ba67a771'
+    + '?cursor_ref=pr_footer&cursor_cta=open_in_web"><img alt="Open in Web"></a>&nbsp;</div>\n\n'
+    + '<sub>Sent by Cursor Automation: Code Review for Himmelblau</sub>\n';
+  const verdict = 'Cursor verdict: clean';
+  const wrapped = cursorHeader.repeat(2) + verdict + footer;
+  const s = snapshot();
+  const renamed = wrapped.replace('Code Review for Himmelblau', 'Renamed PR Review');
+  for (const body of [wrapped, wrapped.replaceAll('\n', '\r\n'), renamed]) {
+    assert.deepEqual(evaluate({ ...s, reviews: [cursorReview({ body })] }).reviewers, ['ai:cursor']);
+  }
+  for (const text of [
+    'No blocking issues.',
+    'No changes requested. Please check the findings before merging.',
+    '> ' + verdict,
+    verdict + '\n\nThe retry loop still needs changes.',
+    'The retry loop still needs changes.\n\n' + verdict,
+    verdict + '\nCursor verdict: previous blockers resolved',
+    verdict + '\n\n<div>Additional review text</div>',
+    verdict + footer.replace('</div>', 'The retry loop still needs changes.</div>'),
+    verdict + footer + '\nThe retry loop still needs changes.',
+  ]) {
+    assert.equal(evaluate({ ...s, reviews: [cursorReview({ body: cursorHeader + text })] }).eligible, false, text);
+  }
+});
+test('latest AI review is selected by submission time before checking the head or verdict', () => {
+  const clear = cursorReview({ id: 3, submitted_at: '2026-12-01T10:00:00Z' });
+  const request = { ...clear, id: 2, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-02T10:00:00Z' };
+  const s = { ...snapshot(), reviews: [request, review(), clear] };
+  const blocked = evaluate(s);
+  assert.deepEqual(blocked.reviewers, ['human:maintainer']);
+  assert.ok(blocked.reasons.includes('An authorized reviewer still requests changes.'));
+  assert.equal(blocked.eligible, false);
+
+  const fresh = { ...clear, id: 4, submitted_at: '2026-12-03T10:00:00Z',
+    body: cursorHeader + 'Cursor verdict: previous blockers resolved' };
+  assert.deepEqual(evaluate({ ...s, reviews: [...s.reviews, fresh] }).reviewers,
+    ['human:maintainer', 'ai:cursor']);
+  assert.equal(evaluate({ ...s, reviews: [...s.reviews, fresh] }).eligible, true);
+  assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, commit_id: OLD }] }).reviewers, []);
+  assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, state: 'DISMISSED' }] }).reviewers, []);
+  assert.deepEqual(evaluate({ ...s, reviews: [clear, { ...fresh, state: 'PENDING' }] }).reviewers, ['ai:cursor']);
+});
+test('a bot change request stays active until a review explicitly clears it', () => {
+  const request = cursorReview({
+    state: 'CHANGES_REQUESTED', commit_id: OLD, body: cursorHeader + 'Still blocking: data loss.',
+  });
+  const followup = cursorReview({ id: 3 });
+  const resolved = cursorHeader + 'Cursor verdict: previous blockers resolved';
+  const s = snapshot();
+  for (const changes of [
+    { body: request.body },
+    { body: request.body, commit_id: OLD },
+    { body: followup.body },
+    { body: cursorHeader + 'Previous blockers are resolved.' },
+    { body: resolved, commit_id: OLD },
+    { body: resolved + '\n\nThe retry loop still needs changes.' },
+    { body: resolved.replace('23db8056', 'ffffffff') },
+    { state: 'APPROVED', commit_id: OLD },
+    { state: 'PENDING', body: resolved },
+  ]) {
+    const result = evaluate({ ...s, reviews: [...s.reviews, request, { ...followup, ...changes }] });
+    assert.equal(result.eligible, false, JSON.stringify(changes));
+    assert.deepEqual(result.reviewers, ['human:maintainer']);
+    assert.ok(result.reasons.includes('An authorized reviewer still requests changes.'));
+  }
+  for (const changes of [
+    { body: resolved },
+    { state: 'APPROVED' },
+    { state: 'DISMISSED' },
+  ]) {
+    assert.equal(evaluate({ ...s, reviews: [...s.reviews, request, { ...followup, ...changes }] }).eligible,
+      true, JSON.stringify(changes));
+  }
+});
+test('a neutral follow-up leaves another AI provider’s change request active', () => {
+  const request = codexReview({ id: 2, state: 'CHANGES_REQUESTED' });
+  const comment = codexReview({ id: 3, body: 'Still looking into this.' });
+  const s = snapshot();
+  const result = evaluate({ ...s, reviews: [...s.reviews, request, comment] });
+  assert.equal(result.eligible, false);
+  assert.ok(result.reasons.includes('An authorized reviewer still requests changes.'));
 });
 test('mandatory CI must exist and succeed from the Actions app', () => {
   const checks = REQUIRED_CI.map(name => check(name));
@@ -226,6 +358,8 @@ test('Codex top-level clean comments must identify current reviewed commit', () 
   s.comments[0].body = `Codex Review: Didn't find any major issues. Reviewed commit: \`${SHA}\``;
   s.reviews.push(review('chatgpt-codex-connector[bot]', { user: bot('chatgpt-codex-connector[bot]'),
     state: 'COMMENTED', submitted_at: '2026-11-12T11:00:00Z', body: 'Found a problem.' }));
+  assert.equal(evaluate(s).eligible, false);
+  s.reviews[0].commit_id = OLD;
   assert.equal(evaluate(s).eligible, false);
   s.reviews = []; s.comments[0].user.type = 'User';
   assert.equal(evaluate(s).eligible, false);
