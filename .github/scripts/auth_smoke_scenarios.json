@@ -5,6 +5,20 @@
     "hello": true
   },
   {
+    "name": "signin-frequency",
+    "method": "AccessPass",
+    "primary": "tap",
+    "tap_single_use": false,
+    "expected_prt_faults": ["prt_signin_frequency_expired"]
+  },
+  {
+    "name": "signin-frequency-after-consent",
+    "method": "AccessPass",
+    "primary": "tap",
+    "tap_single_use": false,
+    "expected_prt_faults": ["prt_consent_required", "prt_signin_frequency_expired"]
+  },
+  {
     "name": "fallback",
     "method": null,
     "hello": true,

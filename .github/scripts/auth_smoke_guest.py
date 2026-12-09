@@ -12,6 +12,7 @@ import pwd
 import select
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -30,7 +31,7 @@ from auth_smoke_assertions import (
     assert_new_events, assert_pam_result, assert_rejection_witnesses, assert_startup_failure,
 )
 from auth_smoke_matrix import SCENARIOS, failure_diagnostic
-from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification
+from auth_smoke_protocol import Daemon, PASSWORD, totp, daemon_login, acknowledge_notification
 
 PIN = "58294716"
 PAM_SERVICE = "himmelblau-ci"
@@ -196,10 +197,10 @@ def native(process, method, **args):
     return response["message"]
 
 
-def broker_token(request):
-    """Call the daemon directly so native-host account filtering cannot mask it."""
+def broker_request(method, request):
+    """Call the daemon under the fixture user's UID, bypassing interactive fallback."""
     assert os.geteuid() == pwd.getpwnam(USER).pw_uid != 0
-    payload = {"acquireTokenSilently": ["0.0", "ci-account-boundary", json.dumps(request)]}
+    payload = {method: ["0.0", "ci-broker", json.dumps(request)]}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
         stream.settimeout(30)
         stream.connect("/run/himmelblaud/broker_sock")
@@ -210,10 +211,46 @@ def broker_token(request):
             assert chunk, "broker closed without a complete response"
             response += chunk
             try:
-                return json.loads(response)["brokerTokenResponse"]
+                return json.loads(response)
             except json.JSONDecodeError:
                 pass
         raise AssertionError("broker response exceeds size limit")
+
+
+def broker_token(request):
+    return broker_request("acquireTokenSilently", request)["brokerTokenResponse"]
+
+
+def cached_prt_child(present):
+    # A nonce-free cookie is signed locally using only the live in-memory PRT.
+    response = broker_request("acquirePrtSsoCookie", {"account": {"username": USER}})
+    if present:
+        assert response["account"]["username"].lower() == USER
+        assert response["cookieName"] == "x-ms-RefreshTokenCredential"
+        parts = response["cookieContent"].split(".")
+        assert len(parts) == 3 and all(parts), "expected a signed PRT cookie"
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=="))
+        assert isinstance(claims.get("iat"), int) and "request_nonce" not in claims
+    else:
+        assert "cookieContent" not in response, "broker still holds the rejected PRT"
+        assert response["error"]["context"] == "Failed to fetch prt sso cookie"
+
+
+def assert_cached_prt(present):
+    if not present:
+        # The broker maps several provider failures to the same error. Match a
+        # new cache-miss diagnostic from this probe, excluding earlier requests.
+        entry = command("journalctl", "-u", "himmelblaud", "-n1", "-o", "json").stdout
+        cursor = json.loads(entry)["__CURSOR"]
+    result = command("runuser", "-u", USER, "--", "python3", __file__, "cached-prt-child",
+                     "present" if present else "absent", check=False, timeout=40)
+    assert result.returncode == 0, "broker PRT probe failed:\n" + result.stderr
+    if not present:
+        command("journalctl", "--sync")
+        messages = command("journalctl", "-u", "himmelblaud", "--after-cursor", cursor,
+                           "-o", "cat", "--no-pager").stdout
+        assert 'Failed to fetch prt sso cookie: NotFound { what: "account_id", where_: "refresh_cache" }' in messages, \
+            "broker cookie failure did not report a missing in-memory PRT"
 
 
 def sso_child(expect_failure=False):
@@ -418,7 +455,48 @@ def audit_events():
     assert not any(e["event"] == "unexpected_request" for e in control("/__events")), "unexpected fake Entra request"
 
 
+def sealed_hello_credentials():
+    # Open the same WAL database as the daemon, read-only, after each completed step.
+    tags = [f"{USER.lower()}/{tag}" for tag in ("hello_decoupled", "hello_prt")]
+    db = sqlite3.connect("file:/var/cache/himmelblaud/himmelblau.cache.db?mode=ro", uri=True)
+    try:
+        rows = dict(db.execute("SELECT key, value FROM hsm_data_t WHERE key IN (?, ?)", tags))
+        return rows.get(tags[0]), rows.get(tags[1])
+    finally:
+        db.close()
+
+
+def check_signin_frequency(fault, expected_faults):
+    key, old_prt = sealed_hello_credentials()
+    assert key and old_prt, "expected an enrolled decoupled Hello key and a sealed PRT"
+    assert_cached_prt(True)
+    with Daemon() as daemon:
+        assert daemon.start(USER) == "Pin", "expected an ordinary Hello login"
+        before = events()
+        control("/__control", {"failure": fault})
+        # Daemon.step enforces a 60-second deadline, including lock reacquisition.
+        prompt = daemon.step("Pin", cred=PIN)
+        assert isinstance(prompt, dict) and "Input" in prompt, "70043 did not advance to code entry"
+        assert "Temporary Access Pass" in prompt["Input"]["msg"], "expected a TAP challenge"
+        observed = events()[len(before):]
+        faults = [e for e in observed if e in ("prt_consent_required", "prt_signin_frequency_expired")]
+        assert faults == expected_faults, f"expected {expected_faults}, observed {faults}"
+        assert sealed_hello_credentials() == (key, None), "expected only the rejected PRT to be removed"
+        assert_cached_prt(False)
+        assert daemon.step("Input", cred=TAP) == "Success", "reauthentication did not finish with the existing PIN"
+
+    kept_key, new_prt = sealed_hello_credentials()
+    assert kept_key == key and new_prt and new_prt != old_prt, "replacement PRT was not sealed to the existing key"
+    assert_cached_prt(True)
+    assert_new_events(before, events(), ["tap_accepted", "prt_issued"])
+    assert events().count("device_joined") == 1 and "hello_registered" not in events(), "unexpected reenrollment"
+
+
 def main():
+    if sys.argv[1] == "cached-prt-child":
+        assert sys.argv[2] in ("present", "absent")
+        cached_prt_child(sys.argv[2] == "present")
+        return
     if sys.argv[1] == "sso-child":
         sso_child(len(sys.argv) > 2)
         return
@@ -566,6 +644,8 @@ def main():
     sso()
     assert_new_events(before, events(), ["prt_access_token"])
     assert events().count("hello_registered") == expected_cloud_keys
+    if "expected_prt_faults" in profile:
+        check_signin_frequency(scenario, profile["expected_prt_faults"])
     # Clear tokens explicitly: newer systemd units preserve the FD store even
     # across stop/start. The PIN must restore SSO from persisted material.
     command("systemctl", "stop", "himmelblaud", "himmelblaud-tasks", timeout=120)
