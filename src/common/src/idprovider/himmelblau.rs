@@ -273,6 +273,19 @@ fn enrollment_error_to_user_message(e: &MsalError) -> String {
     tr("Failed to join domain. Please contact your administrator.")
 }
 
+fn password_change_handler(
+    old_cred: String,
+    reauth_hello_pin: Option<Zeroizing<String>>,
+) -> AuthCredHandler {
+    match reauth_hello_pin {
+        Some(reauth_hello_pin) => AuthCredHandler::ReauthChangePassword {
+            old_cred,
+            reauth_hello_pin,
+        },
+        None => AuthCredHandler::ChangePassword { old_cred },
+    }
+}
+
 fn password_change_required(
     cred_handler: &mut AuthCredHandler,
     old_cred: String,
@@ -3561,24 +3574,35 @@ impl IdProvider for HimmelblauProvider {
                 let mut reauth_hello_pin: Option<Zeroizing<String>> = None;
                 if let AuthCredHandler::ReauthPassword {
                     reauth_hello_pin: pin,
+                }
+                | AuthCredHandler::ReauthChangePassword {
+                    reauth_hello_pin: pin,
+                    ..
                 } = change_password
                 {
                     reauth_hello_pin = Some(pin.clone());
                 }
 
-                if let AuthCredHandler::ChangePassword { old_cred } = change_password {
+                let old_cred = match change_password {
+                    AuthCredHandler::ChangePassword { old_cred }
+                    | AuthCredHandler::ReauthChangePassword { old_cred, .. } => {
+                        Some(old_cred.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(old_cred) = old_cred {
                     // If the password change fails, show the provider error and
                     // prompt for another new password while keeping the old password.
                     let _ = net_down_check!(
                         self.client
                             .lock()
                             .await
-                            .handle_password_change(account_id, old_cred, &cred)
+                            .handle_password_change(account_id, &old_cred, &cred)
                             .await,
                         Ok(_) => {},
                         Err(e) => {
                             error!("Failed to change user password: {:?}", e);
-                            *cred_handler = AuthCredHandler::ChangePassword { old_cred: old_cred.to_string() };
+                            *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                             // The provider's own reason (the tenant's password policy, for one), not the generic refusal.
                             let reason = match &e {
                                 MsalError::GeneralFailure(msg) => msg.to_string(),
@@ -3665,6 +3689,15 @@ impl IdProvider for HimmelblauProvider {
                 let resp = net_down_check!(mresp,
                     Ok(resp) => resp,
                     Err(e) => {
+                        if matches!(e, MsalError::ChangePassword) && reauth_hello_pin.is_some() {
+                            *cred_handler = password_change_handler(cred, reauth_hello_pin.clone());
+                            return Ok((
+                                AuthResult::Next(AuthRequest::ChangePassword {
+                                    msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
+                                }),
+                                AuthCacheAction::None,
+                            ));
+                        }
                         // If SFA is disabled, we need to skip the SFA fallback.
                         let mtoken = if sfa_enabled {
                             // If we got an AADSTSError, then we don't want to
@@ -3785,9 +3818,7 @@ impl IdProvider for HimmelblauProvider {
                         if let MsalError::ChangePassword = e {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -3882,9 +3913,7 @@ impl IdProvider for HimmelblauProvider {
                         MsalError::ChangePassword => {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -4019,9 +4048,7 @@ impl IdProvider for HimmelblauProvider {
                         if let MsalError::ChangePassword = e {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -5738,6 +5765,28 @@ mod tests {
                 _ => panic!("reauthentication PIN not retained"),
             }
         }
+    }
+
+    #[test]
+    fn password_change_retains_hello_pin_when_reauthenticating() {
+        let handler = super::password_change_handler(
+            "old-password".to_string(),
+            Some(Zeroizing::new("123456".to_string())),
+        );
+        match handler {
+            AuthCredHandler::ReauthChangePassword {
+                old_cred,
+                reauth_hello_pin,
+            } => {
+                assert_eq!(old_cred, "old-password");
+                assert_eq!(reauth_hello_pin.as_str(), "123456");
+            }
+            _ => panic!("reauthentication PIN not retained"),
+        }
+        assert!(matches!(
+            super::password_change_handler("old".to_string(), None),
+            AuthCredHandler::ChangePassword { .. }
+        ));
     }
 
     #[test]
