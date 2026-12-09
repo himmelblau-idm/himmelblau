@@ -5,7 +5,7 @@
 msgid ""
 msgstr "Project-Id-Version: himmelblau\n"
 "POT-Creation-Date: 2026-07-22 22:33+0000\n"
-"PO-Revision-Date: 2026-07-23 14:42+0000\n"
+"PO-Revision-Date: 2026-12-08 22:18+0000\n"
 "Last-Translator: Automated via Codex <noreply@himmelblau-idm.org>\n"
 "Language-Team: Simplified Chinese\n"
 "Language: zh_CN\n"
@@ -398,6 +398,9 @@ msgstr "用户验证错误！{message}"
 msgid "You have {attempts} attempt left."
 msgid_plural "You have {attempts} attempts left."
 msgstr[0] "您还剩 {attempts} 次尝试机会。"
+
+msgid "Your account has reached the Microsoft Entra device registration limit. Contact your administrator."
+msgstr "你的帐户已达到 Microsoft Entra 的设备注册数量上限。请联系你的管理员。"
 
 msgid "Your session has expired. Please sign in again."
 msgstr "您的会话已过期。请重新登录。"

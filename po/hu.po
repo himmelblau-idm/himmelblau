@@ -5,7 +5,7 @@
 msgid ""
 msgstr "Project-Id-Version: himmelblau\n"
 "POT-Creation-Date: 2026-07-22 22:33+0000\n"
-"PO-Revision-Date: 2026-07-23 14:39+0000\n"
+"PO-Revision-Date: 2026-12-08 22:14+0000\n"
 "Last-Translator: Automated via Codex <noreply@himmelblau-idm.org>\n"
 "Language-Team: Hungarian\n"
 "Language: hu\n"
@@ -401,6 +401,9 @@ msgid "You have {attempts} attempt left."
 msgid_plural "You have {attempts} attempts left."
 msgstr[0] "Még {attempts} próbálkozása maradt."
 msgstr[1] "Még {attempts} próbálkozása maradt."
+
+msgid "Your account has reached the Microsoft Entra device registration limit. Contact your administrator."
+msgstr "A fiókja elérte a Microsoft Entra rendszerben regisztrálható eszközök maximális számát. Forduljon a rendszergazdájához."
 
 msgid "Your session has expired. Please sign in again."
 msgstr "A munkamenete lejárt. Kérjük, jelentkezzen be újra."
