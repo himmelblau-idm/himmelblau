@@ -973,7 +973,13 @@ impl HimmelblauConfig {
     /// (empty, or a known local-only name). Callers treat `None` as user-unknown
     /// and must not look it up against Entra. See himmelblau-idm/himmelblau#1392.
     pub fn map_name_to_upn(&self, account_id: &str) -> Option<String> {
-        self.map_name_to_upn_impl(account_id, "/etc/passwd", |alias| {
+        self.map_login_name_to_upn(account_id).map(|(upn, _)| upn)
+    }
+
+    /// Resolve an NSS login name and report whether a learned SAM alias was used.
+    /// Keep the lookup bounded and use ordinary name mapping if it is unavailable.
+    pub fn map_login_name_to_upn(&self, name: &str) -> Option<(String, bool)> {
+        self.map_login_name(name, |alias| {
             let mut client = DaemonClientBlocking::new(&self.get_socket_path()).ok()?;
             resolve_login_alias(&mut client, alias, self.get_unix_sock_timeout().min(1))
                 .ok()
@@ -1216,6 +1222,61 @@ mod tests {
         let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
         fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
         file_path
+    }
+
+    #[test]
+    fn nss_login_mapping_reports_aliases_and_preserves_fallbacks() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let config_path =
+            create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = true\n");
+        let mut config = HimmelblauConfig::new(Some(&config_path)).unwrap();
+        let socket = format!("{config_path}.sock");
+        config.set("global", "socket_path", &socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let alias = format!("sam-{}", uuid::Uuid::new_v4());
+        let request = serde_json::to_vec(&ClientRequest::ResolveSamAlias(alias.clone())).unwrap();
+        let server = std::thread::spawn(move || {
+            for response in [
+                Some(ClientResponse::SamAlias(Some("user@example.com".into()))),
+                Some(ClientResponse::SamAlias(None)),
+                Some(ClientResponse::Error),
+                None,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut received = vec![0; request.len()];
+                stream.read_exact(&mut received).unwrap();
+                assert_eq!(received, request);
+                if let Some(response) = response {
+                    stream
+                        .write_all(&serde_json::to_vec(&response).unwrap())
+                        .unwrap();
+                }
+            }
+        });
+
+        assert_eq!(
+            config.map_login_name_to_upn(&alias),
+            Some(("user@example.com".into(), true))
+        );
+        let fallback = Some((format!("{alias}@example.com"), false));
+        for _ in 0..3 {
+            assert_eq!(config.map_login_name_to_upn(&alias), fallback);
+        }
+        server.join().unwrap();
+        // A daemon that is not listening also preserves ordinary NSS mapping.
+        assert_eq!(config.map_login_name_to_upn(&alias), fallback);
+        assert_eq!(
+            config.map_login_name_to_upn("user@example.com"),
+            Some(("user@example.com".into(), false))
+        );
+        assert_eq!(config.map_login_name_to_upn(""), None);
+        config.set("global", "cn_name_mapping", "false");
+        assert_eq!(config.map_login_name_to_upn(&alias), Some((alias, false)));
+
+        fs::remove_file(socket).unwrap();
+        fs::remove_file(config_path).unwrap();
     }
 
     #[test]
