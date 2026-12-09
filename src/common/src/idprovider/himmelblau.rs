@@ -5615,7 +5615,7 @@ mod tests {
 
     #[test]
     fn cloud_tgt_is_fresh_at_two_hours() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         assert!(!cloud_tgt_is_fresh(Duration::ZERO));
         assert!(!cloud_tgt_is_fresh(Duration::from_secs(2 * 60 * 60 - 1)));
