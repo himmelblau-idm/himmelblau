@@ -4769,8 +4769,8 @@ where
                             }
                         }
                     }
-                    (AuthCredHandler::MFA { .. }, _) => {
-                        // AuthCredHandler::MFA is invalid for offline auth
+                    (AuthCredHandler::MFA { .. } | AuthCredHandler::BrowserFallback { .. }, _) => {
+                        // Device authorization and browser sign-in require Entra connectivity.
                         return Err(ResolverError);
                     }
                     (AuthCredHandler::SetupPin { .. }, _) => {
@@ -4832,7 +4832,12 @@ where
                     (AuthCredHandler::None, PamAuthRequest::FidoUnavailable) => {
                         return Err(ResolverError);
                     }
-                    (_, PamAuthRequest::WebAuthn { .. } | PamAuthRequest::WebAuthnUnavailable) => {
+                    (
+                        _,
+                        PamAuthRequest::BrowserSignIn { .. }
+                        | PamAuthRequest::WebAuthn { .. }
+                        | PamAuthRequest::WebAuthnUnavailable,
+                    ) => {
                         return Err(ResolverError);
                     }
                     (AuthCredHandler::PasswordFirst { .. }, _) => {
