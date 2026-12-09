@@ -956,11 +956,21 @@ impl HimmelblauConfig {
     /// (empty, or a known local-only name). Callers treat `None` as user-unknown
     /// and must not look it up against Entra. See himmelblau-idm/himmelblau#1392.
     pub fn map_name_to_upn(&self, account_id: &str) -> Option<String> {
-        self.map_name_to_upn_impl(account_id, "/etc/passwd")
+        self.map_name_to_upn_impl(account_id, "/etc/passwd", Some(NSS_CACHE))
     }
 
-    /// Inner impl with an injectable passwd path for hermetic unit tests.
-    fn map_name_to_upn_impl(&self, account_id: &str, passwd_path: &str) -> Option<String> {
+    /// Group names retain CN/UPN mapping without learned user-login aliases.
+    pub fn map_group_name_to_upn(&self, name: &str) -> Option<String> {
+        self.map_name_to_upn_impl(name, "/etc/passwd", None)
+    }
+
+    /// Injectable paths keep local-account and learned-alias tests isolated.
+    fn map_name_to_upn_impl(
+        &self,
+        account_id: &str,
+        passwd_path: &str,
+        sam_cache_path: Option<&str>,
+    ) -> Option<String> {
         let name_mapping_script = self.get_name_mapping_script();
         let cn_name_mapping = self.get_cn_name_mapping();
         let domain = self.get_configured_entra_domain();
@@ -980,7 +990,7 @@ impl HimmelblauConfig {
             .map(|u| u.name.to_string())
             .collect::<Vec<String>>()
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(account_id))
+            .any(|name| name == account_id)
         {
             return Some(account_id.to_string());
         }
@@ -1039,9 +1049,13 @@ impl HimmelblauConfig {
             }
         }
         if name_mapping_script.is_none() && !account_id.contains('@') {
-            if let Some(upn) = NssCache::new(NSS_CACHE, &NssMode::ReadOnly)
-                .ok()
-                .and_then(|cache| cache.get_upn_by_local_name(account_id))
+            let cn_upn = domain
+                .as_ref()
+                .filter(|_| cn_name_mapping)
+                .map(|domain| format!("{}@{}", account_id, domain));
+            if let Some(upn) = sam_cache_path
+                .and_then(|path| NssCache::new(path, &NssMode::ReadOnly).ok())
+                .and_then(|cache| cache.get_upn_by_local_name(account_id, cn_upn.as_deref()))
             {
                 return Some(upn);
             }
@@ -2481,7 +2495,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("user", &passwd),
+            config.map_name_to_upn_impl("user", &passwd, None),
             Some("user".to_string())
         );
     }
@@ -2500,9 +2514,78 @@ mod tests {
             PASSWD_MINIMAL
         ));
         assert_eq!(
-            config.map_name_to_upn_impl("localuser", &passwd),
+            config.map_name_to_upn_impl("localuser", &passwd, None),
             Some("localuser".to_string())
         );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn learned_aliases_preserve_local_case_and_group_mapping() {
+        let path = create_temp_config("[global]\ndomains = example.com\n");
+        let config = HimmelblauConfig::new(Some(&path)).unwrap();
+        let passwd =
+            create_temp_passwd("Alice:x:1000:1000::/:/bin/sh\nCarol:x:1001:1001::/:/bin/sh\n");
+        let cache_path = format!("/tmp/sam-mapping-{}.db", uuid::Uuid::new_v4());
+        let cache = rusqlite::Connection::open(&cache_path).unwrap();
+        cache.execute_batch("CREATE TABLE nss_passwd (name TEXT);
+            CREATE TABLE sam_aliases (upn TEXT PRIMARY KEY COLLATE NOCASE, local_name TEXT COLLATE NOCASE);
+            INSERT INTO sam_aliases VALUES ('bob@example.com', 'alice');").unwrap();
+        let map = |name, aliases| config.map_name_to_upn_impl(name, &passwd, aliases);
+        assert_eq!(map("Alice", Some(&cache_path)), Some("Alice".into()));
+        assert_eq!(
+            map("alice", Some(&cache_path)),
+            Some("bob@example.com".into())
+        );
+        assert_eq!(
+            map("ALICE", Some(&cache_path)),
+            Some("bob@example.com".into())
+        );
+        assert_eq!(map("Carol", Some(&cache_path)), Some("Carol".into()));
+        assert_eq!(
+            map("carol", Some(&cache_path)),
+            Some("carol@example.com".into())
+        );
+        // Group-name callers deliberately omit the learned-alias cache.
+        assert_eq!(map("alice", None), Some("alice@example.com".into()));
+        drop(cache);
+        fs::remove_file(cache_path).unwrap();
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn known_cn_accounts_take_precedence_over_learned_aliases() {
+        let path = create_temp_config("[global]\ndomains = example.com\n");
+        let config = HimmelblauConfig::new(Some(&path)).unwrap();
+        let passwd = create_temp_passwd(PASSWD_MINIMAL);
+        let cache_path = format!("/tmp/sam-mapping-{}.db", uuid::Uuid::new_v4());
+        let cache = rusqlite::Connection::open(&cache_path).unwrap();
+        cache.execute_batch("CREATE TABLE nss_passwd (name TEXT, last_updated INTEGER);
+            CREATE TABLE sam_aliases (upn TEXT PRIMARY KEY COLLATE NOCASE, local_name TEXT COLLATE NOCASE);
+            INSERT INTO sam_aliases VALUES ('bob@example.com', 'alice');
+            INSERT INTO nss_passwd VALUES ('alice@example.com', 0);").unwrap();
+        let map = |name| config.map_name_to_upn_impl(name, &passwd, Some(&cache_path));
+        // Even an expired canonical NSS row reserves its CN spelling.
+        assert_eq!(map("alice"), Some("alice@example.com".into()));
+        assert_eq!(map("ALICE"), Some("ALICE@example.com".into()));
+        assert_eq!(map("bob@example.com"), Some("bob@example.com".into()));
+        // Previously learned canonical identities also survive NSS-row eviction.
+        cache
+            .execute_batch(
+                "DELETE FROM nss_passwd;
+            INSERT INTO sam_aliases VALUES ('alice@example.com', 'alice-sam');",
+            )
+            .unwrap();
+        assert_eq!(map("alice"), Some("alice@example.com".into()));
+        assert_eq!(map("alice-sam"), Some("alice@example.com".into()));
+        let path = create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = false\n");
+        let config = HimmelblauConfig::new(Some(&path)).unwrap();
+        assert_eq!(
+            config.map_name_to_upn_impl("alice", &passwd, Some(&cache_path)),
+            Some("bob@example.com".into())
+        );
+        drop(cache);
+        fs::remove_file(cache_path).unwrap();
     }
 
     #[test]
@@ -2519,7 +2602,7 @@ mod tests {
             PASSWD_MINIMAL
         ));
         assert_eq!(
-            config.map_name_to_upn_impl("systemd-coredump", &passwd),
+            config.map_name_to_upn_impl("systemd-coredump", &passwd, None),
             Some("systemd-coredump".to_string())
         );
     }
@@ -2536,7 +2619,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("user", &passwd),
+            config.map_name_to_upn_impl("user", &passwd, None),
             Some("user@example.com".to_string())
         );
     }
@@ -2551,8 +2634,8 @@ mod tests {
         )))
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
-        assert_eq!(config.map_name_to_upn_impl("", &passwd), None);
-        assert_eq!(config.map_name_to_upn_impl("   ", &passwd), None);
+        assert_eq!(config.map_name_to_upn_impl("", &passwd, None), None);
+        assert_eq!(config.map_name_to_upn_impl("   ", &passwd, None), None);
     }
 
     #[test]
@@ -2577,7 +2660,7 @@ mod tests {
             "pam_unix_non_existent:",
         ] {
             assert_eq!(
-                config.map_name_to_upn_impl(name, &passwd),
+                config.map_name_to_upn_impl(name, &passwd, None),
                 None,
                 "{name} should be None"
             );
@@ -2596,7 +2679,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("gdmitrij.popov", &passwd),
+            config.map_name_to_upn_impl("gdmitrij.popov", &passwd, None),
             Some("gdmitrij.popov@example.com".to_string())
         );
     }
@@ -2611,7 +2694,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("user", &passwd),
+            config.map_name_to_upn_impl("user", &passwd, None),
             Some("user".to_string())
         );
     }
