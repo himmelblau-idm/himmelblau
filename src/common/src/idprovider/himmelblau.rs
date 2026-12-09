@@ -192,6 +192,48 @@ fn passwordless_mfa_response(
     )
 }
 
+fn reauth_mfa_response(
+    flow: MFAAuthContinue,
+    pin: Zeroizing<String>,
+) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
+    // Preserve the existing preference for a complete FIDO challenge.
+    if let (Some(fido_challenge), Some(fido_allow_list)) =
+        (flow.fido_challenge.clone(), flow.fido_allow_list.clone())
+    {
+        let request = AuthRequest::Fido {
+            fido_challenge,
+            fido_allow_list,
+            has_physical_security_key: flow.has_physical_security_key,
+            has_cross_device: flow.has_cross_device_passkey,
+        };
+        return Ok((
+            request,
+            AuthCredHandler::MFA {
+                flow: Box::new(flow),
+                password: None,
+                extra_data: None,
+                reauth_hello_pin: Some(pin),
+            },
+        ));
+    }
+    let (request, mut handler) = passwordless_mfa_response(flow)?;
+    if let AuthCredHandler::MFA {
+        ref mut reauth_hello_pin,
+        ..
+    } = handler
+    {
+        *reauth_hello_pin = Some(pin);
+    }
+    Ok((request, handler))
+}
+
+fn fido_unavailable_handler(pin: Option<Zeroizing<String>>) -> AuthCredHandler {
+    match pin {
+        Some(reauth_hello_pin) => AuthCredHandler::ReauthPassword { reauth_hello_pin },
+        None => AuthCredHandler::None,
+    }
+}
+
 fn is_device_removed_error(error_codes: &[u32]) -> bool {
     error_codes.contains(&(135011_u32)) || error_codes.contains(&DEVICE_AUTH_FAIL)
 }
@@ -2088,50 +2130,10 @@ impl IdProvider for HimmelblauProvider {
                         }
                     };
 
-                    // Check if Azure provided FIDO credentials
-                    if let (Some(fido_challenge), Some(fido_allow_list)) =
-                        (flow.fido_challenge.clone(), flow.fido_allow_list.clone())
-                    {
-                        let has_physical_security_key = flow.has_physical_security_key;
-                        let has_cross_device = flow.has_cross_device_passkey;
-                        *cred_handler = AuthCredHandler::MFA {
-                            flow: Box::new(flow),
-                            password: None,
-                            extra_data: None,
-                            reauth_hello_pin: Some(reauth_pin_value.clone()),
-                        };
-                        debug!("Session expired, initiating FIDO re-authentication with existing Hello key.");
-                        return Ok((
-                            AuthResult::Next(AuthRequest::Fido {
-                                fido_challenge,
-                                fido_allow_list,
-                                has_physical_security_key,
-                                has_cross_device,
-                            }),
-                            AuthCacheAction::None,
-                        ));
-                    }
-
-                    let msg = flow.msg.clone();
-                    let polling_interval = flow.polling_interval.unwrap_or(5000);
-                    let show_push_hint = mfa_flow_uses_push_hint(&flow);
-                    *cred_handler = AuthCredHandler::MFA {
-                        flow: Box::new(flow),
-                        password: None,
-                        extra_data: None,
-                        reauth_hello_pin: Some(reauth_pin_value.clone()),
-                    };
+                    let (request, handler) = reauth_mfa_response(flow, reauth_pin_value)?;
+                    *cred_handler = handler;
                     debug!("Session expired, initiating MFA re-authentication with existing Hello key.");
-                    return Ok((
-                        AuthResult::Next(AuthRequest::MFAPoll {enrollment: None,
-                            msg,
-                            // Kanidm pam expects a polling_interval in
-                            // seconds, not milliseconds.
-                            polling_interval: polling_interval / 1000,
-                            show_push_hint,
-                        }),
-                        AuthCacheAction::None,
-                    ));
+                    return Ok((AuthResult::Next(request), AuthCacheAction::None));
                 } else {
                     // DAG fallback: works in all configurations but requires
                     // the user to authenticate via browser on another device.
@@ -3979,9 +3981,15 @@ impl IdProvider for HimmelblauProvider {
                     Err(e) => Err(e),
                 }
             }
-            (AuthCredHandler::MFA { .. }, PamAuthRequest::FidoUnavailable) => {
+            (
+                AuthCredHandler::MFA {
+                    ref reauth_hello_pin,
+                    ..
+                },
+                PamAuthRequest::FidoUnavailable,
+            ) => {
                 debug!("FIDO hardware unavailable on client, falling back to password");
-                *cred_handler = AuthCredHandler::None;
+                *cred_handler = fido_unavailable_handler(reauth_hello_pin.clone());
                 Ok((
                     AuthResult::Next(AuthRequest::Password {
                         prompt: None,
@@ -5696,6 +5704,55 @@ mod tests {
                 _ => panic!("passwordless response must retain its MFA handler"),
             }
         }
+    }
+
+    #[test]
+    fn reauth_mfa_dispatches_and_retains_pin() {
+        for method in [
+            "AccessPass",
+            "PhoneAppOTP",
+            "PhoneAppNotification",
+            "FidoKey",
+        ] {
+            let mut flow = mfa_flow_with_method(method);
+            flow.msg = "enter code".to_string();
+            if method == "FidoKey" {
+                flow.fido_challenge = Some("challenge".to_string());
+                flow.fido_allow_list = Some(vec!["credential".to_string()]);
+            }
+            let (request, handler) =
+                super::reauth_mfa_response(flow, Zeroizing::new("123456".to_string())).unwrap();
+            match method {
+                "AccessPass" | "PhoneAppOTP" => {
+                    assert!(matches!(request, AuthRequest::Input { .. }))
+                }
+                "PhoneAppNotification" => assert!(matches!(request, AuthRequest::MFAPoll { .. })),
+                "FidoKey" => assert!(matches!(request, AuthRequest::Fido { .. })),
+                _ => unreachable!(),
+            }
+            match handler {
+                AuthCredHandler::MFA {
+                    reauth_hello_pin: Some(pin),
+                    ..
+                } => assert_eq!(pin.as_str(), "123456"),
+                _ => panic!("reauthentication PIN not retained"),
+            }
+        }
+    }
+
+    #[test]
+    fn fido_unavailable_keeps_reauth_pin_for_password_fallback() {
+        let handler = super::fido_unavailable_handler(Some(Zeroizing::new("123456".to_string())));
+        match handler {
+            AuthCredHandler::ReauthPassword { reauth_hello_pin } => {
+                assert_eq!(reauth_hello_pin.as_str(), "123456")
+            }
+            _ => panic!("reauthentication PIN not retained"),
+        }
+        assert!(matches!(
+            super::fido_unavailable_handler(None),
+            AuthCredHandler::None
+        ));
     }
 
     #[test]
