@@ -1040,6 +1040,7 @@ impl IdProvider for HimmelblauProvider {
                                 gidnumber: uid,
                             }];
                             return Ok(UserTokenState::Provisional(UserToken {
+                                sam_account_name: None,
                                 name: account_id.clone(),
                                 spn: account_id.clone(),
                                 uuid: fake_uuid,
@@ -4722,6 +4723,28 @@ impl HimmelblauProvider {
                 posix_attrs = HashMap::new();
             }
         };
+        let previous_local_name = old_token
+            .filter(|old| old.uuid == uuid && old.spn.eq_ignore_ascii_case(&spn))
+            .and_then(|old| old.sam_account_name.clone());
+        let local_name = if self.config.lock().await.get_sam_name_mapping() {
+            match &value {
+                TokenOrObj::UserObj((_, user)) => user.on_premises_sam_account_name.clone(),
+                TokenOrObj::UserToken(_) => match &access_token {
+                    Some(access_token) => match self.graph.request_user(access_token, &spn).await {
+                        Ok(user) => user.on_premises_sam_account_name,
+                        Err(e) => {
+                            debug!(?e, "Failed fetching onPremisesSamAccountName");
+                            previous_local_name.clone()
+                        }
+                    },
+                    None => previous_local_name.clone(),
+                },
+            }
+            .filter(|name| crate::config::portable_login_name(name))
+            .map(|name| name.to_ascii_lowercase())
+        } else {
+            None
+        };
         let valid = true;
         let user_map = UserMap::new(&self.config.lock().await.get_user_map_file());
         let (uidnumber, gidnumber) = match user_map.get_local_from_upn(&spn) {
@@ -4883,6 +4906,7 @@ impl HimmelblauProvider {
         }
 
         Ok(UserToken {
+            sam_account_name: local_name,
             name: spn.clone(),
             spn: spn.clone(),
             uuid,

@@ -1401,6 +1401,7 @@ mod tests {
 
     fn test_account() -> UserToken {
         UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Before".to_string(),
@@ -1573,6 +1574,7 @@ mod tests {
             uuid: uuid::uuid!("b500be97-8552-42a5-aca0-668bc5625705"),
         };
         let lookup_only = UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Test User".to_string(),
@@ -1585,6 +1587,7 @@ mod tests {
             valid: true,
         };
         let authenticated = UserToken {
+            sam_account_name: None,
             name: "authenticated".to_string(),
             spn: "authenticated@example.com".to_string(),
             gidnumber: 2002,
@@ -1702,6 +1705,7 @@ mod tests {
         assert!(dbtxn.migrate().is_ok());
 
         let mut ut1 = UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Test User".to_string(),
@@ -1874,6 +1878,7 @@ mod tests {
         };
 
         let mut ut1 = UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Test User".to_string(),
@@ -1944,6 +1949,7 @@ mod tests {
 
         let uuid1 = uuid::uuid!("0302b99c-f0f6-41ab-9492-852692b0fd16");
         let mut ut1 = UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Test User".to_string(),
@@ -2067,6 +2073,7 @@ mod tests {
         assert!(dbtxn.migrate().is_ok());
 
         let mut ut1 = UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Test User".to_string(),
@@ -2080,6 +2087,7 @@ mod tests {
         };
 
         let ut2 = UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             displayname: "Test User".to_string(),

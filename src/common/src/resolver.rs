@@ -632,6 +632,7 @@ mod tests {
             gidnumber: 2100,
         };
         UserToken {
+            sam_account_name: None,
             name: "testuser".to_string(),
             spn: "testuser@example.com".to_string(),
             uuid: uuid::uuid!("0302b99c-f0f6-41ab-9492-852692b0fd16"),
@@ -1222,6 +1223,7 @@ mod tests {
         {
             let index = u32::try_from(index).unwrap();
             let token = UserToken {
+                sam_account_name: None,
                 name: spn.split('@').next().unwrap().to_string(),
                 spn: spn.to_string(),
                 uuid: uuid::Uuid::new_v4(),
@@ -1260,6 +1262,7 @@ mod tests {
         let resolver = setup_resolver().await;
         let mut dbtxn = resolver.db.write().await;
         let second = UserToken {
+            sam_account_name: None,
             name: "second".to_string(),
             spn: "second@example.com".to_string(),
             uuid: uuid::Uuid::new_v4(),
@@ -4265,6 +4268,7 @@ where
 
     fn nss_user_from_token(&self, tok: UserToken, cacheable: bool) -> NssUser {
         NssUser {
+            sam_account_name: tok.sam_account_name.clone(),
             homedir: self.token_abs_homedirectory(&tok),
             name: self.token_uidattr(&tok),
             uid: tok.gidnumber,

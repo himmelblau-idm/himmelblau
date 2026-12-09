@@ -2977,6 +2977,7 @@ impl IdProvider for OidcProvider {
         };
 
         Ok(UserTokenState::Provisional(UserToken {
+            sam_account_name: None,
             name: account_id.to_string(),
             spn: account_id.to_string(),
             uuid: object_id,

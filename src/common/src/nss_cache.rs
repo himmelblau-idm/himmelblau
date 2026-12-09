@@ -53,7 +53,9 @@ impl NssCache {
         let conn = if path.exists() {
             if is_root && *mode == Mode::ReadWrite {
                 writable = true;
-                Some(Connection::open(db_path)?)
+                let conn = Connection::open(db_path)?;
+                Self::create_alias_table(&conn)?;
+                Some(conn)
             } else {
                 Some(Connection::open_with_flags(
                     db_path,
@@ -75,6 +77,7 @@ impl NssCache {
                  )",
                 [],
             )?;
+            Self::create_alias_table(&conn)?;
             fs::set_permissions(db_path, fs::Permissions::from_mode(0o644))
                 .map_err(|_| rusqlite::Error::InvalidPath(db_path.into()))?;
             Some(conn)
@@ -83,6 +86,16 @@ impl NssCache {
         };
 
         Ok(NssCache { conn, writable })
+    }
+
+    fn create_alias_table(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sam_aliases (
+            upn TEXT PRIMARY KEY COLLATE NOCASE, local_name TEXT NOT NULL COLLATE NOCASE
+        )",
+            [],
+        )?;
+        Ok(())
     }
 
     pub fn insert_user(&self, user: &NssUser) -> Result<()> {
@@ -96,6 +109,15 @@ impl NssCache {
                     )?;
                     return Ok(());
                 }
+                // Alias learning is independent of fallback-entry expiry. An expired
+                // identity must still be usable for offline authentication by its alias.
+                match &user.sam_account_name {
+                    Some(alias) => conn.execute(
+                        "INSERT OR REPLACE INTO sam_aliases (upn, local_name) VALUES (?1, ?2)",
+                        params![user.name, alias],
+                    )?,
+                    None => conn.execute("DELETE FROM sam_aliases WHERE upn = ?1", [&user.name])?,
+                };
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
@@ -117,6 +139,23 @@ impl NssCache {
             }
         }
         Ok(())
+    }
+
+    /// Resolve only a unique short alias. Qualified names always mean UPNs.
+    pub fn get_upn_by_local_name(&self, alias: &str) -> Option<String> {
+        if !crate::config::portable_login_name(alias) {
+            return None;
+        }
+        let conn = self.conn.as_ref()?;
+        let mut stmt = conn
+            .prepare("SELECT upn FROM sam_aliases WHERE local_name = ?1 LIMIT 2")
+            .ok()?;
+        let mut rows = stmt.query([alias]).ok()?;
+        let upn: String = rows.next().ok()??.get(0).ok()?;
+        if rows.next().ok()?.is_some() {
+            return None;
+        }
+        Some(upn)
     }
 
     pub fn get_user(&self, id: &Id) -> Option<NssUser> {
@@ -151,6 +190,7 @@ impl NssCache {
                 }
 
                 Some(NssUser {
+                    sam_account_name: None,
                     name: row.get(0).ok()?,
                     uid: row.get(1).ok()?,
                     gid: row.get(2).ok()?,
@@ -191,6 +231,7 @@ impl NssCache {
                 let last_updated: i64 = row.get(6)?;
                 if now - last_updated <= max_age_secs {
                     Ok(Some(NssUser {
+                        sam_account_name: None,
                         name: row.get(0)?,
                         uid: row.get(1)?,
                         gid: row.get(2)?,
@@ -232,6 +273,7 @@ mod tests {
             )",
         )
         .unwrap();
+        NssCache::create_alias_table(&conn).unwrap();
         NssCache {
             conn: Some(conn),
             writable: true,
@@ -240,6 +282,7 @@ mod tests {
 
     fn test_user() -> NssUser {
         NssUser {
+            sam_account_name: None,
             name: "user@example.com".to_string(),
             uid: 2000,
             gid: 2000,
@@ -255,8 +298,10 @@ mod tests {
         let cache = test_cache();
         let mut user = test_user();
         let id = Id::Name(user.name.clone());
+        user.sam_account_name = Some("onprem-user".into());
 
         cache.insert_user(&user).unwrap();
+        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
         assert!(cache.get_user(&id).is_none());
         user.cacheable = true;
         cache.insert_user(&user).unwrap();
@@ -301,5 +346,76 @@ mod tests {
             assert_eq!(users.len(), 1);
             assert_eq!(users[0].name, unrelated.name);
         }
+    }
+    #[test]
+    fn learned_alias_keeps_canonical_keys_and_survives_offline_expiry() {
+        let cache = test_cache();
+        let mut user = test_user();
+        user.cacheable = true;
+        user.sam_account_name = Some("onprem-user".into());
+        cache.insert_user(&user).unwrap();
+        assert_eq!(
+            cache.get_upn_by_local_name("ONPREM-USER"),
+            Some(user.name.clone())
+        );
+        assert_eq!(cache.get_user(&Id::Gid(user.uid)).unwrap().name, user.name);
+        assert_eq!(cache.get_users()[0].name, user.name);
+        assert!(cache
+            .get_upn_by_local_name("onprem-user@example.com")
+            .is_none());
+
+        // Resolver's offline/expired result evicts NSS data, but its learned
+        // alias must remain available to select the same UPN for PAM.
+        user.cacheable = false;
+        user.sam_account_name = Some("untrusted-alias".into());
+        cache.insert_user(&user).unwrap();
+        assert!(cache.get_user(&Id::Gid(user.uid)).is_none());
+        assert_eq!(
+            cache.get_upn_by_local_name("onprem-user"),
+            Some(user.name.clone())
+        );
+        assert!(cache.get_upn_by_local_name("untrusted-alias").is_none());
+    }
+
+    #[test]
+    fn duplicate_aliases_are_ambiguous_and_authoritative_refresh_removes_old_alias() {
+        let cache = test_cache();
+        let mut user = test_user();
+        user.cacheable = true;
+        user.sam_account_name = Some("onprem-user".into());
+        cache.insert_user(&user).unwrap();
+        let mut other = test_user();
+        other.name = "other@example.com".into();
+        other.uid = 3000;
+        other.cacheable = true;
+        other.sam_account_name = Some("ONPREM-USER".into());
+        cache.insert_user(&other).unwrap();
+        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
+        other.sam_account_name = None;
+        cache.insert_user(&other).unwrap();
+        assert_eq!(
+            cache.get_upn_by_local_name("onprem-user"),
+            Some(user.name.clone())
+        );
+        user.sam_account_name = Some("renamed".into());
+        cache.insert_user(&user).unwrap();
+        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
+        assert_eq!(cache.get_upn_by_local_name("renamed"), Some(user.name));
+    }
+
+    #[test]
+    fn legacy_nss_cache_remains_readable_and_can_learn_aliases_after_upgrade() {
+        let cache = test_cache();
+        let mut user = test_user();
+        user.cacheable = true;
+        cache.insert_user(&user).unwrap();
+        let conn = cache.conn.as_ref().unwrap();
+        conn.execute("DROP TABLE sam_aliases", []).unwrap();
+        assert_eq!(cache.get_user(&Id::Gid(user.uid)).unwrap().name, user.name);
+        assert!(cache.get_upn_by_local_name("onprem-user").is_none());
+        NssCache::create_alias_table(conn).unwrap();
+        user.sam_account_name = Some("onprem-user".into());
+        cache.insert_user(&user).unwrap();
+        assert_eq!(cache.get_upn_by_local_name("onprem-user"), Some(user.name));
     }
 }

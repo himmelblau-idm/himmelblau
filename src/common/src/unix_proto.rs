@@ -21,6 +21,9 @@ fn default_true() -> bool {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct NssUser {
     pub name: String,
+    /// Optional learned login alias; `name` and all identity keys remain canonical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sam_account_name: Option<String>,
     pub uid: u32,
     pub gid: u32,
     pub gecos: String,
