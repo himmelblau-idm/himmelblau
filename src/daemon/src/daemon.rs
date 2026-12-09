@@ -618,9 +618,11 @@ async fn handle_client(
                         ClientResponse::Error
                     })
             }
-            ClientRequest::ResolveSamAlias(alias) => {
-                ClientResponse::SamAlias(cachelayer.resolve_sam_alias(&alias).await)
-            }
+            ClientRequest::ResolveSamAlias(alias) => cachelayer
+                .resolve_sam_alias(&alias)
+                .await
+                .map(ClientResponse::SamAlias)
+                .unwrap_or(ClientResponse::Error),
             ClientRequest::PamAuthenticateInit(account_id, service, no_hello_pin, force_reauth) => {
                 let account_id = account_id.to_lowercase();
                 let span = span!(Level::INFO, "pam authenticate init");

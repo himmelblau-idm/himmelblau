@@ -30,6 +30,8 @@ pub enum Mode {
     ReadWrite,
 }
 
+const MAX_AGE_SECS: i64 = 48 * 3600;
+
 pub struct NssCache {
     conn: Option<Connection>,
     writable: bool,
@@ -41,7 +43,7 @@ impl NssCache {
         let path = Path::new(db_path);
         let mut writable = false;
 
-        if !path.exists() && is_root {
+        if !path.exists() && is_root && *mode == Mode::ReadWrite {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|_| rusqlite::Error::InvalidPath(parent.into()))?;
@@ -119,10 +121,27 @@ impl NssCache {
         Ok(())
     }
 
+    pub(crate) fn has_canonical_user(&self, upn: &str) -> Result<bool> {
+        let Some(conn) = &self.conn else {
+            return Ok(false);
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM nss_passwd
+                WHERE name = ?1 COLLATE NOCASE AND last_updated >= ?2
+            )",
+            params![upn, now - MAX_AGE_SECS],
+            |row| row.get(0),
+        )
+    }
+
     pub fn get_user(&self, id: &Id) -> Option<NssUser> {
         self.conn.as_ref()?;
 
-        let max_age_secs: i64 = 48 * 3600; // 48 hours
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -146,7 +165,7 @@ impl NssCache {
             let mut rows = stmt.query([param]).ok()?;
             if let Ok(Some(row)) = rows.next() {
                 let last_updated: i64 = row.get(6).ok()?;
-                if now - last_updated > max_age_secs {
+                if now - last_updated > MAX_AGE_SECS {
                     return None;
                 }
 
@@ -173,7 +192,6 @@ impl NssCache {
             return users;
         }
 
-        let max_age_secs: i64 = 48 * 3600; // 48 hours
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -189,7 +207,7 @@ impl NssCache {
 
             let rows = stmt.query_map([], |row| {
                 let last_updated: i64 = row.get(6)?;
-                if now - last_updated <= max_age_secs {
+                if now - last_updated <= MAX_AGE_SECS {
                     Ok(Some(NssUser {
                         name: row.get(0)?,
                         uid: row.get(1)?,
@@ -248,6 +266,24 @@ mod tests {
             shell: "/bin/sh".to_string(),
             cacheable: false,
         }
+    }
+
+    #[test]
+    fn retained_canonical_name_reserves_short_name_until_expiry() {
+        let cache = test_cache();
+        let mut user = test_user();
+        user.cacheable = true;
+        cache.insert_user(&user).unwrap();
+
+        assert!(cache.has_canonical_user("USER@example.com").unwrap());
+        assert!(!cache.has_canonical_user("user@other.example").unwrap());
+        cache
+            .conn
+            .as_ref()
+            .unwrap()
+            .execute("UPDATE nss_passwd SET last_updated = 0", [])
+            .unwrap();
+        assert!(!cache.has_canonical_user("user@example.com").unwrap());
     }
 
     #[test]

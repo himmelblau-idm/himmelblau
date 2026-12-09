@@ -657,7 +657,30 @@ impl<'a> CacheTxn for DbTxn<'a> {
                     [],
                 )
                 .map_err(|e| self.sqlite_error("hsm_data_t create error", &e))?;
+        }
 
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS sam_login_alias_t (
+                    alias TEXT PRIMARY KEY COLLATE NOCASE,
+                    uuid TEXT UNIQUE NOT NULL REFERENCES account_t(uuid) ON DELETE CASCADE,
+                    upn TEXT NOT NULL COLLATE NOCASE
+                );
+                CREATE TRIGGER IF NOT EXISTS sam_login_alias_delete
+                    AFTER DELETE ON account_t
+                    BEGIN
+                        DELETE FROM sam_login_alias_t WHERE uuid = OLD.uuid;
+                    END;
+                CREATE TRIGGER IF NOT EXISTS sam_login_alias_rename
+                    AFTER UPDATE OF spn ON account_t
+                    WHEN OLD.spn != NEW.spn COLLATE NOCASE
+                    BEGIN
+                        DELETE FROM sam_login_alias_t WHERE uuid = OLD.uuid;
+                    END;",
+            )
+            .map_err(|e| self.sqlite_error("create SAM login alias cache", &e))?;
+
+        if db_version < 1 {
             // Since this is the 0th migration, we have to reset the HSM here.
             self.clear_hsm()?;
         }
@@ -715,27 +738,6 @@ impl<'a> CacheTxn for DbTxn<'a> {
                     .map_err(|e| self.sqlite_error("preserve existing account UID", &e))?;
             }
         }
-
-        self.conn
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS sam_login_alias_t (
-                    alias TEXT PRIMARY KEY COLLATE NOCASE,
-                    uuid TEXT UNIQUE NOT NULL REFERENCES account_t(uuid) ON DELETE CASCADE,
-                    upn TEXT NOT NULL COLLATE NOCASE
-                );
-                CREATE TRIGGER IF NOT EXISTS sam_login_alias_delete
-                    AFTER DELETE ON account_t
-                    BEGIN
-                        DELETE FROM sam_login_alias_t WHERE uuid = OLD.uuid;
-                    END;
-                CREATE TRIGGER IF NOT EXISTS sam_login_alias_rename
-                    AFTER UPDATE OF spn ON account_t
-                    WHEN OLD.spn != NEW.spn COLLATE NOCASE
-                    BEGIN
-                        DELETE FROM sam_login_alias_t WHERE uuid = OLD.uuid;
-                    END;",
-            )
-            .map_err(|e| self.sqlite_error("create SAM login alias cache", &e))?;
 
         self.set_db_version(DBV_MAIN, 3)?;
 

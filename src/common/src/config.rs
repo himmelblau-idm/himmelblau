@@ -112,6 +112,17 @@ pub(crate) fn passwd_has_user(path: &str, name: &str) -> bool {
         .is_some_and(|users| users.iter().any(|user| user.name == name))
 }
 
+fn resolve_login_alias(
+    client: &mut DaemonClientBlocking,
+    alias: &str,
+    timeout: u64,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    match client.call_and_wait(&ClientRequest::ResolveSamAlias(alias.to_string()), timeout)? {
+        ClientResponse::SamAlias(upn) => Ok(upn),
+        _ => Err(Error::other("unexpected SAM alias lookup response").into()),
+    }
+}
+
 pub fn split_username(username: &str) -> Option<(&str, &str)> {
     let tup: Vec<&str> = username.split('@').collect();
     if tup.len() == 2 {
@@ -962,28 +973,50 @@ impl HimmelblauConfig {
     /// (empty, or a known local-only name). Callers treat `None` as user-unknown
     /// and must not look it up against Entra. See himmelblau-idm/himmelblau#1392.
     pub fn map_name_to_upn(&self, account_id: &str) -> Option<String> {
-        self.map_login_name_to_upn(account_id).map(|(upn, _)| upn)
+        self.map_name_to_upn_impl(account_id, "/etc/passwd", |alias| {
+            let mut client = DaemonClientBlocking::new(&self.get_socket_path()).ok()?;
+            resolve_login_alias(&mut client, alias, self.get_unix_sock_timeout().min(1))
+                .ok()
+                .flatten()
+        })
     }
 
-    /// Also indicate whether PAM needs to replace the learned alias with the
-    /// canonical account name after authentication.
-    pub fn map_login_name_to_upn(&self, account_id: &str) -> Option<(String, bool)> {
-        let mut used_sam_alias = false;
-        let lookup = |alias: &str| {
-            let mut client = DaemonClientBlocking::new(&self.get_socket_path()).ok()?;
-            let request = ClientRequest::ResolveSamAlias(alias.to_string());
-            // Alias resolution is a cache lookup on the daemon. Bound the
-            // wait so older daemons can still serve ordinary name lookups.
-            match client.call_and_wait(&request, self.get_unix_sock_timeout().min(1)) {
-                Ok(ClientResponse::SamAlias(Some(upn))) => {
-                    used_sam_alias = true;
-                    Some(upn)
+    /// Resolve a PAM login on its authentication connection. An unavailable
+    /// alias lookup must not be treated as a confirmed alias miss.
+    pub fn map_login_name_on_daemon(
+        &self,
+        name: &str,
+        client: &mut DaemonClientBlocking,
+        timeout: u64,
+    ) -> Result<Option<(String, bool)>, Box<dyn std::error::Error>> {
+        let mut lookup_error = None;
+        let mapped = self.map_login_name(name, |alias| {
+            match resolve_login_alias(client, alias, timeout) {
+                Ok(upn) => upn,
+                Err(err) => {
+                    lookup_error = Some(err);
+                    None
                 }
-                _ => None,
             }
-        };
-        self.map_name_to_upn_impl(account_id, "/etc/passwd", lookup)
-            .map(|upn| (upn, used_sam_alias))
+        });
+        match lookup_error {
+            Some(err) => Err(err),
+            None => Ok(mapped),
+        }
+    }
+
+    fn map_login_name(
+        &self,
+        name: &str,
+        resolve_sam: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<(String, bool)> {
+        let mut used_sam_alias = false;
+        let upn = self.map_name_to_upn_impl(name, "/etc/passwd", |alias| {
+            let resolved = resolve_sam(alias);
+            used_sam_alias = resolved.is_some();
+            resolved
+        })?;
+        Some((upn, used_sam_alias))
     }
 
     /// Apply normal account naming rules without consulting learned login aliases.
@@ -1183,6 +1216,62 @@ mod tests {
         let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
         fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
         file_path
+    }
+
+    #[test]
+    fn pam_distinguishes_a_delayed_alias_reply_from_an_unavailable_lookup() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        let config_path =
+            create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = true\n");
+        let config = HimmelblauConfig::new(Some(&config_path)).unwrap();
+        let socket = format!("{config_path}.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let alias = "himmelblau-sam-test";
+        let server = std::thread::spawn(move || {
+            for response in [
+                Some(ClientResponse::SamAlias(Some("user@example.com".into()))),
+                Some(ClientResponse::SamAlias(None)),
+                None,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request =
+                    vec![
+                        0;
+                        serde_json::to_vec(&ClientRequest::ResolveSamAlias(alias.into()))
+                            .unwrap()
+                            .len()
+                    ];
+                stream.read_exact(&mut request).unwrap();
+                if let Some(response) = response {
+                    if matches!(&response, ClientResponse::SamAlias(Some(_))) {
+                        std::thread::sleep(Duration::from_millis(1100));
+                    }
+                    stream
+                        .write_all(&serde_json::to_vec(&response).unwrap())
+                        .unwrap();
+                }
+            }
+        });
+
+        for expected in [
+            Some(("user@example.com", true)),
+            Some(("himmelblau-sam-test@example.com", false)),
+            None,
+        ] {
+            let mut client = DaemonClientBlocking::new(&socket).unwrap();
+            let actual = config.map_login_name_on_daemon(alias, &mut client, 3);
+            if let Some((name, is_alias)) = expected {
+                assert_eq!(actual.unwrap(), Some((name.into(), is_alias)));
+            } else {
+                assert!(actual.is_err());
+            }
+        }
+        server.join().unwrap();
+        fs::remove_file(socket).unwrap();
+        fs::remove_file(config_path).unwrap();
     }
 
     // Helper function to create an empty config (to test defaults without system config interference)

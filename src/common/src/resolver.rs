@@ -28,7 +28,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::config::{passwd_has_user, portable_login_name, split_username, InitgroupsMode};
-use crate::constants::SERVER_CONFIG_PATH;
+use crate::constants::{NSS_CACHE, SERVER_CONFIG_PATH};
 use crate::db::{Cache, CacheError, CacheTxn, Db};
 use crate::idprovider::interface::{
     AuthCacheAction,
@@ -45,6 +45,7 @@ use crate::idprovider::interface::{
     UserToken,
     UserTokenState,
 };
+use crate::nss_cache::{Mode, NssCache};
 use crate::unix_config::{HomeAttr, UidAttr};
 use crate::unix_proto::{HomeDirectoryInfo, NssGroup, NssUser, PamAuthRequest, PamAuthResponse};
 
@@ -2927,7 +2928,10 @@ mod tests {
         let resolver = setup_resolver().await;
         // A local group of this name has no bearing on a user lookup.
         resolver
-            .reload_nxset([("Shared".to_string(), 32760)].into_iter())
+            .reload_nxset(
+                std::iter::empty(),
+                [("Shared".to_string(), 32760)].into_iter(),
+            )
             .await;
         let mut first = test_token();
         let mut second = first.clone();
@@ -2952,7 +2956,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            resolver.resolve_sam_alias("SHARED").await.as_deref(),
+            resolver
+                .resolve_sam_alias("SHARED")
+                .await
+                .unwrap()
+                .as_deref(),
             Some(first.spn.as_str())
         );
 
@@ -2960,7 +2968,11 @@ mod tests {
         // appears, the alias is permanently released, even if that row expires.
         resolver.invalidate(false).await.unwrap();
         assert_eq!(
-            resolver.resolve_sam_alias("shared").await.as_deref(),
+            resolver
+                .resolve_sam_alias("shared")
+                .await
+                .unwrap()
+                .as_deref(),
             Some(first.spn.as_str())
         );
         second.name = "shared@example.com".to_string();
@@ -2969,7 +2981,7 @@ mod tests {
             .set_cache_usertoken_guarded(&mut second, 3, None, None)
             .await
             .unwrap();
-        assert_eq!(resolver.resolve_sam_alias("shared").await, None);
+        assert_eq!(resolver.resolve_sam_alias("shared").await.unwrap(), None);
 
         resolver
             .set_cache_usertoken_guarded(&mut first, 4, None, Some(&first_alias))
@@ -2978,7 +2990,7 @@ mod tests {
 
         // The old claim never reappears, even if the canonical account is removed.
         resolver.delete_cache_usertoken(second.uuid).await.unwrap();
-        assert_eq!(resolver.resolve_sam_alias("shared").await, None);
+        assert_eq!(resolver.resolve_sam_alias("shared").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -3006,7 +3018,10 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(response, PamAuthResponse::HelloTOTP { .. }));
-        assert_eq!(resolver.resolve_sam_alias("onprem-user").await, None);
+        assert_eq!(
+            resolver.resolve_sam_alias("onprem-user").await.unwrap(),
+            None
+        );
 
         let response = resolver
             .pam_account_authenticate_step(
@@ -3019,7 +3034,11 @@ mod tests {
             .unwrap();
         assert!(matches!(response, PamAuthResponse::Success));
         assert_eq!(
-            resolver.resolve_sam_alias("onprem-user").await.as_deref(),
+            resolver
+                .resolve_sam_alias("onprem-user")
+                .await
+                .unwrap()
+                .as_deref(),
             Some("testuser@example.com")
         );
     }
@@ -3041,7 +3060,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            resolver.resolve_sam_alias("original").await.as_deref(),
+            resolver
+                .resolve_sam_alias("original")
+                .await
+                .unwrap()
+                .as_deref(),
             Some(user.spn.as_str())
         );
 
@@ -3050,9 +3073,13 @@ mod tests {
             .set_cache_usertoken_guarded(&mut user, 3, None, Some(&observation))
             .await
             .unwrap();
-        assert_eq!(resolver.resolve_sam_alias("original").await, None);
+        assert_eq!(resolver.resolve_sam_alias("original").await.unwrap(), None);
         assert_eq!(
-            resolver.resolve_sam_alias("renamed").await.as_deref(),
+            resolver
+                .resolve_sam_alias("renamed")
+                .await
+                .unwrap()
+                .as_deref(),
             Some(user.spn.as_str())
         );
 
@@ -3063,7 +3090,7 @@ mod tests {
             .set_cache_usertoken_guarded(&mut user, 4, None, None)
             .await
             .unwrap();
-        assert_eq!(resolver.resolve_sam_alias("renamed").await, None);
+        assert_eq!(resolver.resolve_sam_alias("renamed").await.unwrap(), None);
         resolver
             .set_cache_usertoken_guarded(&mut user, 5, None, Some(&observation))
             .await
@@ -3074,15 +3101,19 @@ mod tests {
             .set_cache_usertoken_guarded(&mut user, 6, None, Some(&observation))
             .await
             .unwrap();
-        assert_eq!(resolver.resolve_sam_alias("renamed").await, None);
+        assert_eq!(resolver.resolve_sam_alias("renamed").await.unwrap(), None);
         observation.name = Some("restored".to_string());
         resolver
             .set_cache_usertoken_guarded(&mut user, 7, None, Some(&observation))
             .await
             .unwrap();
-        assert!(resolver.resolve_sam_alias("restored").await.is_some());
+        assert!(resolver
+            .resolve_sam_alias("restored")
+            .await
+            .unwrap()
+            .is_some());
         resolver.invalidate(true).await.unwrap();
-        assert_eq!(resolver.resolve_sam_alias("restored").await, None);
+        assert_eq!(resolver.resolve_sam_alias("restored").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -3699,16 +3730,23 @@ where
                 .name
                 .as_deref()
                 .filter(|name| portable_login_name(name) && !passwd_has_user("/etc/passwd", name));
-            let txn = self.db.write().await;
-            match txn
-                .update_login_alias(
+            let result = async {
+                let alias = match alias {
+                    Some(name) if self.nss_reserves_login_cn(name)? => None,
+                    _ => alias,
+                };
+                let txn = self.db.write().await;
+                let inserted = txn.update_login_alias(
                     token.uuid,
                     &token.spn,
                     alias,
                     self.login_cn_domain.as_deref(),
-                )
-                .and_then(|inserted| txn.commit().map(|()| inserted))
-            {
+                )?;
+                txn.commit()?;
+                Ok::<_, CacheError>(inserted)
+            }
+            .await;
+            match result {
                 Ok(true) => {}
                 Ok(false) => debug!(?alias, "SAM login alias is already in use"),
                 Err(err) => warn!(?err, "Failed to update SAM login alias"),
@@ -4597,18 +4635,37 @@ where
         Ok(Some(named))
     }
 
+    fn nss_reserves_login_cn(&self, alias: &str) -> Result<bool, CacheError> {
+        let Some(domain) = self.login_cn_domain.as_deref() else {
+            return Ok(false);
+        };
+        let upn = format!("{alias}@{domain}");
+        NssCache::new(NSS_CACHE, &Mode::ReadOnly)
+            .and_then(|cache| cache.has_canonical_user(&upn))
+            .map_err(|err| {
+                warn!(
+                    ?err,
+                    "Could not check canonical login name in the NSS cache"
+                );
+                CacheError::Sqlite
+            })
+    }
+
     /// Public lookup of a login alias. The daemon keeps database writes and
     /// the underlying identity cache private.
-    pub async fn resolve_sam_alias(&self, alias: &str) -> Option<String> {
-        if !portable_login_name(alias) {
-            return None;
+    pub async fn resolve_sam_alias(&self, alias: &str) -> ResolverResult<Option<String>> {
+        if !portable_login_name(alias)
+            || self
+                .nss_reserves_login_cn(alias)
+                .map_err(|_| ResolverError)?
+        {
+            return Ok(None);
         }
         self.db
             .read()
             .await
             .resolve_login_alias(alias, self.login_cn_domain.as_deref())
-            .ok()
-            .flatten()
+            .map_err(|_| ResolverError)
     }
 
     /// Checks PAM account access, applying the configured group allow list.

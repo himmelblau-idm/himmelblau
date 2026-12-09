@@ -410,6 +410,29 @@ fn canonicalize_pam_user(
     }
 }
 
+const SAM_LOGIN_DATA: &str = "pam_himmelblau_sam_login";
+
+struct SamLogin {
+    pam_user: String,
+    upn: String,
+}
+
+fn sam_login(pamh: &PamHandle) -> Option<&Option<SamLogin>> {
+    // This module uses SAM_LOGIN_DATA exclusively for Option<SamLogin>.
+    unsafe { pamh.get_data(SAM_LOGIN_DATA).ok() }
+}
+
+fn map_account_for_pam(pamh: &PamHandle, name: &str, cfg: &HimmelblauConfig) -> Option<String> {
+    if let Some(login) = sam_login(pamh).and_then(Option::as_ref) {
+        if login.pam_user == name {
+            return Some(login.upn.clone());
+        }
+    }
+    UserMap::new(&cfg.get_user_map_file())
+        .get_upn_from_local(name)
+        .or_else(|| cfg.map_name_to_upn(name))
+}
+
 impl PamHooks for PamKanidm {
     #[instrument(skip(pamh, args, _flags))]
     fn acct_mgmt(pamh: &PamHandle, args: Vec<&CStr>, _flags: PamFlag) -> PamResultCode {
@@ -440,13 +463,8 @@ impl PamHooks for PamKanidm {
             Ok(cfg) => cfg,
             Err(e) => return e,
         };
-        let user_map = UserMap::new(&cfg.get_user_map_file());
-        let account_id = match user_map.get_upn_from_local(&account_id) {
-            Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
-                Some(upn) => upn,
-                None => return PamResultCode::PAM_IGNORE,
-            },
+        let Some(account_id) = map_account_for_pam(pamh, &account_id, &cfg) else {
+            return PamResultCode::PAM_IGNORE;
         };
         let req = ClientRequest::PamAccountAllowed(account_id);
         // PamResultCode::PAM_IGNORE
@@ -566,12 +584,17 @@ impl PamHooks for PamKanidm {
             service_canonicalizes_user(&cfg.get_canonicalize_user_services(), svc)
         });
         let user_map = UserMap::new(&cfg.get_user_map_file());
-        let (account_id, used_sam_alias) = match user_map.get_upn_from_local(&account_id) {
-            Some(account_id) => (account_id, false),
-            None => match cfg.map_login_name_to_upn(&account_id) {
-                Some(mapping) => mapping,
-                None => return PamResultCode::PAM_IGNORE,
-            },
+        if sam_login(pamh).is_some_and(Option::is_some) {
+            if let Err(err) = pamh.set_data(SAM_LOGIN_DATA, Box::new(None::<SamLogin>)) {
+                return err;
+            }
+        }
+
+        let map_login = |client: &mut DaemonClientBlocking, timeout| match user_map
+            .get_upn_from_local(&login_name)
+        {
+            Some(upn) => Ok(Some((upn, false))),
+            None => cfg.map_login_name_on_daemon(&login_name, client, timeout),
         };
 
         let authtok = match pamh.get_authtok() {
@@ -605,6 +628,11 @@ impl PamHooks for PamKanidm {
             if let Some(authtok) = authtok {
                 match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
                     Ok(mut dc) => {
+                        let Ok(Some((account_id, _))) =
+                            map_login(&mut dc, cfg.get_unix_sock_timeout().min(1))
+                        else {
+                            return PamResultCode::PAM_IGNORE;
+                        };
                         let req = ClientRequest::PamTryUnseal(account_id, authtok);
                         if let Err(e) = dc.call_and_forget(&req) {
                             debug!(err = ?e, "try_unseal: failed to send request");
@@ -629,10 +657,19 @@ impl PamHooks for PamKanidm {
         let set_authtok = opts.set_authtok;
         let keyring_secret = Arc::new(Mutex::new(authtok.clone()));
         let base_printer: Arc<dyn MessagePrinter> = Arc::new(PamConvMessagePrinter::new(conv));
-        let daemon_client =
+        let mut daemon_client =
             match wait_for_daemon_client(cfg.get_socket_path().as_str(), &base_printer) {
                 Ok(client) => client,
                 Err(code) => return code,
+            };
+        let (account_id, used_sam_alias) =
+            match map_login(&mut daemon_client, cfg.get_unix_sock_timeout()) {
+                Ok(Some(mapped)) => mapped,
+                Ok(None) => return PamResultCode::PAM_IGNORE,
+                Err(err) => {
+                    error!(?err, "Could not resolve the PAM login name");
+                    return PamResultCode::PAM_AUTHINFO_UNAVAIL;
+                }
             };
         let msg_printer: Arc<dyn MessagePrinter> = if set_authtok {
             Arc::new(KeyringCaptureMessagePrinter::new(
@@ -645,7 +682,7 @@ impl PamHooks for PamKanidm {
 
         // Authentication consumes cfg. Preserve the same mapping configuration for
         // the optional post-success identity check, not a freshly reloaded config.
-        let canonicalize_cfg = (canonicalize_user || used_sam_alias).then(|| cfg.clone());
+        let canonicalize_cfg = canonicalize_user.then(|| cfg.clone());
         let result = authenticate_with_client(
             daemon_client,
             authtok,
@@ -669,10 +706,11 @@ impl PamHooks for PamKanidm {
         }
 
         if result == PamResultCode::PAM_SUCCESS {
-            if let Some(cfg) = canonicalize_cfg {
-                if used_sam_alias {
-                    // Resolve the authenticated UPN, since the original alias
-                    // may have been reassigned or removed during authentication.
+            if used_sam_alias {
+                let mut pam_user = login_name;
+                if let Some(cfg) = canonicalize_cfg {
+                    // Resolve the authenticated UPN even if the alias changed
+                    // while the user was authenticating.
                     let canonical = canonical_user_name_for_account(
                         &account_id,
                         &account_id,
@@ -683,14 +721,23 @@ impl PamHooks for PamKanidm {
                                 .or_else(|| cfg.map_name_to_upn_without_sam(name))
                         },
                     )
-                    .unwrap_or(account_id);
+                    .unwrap_or_else(|| account_id.clone());
                     if let Err(err) = pamh.set_item_str::<PamUser>(&canonical) {
                         error!(?err, %canonical, "Failed to set PAM_USER");
                         return PamResultCode::PAM_SYSTEM_ERR;
                     }
-                } else {
-                    canonicalize_pam_user(pamh, &login_name, &account_id, &cfg, &user_map);
+                    pam_user = canonical;
                 }
+                let login = SamLogin {
+                    pam_user,
+                    upn: account_id,
+                };
+                if let Err(err) = pamh.set_data(SAM_LOGIN_DATA, Box::new(Some(login))) {
+                    error!(?err, "Failed to save the authenticated SAM login");
+                    return PamResultCode::PAM_SYSTEM_ERR;
+                }
+            } else if let Some(cfg) = canonicalize_cfg {
+                canonicalize_pam_user(pamh, &login_name, &account_id, &cfg, &user_map);
             }
         }
 
@@ -724,13 +771,8 @@ impl PamHooks for PamKanidm {
             Ok(cfg) => cfg,
             Err(e) => return e,
         };
-        let user_map = UserMap::new(&cfg.get_user_map_file());
-        let account_id = match user_map.get_upn_from_local(&account_id) {
-            Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
-                Some(upn) => upn,
-                None => return PamResultCode::PAM_IGNORE,
-            },
+        let Some(account_id) = map_account_for_pam(pamh, &account_id, &cfg) else {
+            return PamResultCode::PAM_IGNORE;
         };
 
         // Local user (no UPN): not a Himmelblau/Entra account. Return PAM_IGNORE
@@ -1256,13 +1298,8 @@ impl PamHooks for PamKanidm {
             Ok(cfg) => cfg,
             Err(e) => return e,
         };
-        let user_map = UserMap::new(&cfg.get_user_map_file());
-        let account_id = match user_map.get_upn_from_local(&account_id) {
-            Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
-                Some(upn) => upn,
-                None => return PamResultCode::PAM_IGNORE,
-            },
+        let Some(account_id) = map_account_for_pam(pamh, &account_id, &cfg) else {
+            return PamResultCode::PAM_IGNORE;
         };
 
         let req = ClientRequest::PamAccountBeginSession(account_id);
