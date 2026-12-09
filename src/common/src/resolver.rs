@@ -4799,6 +4799,10 @@ where
                         // that the provider can enforce the remaining MFA requirements.
                         return Err(ResolverError);
                     }
+                    (AuthCredHandler::MFA { .. }, _) => {
+                        // A pending MFA flow must complete online.
+                        return Err(ResolverError);
+                    }
                     (_, PamAuthRequest::Password { cred }) => {
                         match self.check_cache_userpassword(token.uuid, cred).await {
                             Ok(true) => Ok(AuthResult::Success {
@@ -4810,10 +4814,6 @@ where
                                 return Err(ResolverError);
                             }
                         }
-                    }
-                    (AuthCredHandler::MFA { .. }, _) => {
-                        // AuthCredHandler::MFA is invalid for offline auth
-                        return Err(ResolverError);
                     }
                     (AuthCredHandler::SetupPin { .. }, _) => {
                         // AuthCredHandler::SetupPin is invalid for offline auth
