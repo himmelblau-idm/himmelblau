@@ -4780,23 +4780,19 @@ impl HimmelblauProvider {
                     .map(|alias| (old.uuid, old.spn.as_str(), alias))
             })
             .or(sam_fallback);
-        let local_name = if self.config.lock().await.get_sam_name_mapping() {
-            let lookup = match &value {
-                TokenOrObj::UserObj((_, user)) => Ok(user.on_premises_sam_account_name.clone()),
-                TokenOrObj::UserToken(_) => match &access_token {
-                    Some(access_token) => self
-                        .graph
-                        .request_user(access_token, &spn)
-                        .await
-                        .map(|user| user.on_premises_sam_account_name)
-                        .map_err(|e| debug!(?e, "Failed fetching onPremisesSamAccountName")),
-                    None => Err(()),
-                },
-            };
-            sam_alias_after_lookup(lookup, previous_alias, uuid, &spn)
-        } else {
-            None
+        let lookup = match &value {
+            TokenOrObj::UserObj((_, user)) => Ok(user.on_premises_sam_account_name.clone()),
+            TokenOrObj::UserToken(_) => match &access_token {
+                Some(access_token) => self
+                    .graph
+                    .request_user(access_token, &spn)
+                    .await
+                    .map(|user| user.on_premises_sam_account_name)
+                    .map_err(|e| debug!(?e, "Failed fetching onPremisesSamAccountName")),
+                None => Err(()),
+            },
         };
+        let local_name = sam_alias_after_lookup(lookup, previous_alias, uuid, &spn);
         let valid = true;
         let user_map = UserMap::new(&self.config.lock().await.get_user_map_file());
         let (uidnumber, gidnumber) = match user_map.get_local_from_upn(&spn) {

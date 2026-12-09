@@ -8,6 +8,9 @@
            order="1700">
 <description>
 Allows users to enter the short form of their username (e.g., 'dave') instead of the full UPN.
+Independently of this setting, Himmelblau automatically accepts a learned Entra ID onPremisesSamAccountName as a short login alias for the user's UPN. First sign in with the full UPN; privileged NSS lookups then learn the alias from Microsoft Graph. Learned aliases persist across restarts and NSS entry expiry for offline sign-in. Clearing the NSS cache removes learned aliases; sign in with the UPN to learn them again.
+SAM aliases are case insensitive and must be unique portable login names: ASCII letters, digits, period, underscore and hyphen, starting with a letter, digit or underscore and not entirely numeric. Full UPN inputs, local users, explicit user mappings and name_mapping_script retain their existing precedence. Learned SAM aliases take precedence over CN shorthand; use the full UPN if an alias collides with another account's CN. Missing, invalid or duplicate SAM names fall back to the existing lookup rules.
+NSS account names, display names, UID/GIDs, home paths and internal identities retain their existing CN/UPN behavior. SAM aliases do not rename accounts and do not require a configuration option.
 </description>
 <conf_description>Map short usernames to UPNs in the primary domain.</conf_description>
 <default>true</default>
