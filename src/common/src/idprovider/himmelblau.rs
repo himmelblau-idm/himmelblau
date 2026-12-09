@@ -196,6 +196,10 @@ fn is_device_removed_error(error_codes: &[u32]) -> bool {
     error_codes.contains(&(135011_u32)) || error_codes.contains(&DEVICE_AUTH_FAIL)
 }
 
+fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
+    error_codes.contains(&70043) && !is_device_removed_error(error_codes)
+}
+
 #[derive(Clone, Copy)]
 enum PrtCacheUpdate {
     Fresh,
@@ -2440,7 +2444,8 @@ impl IdProvider for HimmelblauProvider {
                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                     token
                 } else if $keytype == KeyType::Hello {
-                    match self
+                    // Release the client lock before reauthentication can lock it again.
+                    let hello_result = self
                         .client
                         .lock()
                         .await
@@ -2453,8 +2458,8 @@ impl IdProvider for HimmelblauProvider {
                             tpm,
                             machine_key,
                         )
-                        .await
-                    {
+                        .await;
+                    match hello_result {
                         Ok(token) => {
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                             token
@@ -2546,6 +2551,9 @@ impl IdProvider for HimmelblauProvider {
                                         ));
                                     }
                                 }
+                            } else if is_sign_in_frequency_expired(&e.error_codes) {
+                                self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                request_reauth!($cred.clone());
                             } else if client_id == Some(EDGE_BROWSER_CLIENT_ID) {
                                 /* Authentication failed with Edge Browser client ID.
                                  * Fall back to default app ID - group names may not
@@ -2785,6 +2793,14 @@ impl IdProvider for HimmelblauProvider {
                                                     ));
                                                 }
                                             }
+                                    } else if is_sign_in_frequency_expired(&e.error_codes) {
+                                        keystore.delete_tagged_hsm_key(&hello_prt_tag).map_err(|err| {
+                                            error!("Failed to delete expired hello PRT: {:?}", err);
+                                            IdpError::Tpm
+                                        })?;
+                                        self.refresh_cache.remove_prt(account_id).await;
+                                        self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                        request_reauth!($cred.clone());
                                     } else {
                                         check_new_device_enrollment_required!(e, self, keystore)
                                     }
@@ -5411,6 +5427,14 @@ impl HimmelblauProvider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sign_in_frequency_expiration_is_narrowly_classified() {
+        assert!(super::is_sign_in_frequency_expired(&[70043]));
+        assert!(!super::is_sign_in_frequency_expired(&[]));
+        assert!(!super::is_sign_in_frequency_expired(&[70044]));
+        assert!(!super::is_sign_in_frequency_expired(&[70043, 135011]));
+    }
+
     use super::{cloud_tgt_is_fresh, kerberos_credentials_end_secs, ticket_remaining_validity};
     use super::{
         enrollment_error_to_user_message, is_device_removed_error, is_mfa_required_for_enrollment,
