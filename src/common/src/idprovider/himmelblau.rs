@@ -2308,6 +2308,14 @@ impl IdProvider for HimmelblauProvider {
                         )
                         .await;
                     let exchange_result = match exchange_result {
+                        // Once Entra requires reauthentication, do not retry an
+                        // alternate app and accidentally treat a network failure
+                        // from that retry as permission for offline Hello.
+                        Err(MsalError::AcquireTokenFailed(e))
+                            if is_sign_in_frequency_expired(&e.error_codes) =>
+                        {
+                            Err(MsalError::AcquireTokenFailed(e))
+                        }
                         Err(MsalError::AcquireTokenFailed(e))
                             if e.error_codes.contains(&CONSENT_REQUIRED) =>
                         {
@@ -2366,7 +2374,9 @@ impl IdProvider for HimmelblauProvider {
                             }
                             Some(token)
                         }
-                        Err(e) if $hello_key_was_just_provisioned => {
+                        Err(e) if $hello_key_was_just_provisioned
+                            && !matches!(&e, MsalError::AcquireTokenFailed(response)
+                                if is_sign_in_frequency_expired(&response.error_codes)) => {
                             debug!(?e, "Post-enrollment PRT reuse failed; using Hello fallback");
                             None
                         }
@@ -5453,6 +5463,10 @@ mod tests {
     #[test]
     fn sign_in_frequency_expiration_is_narrowly_classified() {
         assert!(super::is_sign_in_frequency_expired(&[70043]));
+        assert!(super::is_sign_in_frequency_expired(&[
+            70043,
+            super::CONSENT_REQUIRED
+        ]));
         assert!(!super::is_sign_in_frequency_expired(&[]));
         assert!(!super::is_sign_in_frequency_expired(&[70044]));
         assert!(!super::is_sign_in_frequency_expired(&[70043, 135011]));
