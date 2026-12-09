@@ -136,6 +136,11 @@ pub enum AuthCredHandler {
     ChangePassword {
         old_cred: String,
     },
+    /// Password change during Hello reauthentication must retain the validated PIN.
+    ReauthChangePassword {
+        old_cred: String,
+        reauth_hello_pin: Zeroizing<String>,
+    },
     /// Password-first authentication for console_password_only mode. Providers
     /// first try to validate the password, then either complete auth or continue
     /// into their provider-specific MFA/device flow.
@@ -160,6 +165,9 @@ impl fmt::Debug for AuthCredHandler {
             AuthCredHandler::SetupPin { .. } => f.write_str("SetupPin { .. }"),
             AuthCredHandler::HelloTOTP { .. } => f.write_str("HelloTOTP { .. }"),
             AuthCredHandler::ChangePassword { .. } => f.write_str("ChangePassword { .. }"),
+            AuthCredHandler::ReauthChangePassword { .. } => {
+                f.write_str("ReauthChangePassword { .. }")
+            }
             AuthCredHandler::PasswordFirst { .. } => f.write_str("PasswordFirst { .. }"),
             AuthCredHandler::None => f.write_str("None"),
         }
