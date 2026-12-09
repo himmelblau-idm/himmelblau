@@ -157,6 +157,19 @@ def pam(responses, success=True, account=USER, rejection=None, setup_fault=None,
         lib.pam_end(handle, 0)
 
 
+def configure_group_uid_collision():
+    """Give ci-users a GID that only a local passwd entry uses as its UID (#2079)."""
+    command("systemd-sysusers", "--inline", "g hb-smoke-primary -",
+            "u hb-smoke-local 42079:hb-smoke-primary")
+    passwd = command("getent", "-s", "files", "passwd", "hb-smoke-local").stdout.strip().split(":")
+    uid, primary_gid = passwd[2:4]
+    assert uid != primary_gid, "the local user needs a different primary GID"
+    local_group = command("getent", "-s", "files", "group", uid, check=False)
+    assert local_group.returncode == 2, f"expected GID {uid} to be absent from local groups"
+    command("aad-tool", "idmap", "group-add", "--object_id", GROUP, "--gid", uid)
+    return int(uid)
+
+
 def native_read(process):
     def exact(length):
         result = b""
@@ -421,6 +434,7 @@ def main():
         print(scenario + ': pinned-client protocol checks passed')
         return
     config = Path("/etc/himmelblau/himmelblau.conf")
+    collision_uid = configure_group_uid_collision() if scenario == "normal" else None
     config.write_text(f"[global]\ndomains = {DOMAIN}\ndomain = {DOMAIN}\nhsm_type = soft\n"
                       f"enable_passwordless = {'true' if profile.get('passwordless', legacy_lifecycle or profile.get('primary') in ('tap', 'authenticator')) else 'false'}\n"
                       f"enable_hello = {str(profile.get('hello', True)).lower()}\n"
@@ -502,6 +516,12 @@ def main():
     assert account.pw_uid > 0 and account.pw_gid > 0
     group = command("getent", "group", GROUP).stdout.strip().split(":")
     assert len(group) == 4 and group[0] == "ci-users" and USER in group[3].split(",")
+    if collision_uid is not None:
+        result = command("getent", "-s", "himmelblau", "group", str(collision_uid))
+        by_gid = result.stdout.strip().split(":")
+        assert by_gid == group and by_gid[2] == str(collision_uid), f"unexpected NSS group: {by_gid}"
+        assert account.pw_gid != collision_uid, "expected ci-users to be a supplementary group"
+        assert collision_uid in os.getgrouplist(USER, account.pw_gid), f"{USER} is missing GID {collision_uid}"
     before = events()
     sso()
     assert_new_events(before, events(), ["prt_access_token"])
