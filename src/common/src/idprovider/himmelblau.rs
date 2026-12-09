@@ -2695,7 +2695,7 @@ impl IdProvider for HimmelblauProvider {
                             .await
                             .exchange_prt_for_access_token(
                                 &prt,
-                                scopes,
+                                scopes.clone(),
                                 None,
                                 client_id,
                                 tpm,
@@ -2703,6 +2703,40 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             ).await;
+                        // Conditional Access can refuse the Edge Browser app right after
+                        // the device join and Intune enrollment (AADSTS530003, "device is
+                        // required to be managed"). The other token paths retry with the
+                        // default app ID; without that here, the Hello PIN setup on a
+                        // first logon is denied and the user has to sign in again.
+                        let retry_with_default_app = client_id == Some(EDGE_BROWSER_CLIENT_ID)
+                            && match &prt_exchange_result {
+                                Err(MsalError::AcquireTokenFailed(e)) => {
+                                    !e.error_codes.contains(&CONSENT_REQUIRED)
+                                }
+                                Err(MsalError::AADSTSError(_)) => true,
+                                _ => false,
+                            };
+                        let prt_exchange_result = if retry_with_default_app {
+                            info!(
+                                "Token acquisition failed with Edge Browser app. \
+                                 Retrying with default app ID."
+                            );
+                            self.client
+                                .lock()
+                                .await
+                                .exchange_prt_for_access_token(
+                                    &prt,
+                                    scopes,
+                                    None,
+                                    Some(DEFAULT_APP_ID),
+                                    tpm,
+                                    machine_key,
+                                    None,
+                                    None,
+                                ).await
+                        } else {
+                            prt_exchange_result
+                        };
                         // The MutexGuard from .lock() above is dropped here
                         // (before the match), so we can re-lock inside the
                         // match arms without deadlocking.
