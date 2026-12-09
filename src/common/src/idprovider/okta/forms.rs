@@ -2357,7 +2357,6 @@ mod regression_tests {
                 if require_totp { "true" } else { "false" },
             );
             let identity = UserToken {
-                sam_account_name: None,
                 name: "SECRET-ACCOUNT".into(),
                 spn: "SECRET-SPN".into(),
                 uuid: uuid::Uuid::nil(),
@@ -2395,6 +2394,7 @@ mod regression_tests {
                     "login",
                     false,
                     &mut handler,
+                    &mut None,
                     PamAuthRequest::SetupPin {
                         pin: "SECRET-PIN".into(),
                     },

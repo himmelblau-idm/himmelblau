@@ -404,7 +404,7 @@ pub enum HimmelblauUnixOpt {
     CacheClear {
         #[clap(short, long)]
         debug: bool,
-        /// Only clear the nss cache
+        /// Clear the NSS fallback and SAM login alias caches.
         #[clap(long)]
         nss: bool,
         /// Only clear the mapped name cache

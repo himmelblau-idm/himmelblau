@@ -17,7 +17,7 @@
 */
 use super::interface::{
     AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
-    IdProvider, IdpError, UserToken,
+    IdProvider, IdpError, SamAccountName, UserToken,
 };
 use crate::auth_handle_mfa_resp;
 use crate::config::split_username;
@@ -106,22 +106,6 @@ fn is_unavailable_mfa_method_error(msg: &str, requested_method: &str) -> bool {
     let expected_prefix =
         format!("Requested MFA method '{requested_method}' not available. Available methods: ");
     msg.starts_with(&expected_prefix)
-}
-
-fn sam_alias_after_lookup(
-    lookup: Result<Option<String>, ()>,
-    fallback: Option<(Uuid, &str, &str)>,
-    uuid: Uuid,
-    spn: &str,
-) -> Option<String> {
-    lookup
-        .unwrap_or_else(|()| {
-            fallback
-                .filter(|(id, name, _)| *id == uuid && name.eq_ignore_ascii_case(spn))
-                .map(|(_, _, alias)| alias.to_string())
-        })
-        .filter(|name| crate::config::portable_login_name(name))
-        .map(|name| name.to_ascii_lowercase())
 }
 
 fn mfa_flow_uses_push_hint(flow: &MFAAuthContinue) -> bool {
@@ -909,7 +893,6 @@ impl IdProvider for HimmelblauProvider {
                                         &account_id,
                                         TokenOrObj::UserObj((token, userobj)),
                                         old_token,
-                                        None,
                                     )
                                     .await
                                 {
@@ -1057,7 +1040,6 @@ impl IdProvider for HimmelblauProvider {
                                 gidnumber: uid,
                             }];
                             return Ok(UserTokenState::Provisional(UserToken {
-                                sam_account_name: None,
                                 name: account_id.clone(),
                                 spn: account_id.clone(),
                                 uuid: fake_uuid,
@@ -1631,6 +1613,7 @@ impl IdProvider for HimmelblauProvider {
         account_id,
         old_token,
         cred_handler,
+        sam_account_name,
         pam_next_req,
         keystore,
         tpm,
@@ -1644,17 +1627,13 @@ impl IdProvider for HimmelblauProvider {
         service: &str,
         no_hello_pin: bool,
         cred_handler: &mut AuthCredHandler,
+        sam_account_name: &mut Option<SamAccountName>,
         pam_next_req: PamAuthRequest,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
         machine_key: &tpm::structures::StorageKey,
         _shutdown_rx: &broadcast::Receiver<()>,
     ) -> Result<(AuthResult, AuthCacheAction), IdpError> {
-        // Preserve only alias metadata; group fallback must keep its existing behavior.
-        let sam_fallback = old_token
-            .sam_account_name
-            .as_deref()
-            .map(|alias| (old_token.uuid, old_token.spn.as_str(), alias));
         macro_rules! net_down_check {
             ($res:expr, $($pat:pat => $result:expr),*) => {
                 match $res {
@@ -2953,7 +2932,7 @@ impl IdProvider for HimmelblauProvider {
                 }
 
                 match self
-                    .token_validate(account_id, &token, None, sam_fallback, prt_cache_update)
+                    .token_validate(account_id, &token, None, Some(sam_account_name), prt_cache_update)
                     .await
                 {
                     Ok(AuthResult::Success { token }) => {
@@ -3134,8 +3113,7 @@ impl IdProvider for HimmelblauProvider {
                                     account_id,
                                     &msal_token,
                                     None,
-                                    sam_fallback,
-                                    PrtCacheUpdate::Reused,
+                                    Some(sam_account_name), PrtCacheUpdate::Reused,
                                 )
                                 .await
                             {
@@ -3375,7 +3353,7 @@ impl IdProvider for HimmelblauProvider {
                                 account_id,
                                 &token2,
                                 None,
-                                sam_fallback,
+                                Some(sam_account_name),
                                 PrtCacheUpdate::Fresh,
                             )
                             .await
@@ -3724,7 +3702,7 @@ impl IdProvider for HimmelblauProvider {
                         };
                         let token2 = enroll_and_obtain_enrolled_token!(token, Some(cred.clone()));
                         return match self
-                            .token_validate(account_id, &token2, None, sam_fallback, PrtCacheUpdate::Fresh)
+                            .token_validate(account_id, &token2, None, Some(sam_account_name), PrtCacheUpdate::Fresh)
                             .await
                         {
                             Ok(AuthResult::Success { token }) => {
@@ -3789,7 +3767,7 @@ impl IdProvider for HimmelblauProvider {
                         account_id,
                         &token2,
                         None,
-                        sam_fallback,
+                        Some(sam_account_name),
                         PrtCacheUpdate::Fresh,
                     )
                     .await
@@ -3923,7 +3901,7 @@ impl IdProvider for HimmelblauProvider {
                         account_id,
                         &token2,
                         None,
-                        sam_fallback,
+                        Some(sam_account_name),
                         PrtCacheUpdate::Fresh,
                     )
                     .await
@@ -4029,7 +4007,7 @@ impl IdProvider for HimmelblauProvider {
                         account_id,
                         &token2,
                         None,
-                        sam_fallback,
+                        Some(sam_account_name),
                         PrtCacheUpdate::Fresh,
                     )
                     .await
@@ -4590,7 +4568,7 @@ impl HimmelblauProvider {
         account_id: &str,
         token: &UnixUserToken,
         old_token: Option<&UserToken>,
-        sam_fallback: Option<(Uuid, &str, &str)>,
+        sam_account_name: Option<&mut Option<SamAccountName>>,
         prt_cache_update: PrtCacheUpdate,
     ) -> Result<AuthResult, IdpError> {
         // UUID is only used for logging; tolerate tokens where the oid claim is
@@ -4602,7 +4580,7 @@ impl HimmelblauProvider {
             .map(|u| u.to_string())
             .unwrap_or_else(|_| "unknown".to_string());
         match &token.access_token {
-            Some(_) => {
+            Some(access_token) => {
                 /* Fixes bug#37: MFA can respond with different user than requested.
                  * Azure resource names are case insensitive.
                  */
@@ -4659,16 +4637,36 @@ impl HimmelblauProvider {
                         )
                         .await;
                 }
-                Ok(AuthResult::Success {
-                    token: self
-                        .user_token_from_unix_user_token(
-                            account_id,
-                            TokenOrObj::UserToken(Box::new(token.clone())),
-                            old_token,
-                            sam_fallback,
-                        )
-                        .await?,
-                })
+                let user = self
+                    .user_token_from_unix_user_token(
+                        account_id,
+                        TokenOrObj::UserToken(Box::new(token.clone())),
+                        old_token,
+                    )
+                    .await?;
+
+                if let Some(observation) = sam_account_name {
+                    if self.config.lock().await.get_name_mapping_script().is_none() {
+                        match self
+                            .graph
+                            .request_user(access_token, &user.uuid.to_string())
+                            .await
+                        {
+                            Ok(entry) if Uuid::parse_str(&entry.id) == Ok(user.uuid) => {
+                                *observation = Some(SamAccountName {
+                                    uuid: user.uuid,
+                                    name: entry.on_premises_sam_account_name,
+                                });
+                            }
+                            Ok(_) => {
+                                debug!(uuid = %user.uuid, "SAM lookup returned a different user")
+                            }
+                            Err(err) => debug!(?err, "Failed fetching onPremisesSamAccountName"),
+                        }
+                    }
+                }
+
+                Ok(AuthResult::Success { token: user })
             }
             None => {
                 info!("Authentication failed for user '{}'", uuid);
@@ -4686,7 +4684,6 @@ impl HimmelblauProvider {
         spn: &str,
         value: TokenOrObj,
         old_token: Option<&UserToken>,
-        sam_fallback: Option<(Uuid, &str, &str)>,
     ) -> Result<UserToken, IdpError> {
         let mut groups: Vec<GroupToken>;
         let posix_attrs: HashMap<String, String>;
@@ -4773,26 +4770,6 @@ impl HimmelblauProvider {
                 posix_attrs = HashMap::new();
             }
         };
-        let previous_alias = old_token
-            .and_then(|old| {
-                old.sam_account_name
-                    .as_deref()
-                    .map(|alias| (old.uuid, old.spn.as_str(), alias))
-            })
-            .or(sam_fallback);
-        let lookup = match &value {
-            TokenOrObj::UserObj((_, user)) => Ok(user.on_premises_sam_account_name.clone()),
-            TokenOrObj::UserToken(_) => match &access_token {
-                Some(access_token) => self
-                    .graph
-                    .request_user(access_token, &spn)
-                    .await
-                    .map(|user| user.on_premises_sam_account_name)
-                    .map_err(|e| debug!(?e, "Failed fetching onPremisesSamAccountName")),
-                None => Err(()),
-            },
-        };
-        let local_name = sam_alias_after_lookup(lookup, previous_alias, uuid, &spn);
         let valid = true;
         let user_map = UserMap::new(&self.config.lock().await.get_user_map_file());
         let (uidnumber, gidnumber) = match user_map.get_local_from_upn(&spn) {
@@ -4954,7 +4931,6 @@ impl HimmelblauProvider {
         }
 
         Ok(UserToken {
-            sam_account_name: local_name,
             name: spn.clone(),
             spn: spn.clone(),
             uuid,
@@ -5496,31 +5472,6 @@ mod tests {
     use himmelblau::{MFAAuthContinue, MfaMethodInfo};
     use kanidm_hsm_crypto::structures::SealedData;
     use zeroize::Zeroizing;
-
-    #[test]
-    fn graph_failure_preserves_only_the_same_users_sam_alias() {
-        let id = uuid::Uuid::nil();
-        let fallback = Some((id, "user@example.com", "OnPrem-User"));
-        let select = |lookup, id, spn| super::sam_alias_after_lookup(lookup, fallback, id, spn);
-        assert_eq!(
-            select(Err(()), id, "USER@example.com").as_deref(),
-            Some("onprem-user")
-        );
-        assert_eq!(
-            select(Err(()), uuid::Uuid::new_v4(), "user@example.com"),
-            None
-        );
-        assert_eq!(select(Err(()), id, "other@example.com"), None);
-        assert_eq!(select(Ok(None), id, "user@example.com"), None);
-        assert_eq!(
-            select(Ok(Some("invalid/name".into())), id, "user@example.com"),
-            None
-        );
-        assert_eq!(
-            select(Ok(Some("new-sam".into())), id, "user@example.com").as_deref(),
-            Some("new-sam")
-        );
-    }
 
     #[tokio::test]
     async fn entra_authority_response_marks_online_without_following_redirects() {

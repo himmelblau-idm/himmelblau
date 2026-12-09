@@ -21,9 +21,6 @@ fn default_true() -> bool {
 #[derive(Serialize, Deserialize, Debug)]
 pub struct NssUser {
     pub name: String,
-    /// Optional learned login alias; `name` and all identity keys remain canonical.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sam_account_name: Option<String>,
     pub uid: u32,
     pub gid: u32,
     pub gecos: String,
@@ -235,6 +232,7 @@ pub enum ClientRequest {
     NssGroupByGid(u32),
     NssGroupByName(String),
     NssInitgroups(String),
+    ResolveSamAlias(String),
     PamAuthenticateInit(String, String, bool, bool),
     PamAuthenticateStep(PamAuthRequest),
     PamAccountAllowed(String),
@@ -242,6 +240,7 @@ pub enum ClientRequest {
     PamChangeAuthToken(String, String, String, String),
     PamTryUnseal(String, String),
     InvalidateCache,
+    InvalidateCacheAndSamAliases,
     ClearCache,
     OfflineBreakGlass(Option<u64>),
     Status,
@@ -259,6 +258,7 @@ impl ClientRequest {
             ClientRequest::NssGroupByGid(id) => format!("NssGroupByGid({})", id),
             ClientRequest::NssGroupByName(id) => format!("NssGroupByName({})", id),
             ClientRequest::NssInitgroups(id) => format!("NssInitgroups({})", id),
+            ClientRequest::ResolveSamAlias(_) => "ResolveSamAlias".to_string(),
             ClientRequest::PamAuthenticateInit(id, service, no_hello_pin, force_reauth) => {
                 format!(
                     "PamAuthenticateInit({}, {}, no_hello_pin: {}, force_reauth: {})",
@@ -277,6 +277,9 @@ impl ClientRequest {
                 format!("PamTryUnseal({})", id)
             }
             ClientRequest::InvalidateCache => "InvalidateCache".to_string(),
+            ClientRequest::InvalidateCacheAndSamAliases => {
+                "InvalidateCacheAndSamAliases".to_string()
+            }
             ClientRequest::ClearCache => "ClearCache".to_string(),
             ClientRequest::OfflineBreakGlass(ttl) => format!("OfflineBreakGlass({:?})", ttl),
             ClientRequest::Status => "Status".to_string(),
@@ -292,6 +295,7 @@ pub enum ClientResponse {
     NssGroups(Vec<NssGroup>),
     NssGroup(Option<NssGroup>),
     NssInitgroups(Option<Vec<u32>>),
+    SamAlias(Option<String>),
 
     PamStatus(Option<bool>),
     PamAuthenticateStepResponse(PamAuthResponse),

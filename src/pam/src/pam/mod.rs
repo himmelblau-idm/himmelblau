@@ -400,7 +400,7 @@ fn canonicalize_pam_user(
         canonical_user_name_for_account(login_name, account_id, nss_user_by_name, |name| {
             user_map
                 .get_upn_from_local(name)
-                .or_else(|| cfg.map_name_to_upn(name))
+                .or_else(|| cfg.map_name_to_upn_without_sam(name))
         })
     {
         match pamh.set_item_str::<PamUser>(&canonical) {
@@ -566,10 +566,10 @@ impl PamHooks for PamKanidm {
             service_canonicalizes_user(&cfg.get_canonicalize_user_services(), svc)
         });
         let user_map = UserMap::new(&cfg.get_user_map_file());
-        let account_id = match user_map.get_upn_from_local(&account_id) {
-            Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
-                Some(upn) => upn,
+        let (account_id, used_sam_alias) = match user_map.get_upn_from_local(&account_id) {
+            Some(account_id) => (account_id, false),
+            None => match cfg.map_login_name_to_upn(&account_id) {
+                Some(mapping) => mapping,
                 None => return PamResultCode::PAM_IGNORE,
             },
         };
@@ -645,7 +645,7 @@ impl PamHooks for PamKanidm {
 
         // Authentication consumes cfg. Preserve the same mapping configuration for
         // the optional post-success identity check, not a freshly reloaded config.
-        let canonicalize_cfg = canonicalize_user.then(|| cfg.clone());
+        let canonicalize_cfg = (canonicalize_user || used_sam_alias).then(|| cfg.clone());
         let result = authenticate_with_client(
             daemon_client,
             authtok,
@@ -670,7 +670,27 @@ impl PamHooks for PamKanidm {
 
         if result == PamResultCode::PAM_SUCCESS {
             if let Some(cfg) = canonicalize_cfg {
-                canonicalize_pam_user(pamh, &login_name, &account_id, &cfg, &user_map);
+                if used_sam_alias {
+                    // Resolve the authenticated UPN, since the original alias
+                    // may have been reassigned or removed during authentication.
+                    let canonical = canonical_user_name_for_account(
+                        &account_id,
+                        &account_id,
+                        nss_user_by_name,
+                        |name| {
+                            user_map
+                                .get_upn_from_local(name)
+                                .or_else(|| cfg.map_name_to_upn_without_sam(name))
+                        },
+                    )
+                    .unwrap_or(account_id);
+                    if let Err(err) = pamh.set_item_str::<PamUser>(&canonical) {
+                        error!(?err, %canonical, "Failed to set PAM_USER");
+                        return PamResultCode::PAM_SYSTEM_ERR;
+                    }
+                } else {
+                    canonicalize_pam_user(pamh, &login_name, &account_id, &cfg, &user_map);
+                }
             }
         }
 

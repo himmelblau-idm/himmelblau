@@ -2038,21 +2038,32 @@ async fn main() -> ExitCode {
                     }
                 };
 
-                let req = ClientRequest::InvalidateCache;
-
-                match call_daemon(&cfg.get_socket_path(), req, cfg.get_unix_sock_timeout()).await {
-                    Ok(r) => match r {
-                        ClientResponse::Ok => info!("success"),
-                        _ => {
-                            error!("Error: unexpected response -> {:?}", r);
-                        }
-                    },
-                    Err(e) => {
-                        error!("Error -> {:?}", e);
-                    }
+                let clear_sam_aliases = nss || clear_all;
+                let req = if clear_sam_aliases {
+                    ClientRequest::InvalidateCacheAndSamAliases
+                } else {
+                    ClientRequest::InvalidateCache
                 };
+                let invalidated =
+                    match call_daemon(&cfg.get_socket_path(), req, cfg.get_unix_sock_timeout())
+                        .await
+                    {
+                        Ok(ClientResponse::Ok) => true,
+                        Ok(response) => {
+                            error!("Error: unexpected response -> {:?}", response);
+                            false
+                        }
+                        Err(e) => {
+                            error!("Error -> {:?}", e);
+                            false
+                        }
+                    };
 
                 clear_cache!();
+                if clear_sam_aliases && !invalidated {
+                    error!("Could not clear SAM login aliases. Check that himmelblaud is running.");
+                    return ExitCode::FAILURE;
+                }
 
                 println!("success");
                 ExitCode::SUCCESS

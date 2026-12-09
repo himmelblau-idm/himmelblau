@@ -85,9 +85,6 @@ pub struct GroupToken {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UserToken {
     pub name: String,
-    /// Optional learned login alias; `name` and all identity keys remain canonical.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sam_account_name: Option<String>,
     pub spn: String,
     pub uuid: Uuid,
     #[serde(default)]
@@ -288,6 +285,11 @@ pub enum AuthResult {
     Next(AuthRequest),
 }
 
+pub struct SamAccountName {
+    pub uuid: Uuid,
+    pub name: Option<String>,
+}
+
 pub enum AuthCacheAction {
     None,
     PasswordHashUpdate { cred: String },
@@ -391,6 +393,7 @@ pub trait IdProvider {
         _service: &str,
         _no_hello_pin: bool,
         _cred_handler: &mut AuthCredHandler,
+        _sam_account_name: &mut Option<SamAccountName>,
         _pam_next_req: PamAuthRequest,
         _keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,
