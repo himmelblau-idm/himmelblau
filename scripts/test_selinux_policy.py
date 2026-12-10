@@ -170,12 +170,12 @@ def build_test_image(runtime: str, distro: str, config: dict) -> tuple[bool, str
         dockerfile_content += f"RUN {config['extra_setup']}\n"
 
     if config['pkg_manager'] == 'dnf':
-        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy"])
+        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy", "findutils"])
         dockerfile_content += f"""
 RUN dnf -y update && dnf -y install {pkgs} && dnf clean all
 """
     elif config['pkg_manager'] == 'zypper':
-        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy"])
+        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy", "findutils"])
         dockerfile_content += f"""
 RUN zypper --non-interactive refresh && zypper --non-interactive install --no-recommends {pkgs} && zypper clean --all
 """
