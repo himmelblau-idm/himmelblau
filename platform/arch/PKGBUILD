@@ -64,6 +64,10 @@ optdepends=(
   'gnome-shell: QR greeter extension'
   'google-chrome: browser SSO via native messaging'
   'krb5: Kerberos ticket support'
+  'xorg-server-xvfb: GDM browser sign-in'
+  'xorg-xauth: GDM browser sign-in'
+  'chromium: GDM browser sign-in'
+  'acl: GDM security key access'
   'openssh: SSH logon with MFA'
   'tpm2-tools: TPM backed HSM pin'
 )
@@ -211,11 +215,24 @@ package_himmelblau() {
   # GNOME QR greeter extension
   local greeter='qr-greeter@himmelblau-idm.org'
   local asset
-  for asset in extension.js qrcodegen.js qrselection.js enrollmentqr.js metadata.json \
+  for asset in extension.js qrcodegen.js qrselection.js enrollmentqr.js browser.js metadata.json \
                stylesheet.css security-key.svg security-key-touch.svg; do
     install -Dm644 "target/release/qr-greeter-build/$greeter/$asset" \
       "$pkgdir/usr/share/gnome-shell/extensions/$greeter/$asset"
   done
+
+  install -Dm755 target/release/himmelblau-greeter-browser \
+    "$pkgdir/usr/libexec/himmelblau-greeter-browser"
+  install -Dm644 src/qr-greeter/system/himmelblau-greeter-browser.socket \
+    "$pkgdir/usr/lib/systemd/system/himmelblau-greeter-browser.socket"
+  install -Dm644 src/qr-greeter/system/himmelblau-greeter-browser@.service \
+    "$pkgdir/usr/lib/systemd/system/himmelblau-greeter-browser@.service"
+  install -Dm644 src/qr-greeter/system/himmelblau-greeter.conf \
+    "$pkgdir/usr/lib/sysusers.d/himmelblau-greeter.conf"
+  install -Dm644 src/qr-greeter/system/73-himmelblau-greeter-fido.rules \
+    "$pkgdir/usr/lib/udev/rules.d/73-himmelblau-greeter-fido.rules"
+  install -Dm644 src/qr-greeter/system/policy.json \
+    "$pkgdir/usr/share/himmelblau/greeter-browser/policy.json"
 
   # AppArmor profiles, used only when the optional apparmor package is present
   install -Dm644 platform/debian/apparmor.himmelblau-orchestrator-container \

@@ -296,6 +296,20 @@ def main():
     ).replace("export function ", "function ")
     (legacy_dir / "enrollmentqr.js").write_text(enrollment)
 
+    browser = (src_dir / "browser.js").read_text().replace("Gdk?version=4.0", "Gdk?version=3.0")
+    browser = re.sub(
+        r"import (\w+) from 'gi://(\w+)(?:\?version=([0-9.]+))?';",
+        lambda m: (f"imports.gi.versions.{m[2]} = '{m[3]}';\n" if m[3] else "")
+        + f"const {m[1]} = imports.gi.{m[2]};",
+        browser,
+    )
+    browser = re.sub(
+        r"import \* as (\w+) from 'resource:///org/gnome/shell/ui/(\w+)\.js';",
+        lambda m: f"const {m[1]} = imports.ui.{m[2]};",
+        browser,
+    )
+    (legacy_dir / "browser.js").write_text(browser.replace("export function ", "function "))
+
     # Transpile qrcodegen.js
     qrcodegen_src = src_dir / "qrcodegen.js"
     qrcodegen_dst = legacy_dir / "qrcodegen.js"
@@ -338,7 +352,7 @@ def main():
     metadata = """{
   "uuid": "qr-greeter@himmelblau-idm.org",
   "name": "Himmelblau QR Greeter",
-  "description": "Adds a QR code to authentication prompts when a URL is detected.",
+  "description": "Shows organization browser sign-in and device authorization QR codes in GNOME.",
   "version": 1,
   "shell-version": ["40", "41", "42", "43", "44"],
   "session-modes": ["gdm"],

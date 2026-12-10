@@ -372,6 +372,32 @@ Older OSes may have to run the merge/reattach operations manually.
 
 [![Azure Entra ID MFA Authentication over SSH: Himmelblau](img/ssh.png)](https://www.youtube.com/watch?v=IAqC8FoYLGc "Azure Entra ID MFA Authentication over SSH: Himmelblau")
 
+## Browser sign-in at the GDM login screen
+
+Install `himmelblau-qr-greeter` and a native Chromium installation or Google
+Chrome, then set `enable_experimental_mfa = false` in `himmelblau.conf`. On
+Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth` and `acl`, then
+enable the socket with `systemctl enable --now himmelblau-greeter-browser.socket`.
+The Ubuntu Chromium Snap launcher is outside the browser service's runtime
+environment. Google Chrome's Debian package is supported on Ubuntu.
+
+At the login screen, select or enter a cloud account. The greeter opens the
+organization's sign-in page and shows its current origin. The identity
+provider controls which authentication methods appear, including USB security
+keys and phone passkeys. If the browser is unavailable or the user chooses
+**Use a device code**, the usual device authorization flow is available.
+Established Hello PINs still take priority when eligible.
+
+For generic OIDC, register `oidc_redirect_uri` on the public client identified
+by `app_id`. Enable the authorization code grant and S256 PKCE, and use a
+query-mode response. The default redirect is `http://localhost:8765/callback`.
+Entra ID uses the Microsoft broker redirect.
+
+The service gives each sign-in its own browser profile and Xvfb display. The
+profile is removed when the session ends. A udev rule grants the browser
+access to FIDO security-key interfaces. Phone passkeys require a working
+Bluetooth adapter, BlueZ, and identity-provider support.
+
 ## Device Authorization QR Behavior
 
 When a device authorization response includes `verification_uri_complete`, Himmelblau shows that complete URL in the QR code so users can scan and continue sign-in without typing the user code. If the complete URL is not provided, the QR code falls back to `verification_uri` and the user code prompt remains required.

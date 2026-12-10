@@ -64,22 +64,24 @@ use oauth2::{
     RequestTokenError, ResourceOwnerPassword, ResourceOwnerUsername, StandardTokenResponse,
 };
 use openidconnect::core::{
-    CoreAuthDisplay, CoreClaimName, CoreClaimType, CoreClient, CoreClientAuthMethod,
-    CoreGenderClaim, CoreGrantType, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
-    CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm, CoreResponseMode, CoreResponseType,
-    CoreSubjectIdentifierType,
+    CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
+    CoreClientAuthMethod, CoreGenderClaim, CoreGrantType, CoreJsonWebKey,
+    CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
+    CoreResponseMode, CoreResponseType, CoreSubjectIdentifierType,
 };
+use openidconnect::TokenResponse as _;
 use openidconnect::{
-    AdditionalProviderMetadata, AuthType, ClientId, DeviceAuthorizationResponse,
-    DeviceAuthorizationUrl, EmptyAdditionalClaims, EmptyExtraDeviceAuthorizationFields,
-    EndpointMaybeSet, EndpointNotSet, EndpointSet, IdTokenFields, IssuerUrl, OAuth2TokenResponse,
-    ProviderMetadata, Scope,
+    AdditionalProviderMetadata, AuthType, AuthorizationCode, ClientId, CsrfToken,
+    DeviceAuthorizationResponse, DeviceAuthorizationUrl, EmptyAdditionalClaims,
+    EmptyExtraDeviceAuthorizationFields, EndpointMaybeSet, EndpointNotSet, EndpointSet,
+    IdTokenFields, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    ProviderMetadata, RedirectUrl, Scope, SubjectIdentifier,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::net::UnixStream;
 use tokio::sync::{broadcast, Mutex};
 use tokio::time::timeout;
@@ -322,6 +324,7 @@ fn orchestrator_provided_input_names(provided_inputs: &[OrchestratorProvidedInpu
 
 fn pam_auth_request_kind(pam_next_req: &PamAuthRequest) -> &'static str {
     match pam_next_req {
+        PamAuthRequest::BrowserSignIn(_) | PamAuthRequest::BrowserUnavailable => "browser_sign_in",
         PamAuthRequest::Password { .. } => "password",
         PamAuthRequest::Input { .. } => "input",
         PamAuthRequest::MFAPoll { .. } => "mfa_poll",
@@ -337,6 +340,7 @@ fn pam_auth_request_kind(pam_next_req: &PamAuthRequest) -> &'static str {
 
 fn auth_request_kind(auth_req: &AuthRequest) -> &'static str {
     match auth_req {
+        AuthRequest::BrowserSignIn(_) => "browser_sign_in",
         AuthRequest::Password { .. } => "password",
         AuthRequest::Input { .. } => "input",
         AuthRequest::HelloTOTP { .. } => "hello_totp",
@@ -1932,6 +1936,14 @@ async fn oidc_cache_refresh_token(
     }
 }
 
+pub struct OidcBrowserFlow {
+    redirect: RedirectUrl,
+    csrf: CsrfToken,
+    pkce: PkceCodeVerifier,
+    nonce: Nonce,
+    expires: Instant,
+}
+
 pub struct OidcApplication {
     client: Mutex<Option<OidcDelayedInit>>,
 }
@@ -2084,6 +2096,82 @@ impl OidcApplication {
                 "OIDC client not initialized".to_string(),
             ))
         }
+    }
+
+    async fn begin_browser_auth(
+        &self,
+        redirect: String,
+        account_id: &str,
+    ) -> Option<(AuthRequest, AuthCredHandler)> {
+        greeter_browser::redirect_endpoint(&redirect)?;
+        let redirect = RedirectUrl::new(redirect).ok()?;
+        let initialized = self.client.lock().await;
+        let client = &initialized.as_ref()?.client;
+        let (challenge, pkce) = PkceCodeChallenge::new_random_sha256();
+        let (url, csrf, nonce) = client
+            .authorize_url(
+                CoreAuthenticationFlow::AuthorizationCode,
+                CsrfToken::new_random,
+                Nonce::new_random,
+            )
+            .set_redirect_uri(std::borrow::Cow::Borrowed(&redirect))
+            .set_pkce_challenge(challenge)
+            .add_extra_param("login_hint", account_id)
+            .add_extra_param("prompt", "login")
+            .add_scope(Scope::new("profile".into()))
+            .add_scope(Scope::new("email".into()))
+            .add_scope(Scope::new("offline_access".into()))
+            .url();
+        if url.scheme() != "https" {
+            return None;
+        }
+        let request = greeter_browser::Challenge {
+            authorize_url: url.into(),
+            redirect_uri: redirect.as_str().into(),
+        };
+        let handler = OidcBrowserFlow {
+            redirect,
+            csrf,
+            pkce,
+            nonce,
+            expires: Instant::now() + greeter_browser::TIMEOUT,
+        };
+        Some((
+            AuthRequest::BrowserSignIn(request),
+            AuthCredHandler::OidcBrowser(Box::new(handler)),
+        ))
+    }
+
+    async fn redeem_browser_code(
+        &self,
+        flow: OidcBrowserFlow,
+        callback: &greeter_browser::Callback,
+    ) -> Option<(OidcTokenResponse, SubjectIdentifier)> {
+        if Instant::now() >= flow.expires {
+            return None;
+        }
+        let code = greeter_browser::authorization_code(
+            &callback.0,
+            flow.redirect.as_str(),
+            flow.csrf.secret(),
+        )?;
+        let initialized = self.client.lock().await;
+        let initialized = initialized.as_ref()?;
+        let token = initialized
+            .client
+            .exchange_code(AuthorizationCode::new(code))
+            .ok()?
+            .set_redirect_uri(std::borrow::Cow::Borrowed(&flow.redirect))
+            .set_pkce_verifier(flow.pkce)
+            .request_async(&initialized.http_client)
+            .await
+            .ok()?;
+        let claims = token
+            .id_token()?
+            .claims(&initialized.client.id_token_verifier(), &flow.nonce)
+            .ok()?;
+        let subject = claims.subject().clone();
+        Some((token, subject))
     }
 
     /// Whether the provider advertises the OAuth2 `password` (ROPC) grant.
@@ -2370,6 +2458,7 @@ impl OidcApplication {
         tenant_id: &Uuid,
         account_id_claims: &[String],
         strip_at_suffix: bool,
+        expected_subject: Option<&SubjectIdentifier>,
     ) -> Result<UserToken, IdpError> {
         let access_token = token.access_token();
         let (userinfo, mut group_claims): (OidcUserInfoClaims, Vec<String>) =
@@ -2379,6 +2468,9 @@ impl OidcApplication {
                 error!("OIDC client not initialized");
                 return Err(IdpError::BadRequest);
             };
+        if expected_subject.is_some_and(|subject| subject != userinfo.subject()) {
+            return Err(IdpError::BadRequest);
+        }
         group_claims.sort();
         group_claims.dedup();
 
@@ -2668,6 +2760,19 @@ impl OidcProvider {
         )))
     }
 
+    async fn begin_gdm_browser_auth(
+        &self,
+        account_id: &str,
+    ) -> Option<(AuthRequest, AuthCredHandler)> {
+        let cfg = self.config.lock().await;
+        if cfg.get_enable_experimental_mfa() {
+            return None;
+        }
+        let redirect = cfg.get_oidc_redirect_uri();
+        drop(cfg);
+        self.client.begin_browser_auth(redirect, account_id).await
+    }
+
     async fn initiate_device_or_orchestrator_auth(
         &self,
         account_id: &str,
@@ -2715,9 +2820,13 @@ impl OidcProvider {
         keystore: &mut (impl KeyStoreTxn + Send),
         token: OidcTokenResponse,
         validated_password: Option<Zeroizing<String>>,
+        expected_subject: Option<&SubjectIdentifier>,
     ) -> Result<(AuthResult, AuthCacheAction), IdpError> {
         let has_refresh_token = token.refresh_token().is_some();
-        match self.token_validate(account_id, &token).await {
+        match self
+            .token_validate(account_id, &token, expected_subject)
+            .await
+        {
             Ok(AuthResult::Success { token: token2 }) => {
                 let hello_enabled = self.config.lock().await.get_enable_hello();
                 let hello_key_missing = self.fetch_hello_key(account_id, keystore).is_err();
@@ -2764,6 +2873,7 @@ impl OidcProvider {
         &self,
         account_id: &str,
         token: &OidcTokenResponse,
+        expected_subject: Option<&SubjectIdentifier>,
     ) -> Result<AuthResult, IdpError> {
         let tenant_id = self.tenant_id().await?;
         let (shell, account_id_claims, strip_at_suffix) = {
@@ -2783,6 +2893,7 @@ impl OidcProvider {
                 &tenant_id,
                 &account_id_claims,
                 strip_at_suffix,
+                expected_subject,
             )
             .await?;
         if account_id.to_string().to_lowercase() != token2.name.to_string().to_lowercase() {
@@ -2913,7 +3024,7 @@ impl IdProvider for OidcProvider {
                 }
             };
 
-            return match self.token_validate(account_id, &refreshed).await {
+            return match self.token_validate(account_id, &refreshed, None).await {
                 Ok(AuthResult::Success { token }) => Ok(UserTokenState::Update(token)),
                 Ok(AuthResult::Denied(msg)) => {
                     error!(
@@ -3003,6 +3114,7 @@ impl IdProvider for OidcProvider {
         service: &str,
         no_hello_pin: bool,
         force_reauth: bool,
+        gdm_browser: bool,
         keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,
         _machine_key: &tpm::structures::StorageKey,
@@ -3070,8 +3182,15 @@ impl IdProvider for OidcProvider {
                     AuthCredHandler::PasswordFirst {
                         auth_options: vec![],
                         is_domain_joined: false,
+                        gdm_browser,
                     },
                 ));
+            }
+
+            if gdm_browser && !is_remote_service {
+                if let Some(prompt) = self.begin_gdm_browser_auth(account_id).await {
+                    return Ok(prompt);
+                }
             }
 
             self.initiate_device_or_orchestrator_auth(account_id).await
@@ -3359,6 +3478,7 @@ impl IdProvider for OidcProvider {
                         &tenant_id,
                         &account_id_claims,
                         strip_at_suffix,
+                        None,
                     )
                     .await?;
                 tpm.seal_data(&win_hello_storage_key, refresh_token_zeroizing)
@@ -3376,7 +3496,7 @@ impl IdProvider for OidcProvider {
                         })
                     })?;
 
-                match self.token_validate(account_id, &token).await {
+                match self.token_validate(account_id, &token, None).await {
                     Ok(AuthResult::Success { token }) => {
                         if $require_hello_totp {
                             if !check_hello_totp_setup!(self, account_id, keystore) {
@@ -3425,6 +3545,40 @@ impl IdProvider for OidcProvider {
             }};
         }
 
+        if let AuthCredHandler::OidcBrowser(_) = cred_handler {
+            let AuthCredHandler::OidcBrowser(flow) =
+                std::mem::replace(cred_handler, AuthCredHandler::None)
+            else {
+                return Err(IdpError::BadRequest);
+            };
+            match pam_next_req {
+                PamAuthRequest::BrowserSignIn(callback) => {
+                    if let Some((token, subject)) =
+                        self.client.redeem_browser_code(*flow, &callback).await
+                    {
+                        return self
+                            .finalize_mfa_success(
+                                account_id,
+                                no_hello_pin,
+                                cred_handler,
+                                keystore,
+                                token,
+                                None,
+                                Some(&subject),
+                            )
+                            .await;
+                    }
+                }
+                PamAuthRequest::BrowserUnavailable => (),
+                _ => return Err(IdpError::BadRequest),
+            }
+            let (request, handler) = self
+                .initiate_device_or_orchestrator_auth(account_id)
+                .await?;
+            *cred_handler = handler;
+            return Ok((AuthResult::Next(request), AuthCacheAction::None));
+        }
+
         match (&mut *cred_handler, pam_next_req) {
             (AuthCredHandler::SetupPin { token: _ }, PamAuthRequest::SetupPin { pin: cred }) => {
                 let hello_tag = self.fetch_hello_key_tag(account_id, false);
@@ -3449,7 +3603,11 @@ impl IdProvider for OidcProvider {
 
                 auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp)
             }
-            (AuthCredHandler::PasswordFirst { .. }, PamAuthRequest::Password { cred }) => {
+            (
+                AuthCredHandler::PasswordFirst { gdm_browser, .. },
+                PamAuthRequest::Password { cred },
+            ) => {
+                let gdm_browser = *gdm_browser;
                 // Wrap the wire-delivered credential so this copy (and the clone
                 // handed to finalize_mfa_success below) is zeroized on drop.
                 let cred = Zeroizing::new(cred);
@@ -3467,6 +3625,7 @@ impl IdProvider for OidcProvider {
                                 keystore,
                                 token,
                                 Some(cred.clone()),
+                                None,
                             )
                             .await?;
                         Ok((res, action))
@@ -3487,6 +3646,14 @@ impl IdProvider for OidcProvider {
                             %msg,
                             "OIDC password grant did not complete; falling back to device flow"
                         );
+                        if gdm_browser && !is_remote_service {
+                            if let Some((request, handler)) =
+                                self.begin_gdm_browser_auth(account_id).await
+                            {
+                                *cred_handler = handler;
+                                return Ok((AuthResult::Next(request), AuthCacheAction::None));
+                            }
+                        }
                         let (req, handler) = self
                             .initiate_device_or_orchestrator_auth(account_id)
                             .await?;
@@ -3586,6 +3753,7 @@ impl IdProvider for OidcProvider {
                                     cred_handler,
                                     keystore,
                                     token,
+                                    None,
                                     None,
                                 )
                                 .await
@@ -3687,6 +3855,7 @@ impl IdProvider for OidcProvider {
                                                 cred_handler,
                                                 keystore,
                                                 token,
+                                                None,
                                                 None,
                                             )
                                             .await;
@@ -3827,6 +3996,7 @@ impl IdProvider for OidcProvider {
                                                     keystore,
                                                     token,
                                                     None,
+                                                    None,
                                                 )
                                                 .await;
                                         }
@@ -3889,6 +4059,7 @@ impl IdProvider for OidcProvider {
                                             cred_handler,
                                             keystore,
                                             token,
+                                            None,
                                             None,
                                         )
                                         .await

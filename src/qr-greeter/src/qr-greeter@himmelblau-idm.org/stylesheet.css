@@ -40,3 +40,11 @@
     font-size: 10pt;
     text-align: center;
 }
+
+.himmelblau-browser-dialog {
+    padding: 12px;
+}
+
+.himmelblau-browser-origin {
+    padding-bottom: 8px;
+}

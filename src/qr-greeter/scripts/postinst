@@ -1,6 +1,32 @@
 #!/bin/sh
 set -e
 
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf || true
+fi
+if command -v deb-systemd-helper >/dev/null 2>&1; then
+    if deb-systemd-helper --quiet was-enabled himmelblau-greeter-browser.socket; then
+        deb-systemd-helper enable himmelblau-greeter-browser.socket >/dev/null || true
+    fi
+    deb-systemd-helper update-state himmelblau-greeter-browser.socket >/dev/null || true
+elif [ "${1:-}" = 1 ]; then
+    systemctl enable himmelblau-greeter-browser.socket >/dev/null 2>&1 || true
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    if systemctl is-enabled --quiet himmelblau-greeter-browser.socket; then
+        if command -v deb-systemd-invoke >/dev/null 2>&1; then
+            deb-systemd-invoke start himmelblau-greeter-browser.socket >/dev/null || true
+        else
+            systemctl start himmelblau-greeter-browser.socket || true
+        fi
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules || true
+        udevadm trigger --subsystem-match=hidraw --property-match=ID_FIDO_TOKEN=1 --action=change || true
+    fi
+fi
+
 if command -v dconf >/dev/null 2>&1; then
     # Enable extension for GDM user (login screen)
     if getent passwd Debian-gdm >/dev/null 2>&1; then

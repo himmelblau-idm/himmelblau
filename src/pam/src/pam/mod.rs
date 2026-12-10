@@ -168,6 +168,10 @@ impl PamConvMessagePrinter {
 }
 
 impl MessagePrinter for PamConvMessagePrinter {
+    fn supports_gdm_browser(&self) -> bool {
+        true
+    }
+
     fn print_text(&self, msg: &str) {
         if let Ok(conv) = self.conv.lock() {
             if let Err(e) = conv.send(PAM_TEXT_INFO, msg) {
@@ -215,6 +219,10 @@ impl KeyringCaptureMessagePrinter {
 }
 
 impl MessagePrinter for KeyringCaptureMessagePrinter {
+    fn supports_gdm_browser(&self) -> bool {
+        self.inner.supports_gdm_browser()
+    }
+
     fn print_text(&self, msg: &str) {
         self.inner.print_text(msg);
     }

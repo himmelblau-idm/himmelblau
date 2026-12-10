@@ -1,0 +1,10 @@
+{
+  "AllowFileSelectionDialogs": false,
+  "BrowserSignin": 0,
+  "DefaultPopupsSetting": 2,
+  "DownloadRestrictions": 3,
+  "PasswordManagerEnabled": false,
+  "URLBlocklist": ["file://*"],
+  "WebUsbBlockedForUrls": ["*"],
+  "WebHidBlockedForUrls": ["*"]
+}

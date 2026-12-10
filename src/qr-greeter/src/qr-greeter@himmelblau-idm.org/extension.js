@@ -10,6 +10,9 @@ import { QrCode, Ecc } from './qrcodegen.js';
 import { selectDeviceFlowUrl, URL_RE } from './qrselection.js';
 import { enrollmentQr, paintEnrollmentQr, bindEnrollmentQrLifetime } from './enrollmentqr.js';
 
+import { showBrowser, closeBrowser } from './browser.js';
+
+const BROWSER_PREFIX = '[GDM_BROWSER] ';
 const GdmAuthPrompt = AuthPromptModule.AuthPrompt;
 const shellMajorVersion = Number.parseInt(Config.PACKAGE_VERSION, 10);
 
@@ -199,6 +202,10 @@ export default class QrGreeterExtension extends Extension {
         const extensionPath = this.path;
 
         GdmAuthPrompt.prototype.setMessage = function(message, styleClass) {
+            if (message?.startsWith(BROWSER_PREFIX)) {
+                showBrowser(this, message.slice(BROWSER_PREFIX.length));
+                return;
+            }
             // Messages may be batched with \n to avoid GDM per-message delay.
             // Only split when at least one line carries a tagged prefix that
             // requires per-line routing (FIDO icon, QR/Bluetooth code, etc.).
@@ -585,6 +592,7 @@ export default class QrGreeterExtension extends Extension {
     }
 
     disable() {
+        closeBrowser();
         for (const area of activeEnrollmentQrs) area.destroy();
         activeEnrollmentQrs.clear();
         console.log("Himmelblau QR Greeter: disabled...");

@@ -2,7 +2,7 @@
 name = "qr-greeter"
 version.workspace = true
 authors.workspace = true
-description = "GNOME Shell extension that adds a QR code to authentication prompts when a MS DAG URL is detected."
+description = "Himmelblau browser sign-in and QR prompts for the GNOME login screen"
 rust-version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,11 +16,27 @@ build = "build.rs"
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+greeter-browser = { path = "../greeter-browser" }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+nix = { version = "0.29", features = ["fs"] }
+x11rb = { version = "0.13.2", features = ["xtest"] }
+
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
-depends = ["gnome-shell", "himmelblau"]
+depends = ["gnome-shell", "himmelblau", "xvfb", "xauth", "acl"]
 recommends = ["dconf-cli"]
 assets = [
+  ["target/release/himmelblau-greeter-browser", "usr/libexec/himmelblau-greeter-browser", "755"],
+  ["../../src/qr-greeter/system/himmelblau-greeter-browser.socket", "usr/lib/systemd/system/himmelblau-greeter-browser.socket", "644"],
+  ["../../src/qr-greeter/system/himmelblau-greeter-browser@.service", "usr/lib/systemd/system/himmelblau-greeter-browser@.service", "644"],
+  ["../../src/qr-greeter/system/himmelblau-greeter.conf", "usr/lib/sysusers.d/himmelblau-greeter.conf", "644"],
+  ["../../src/qr-greeter/system/73-himmelblau-greeter-fido.rules", "usr/lib/udev/rules.d/73-himmelblau-greeter-fido.rules", "644"],
+  ["../../src/qr-greeter/system/policy.json", "usr/share/himmelblau/greeter-browser/policy.json", "644"],
+  ["target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/browser.js", "usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/browser.js", "644"],
   ["target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/extension.js", "usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/extension.js", "644"],
   ["target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/qrcodegen.js", "usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/qrcodegen.js", "644"],
   ["target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/qrselection.js", "usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/qrselection.js", "644"],
@@ -35,6 +51,13 @@ maintainer-scripts = "scripts"
 [package.metadata.generate-rpm]
 name = "himmelblau-qr-greeter"
 assets = [
+  { source = "target/release/himmelblau-greeter-browser", dest = "/usr/libexec/himmelblau-greeter-browser", mode = "755" },
+  { source = "../../src/qr-greeter/system/himmelblau-greeter-browser.socket", dest = "/usr/lib/systemd/system/himmelblau-greeter-browser.socket", mode = "644" },
+  { source = "../../src/qr-greeter/system/himmelblau-greeter-browser@.service", dest = "/usr/lib/systemd/system/himmelblau-greeter-browser@.service", mode = "644" },
+  { source = "../../src/qr-greeter/system/himmelblau-greeter.conf", dest = "/usr/lib/sysusers.d/himmelblau-greeter.conf", mode = "644" },
+  { source = "../../src/qr-greeter/system/73-himmelblau-greeter-fido.rules", dest = "/usr/lib/udev/rules.d/73-himmelblau-greeter-fido.rules", mode = "644" },
+  { source = "../../src/qr-greeter/system/policy.json", dest = "/usr/share/himmelblau/greeter-browser/policy.json", mode = "644" },
+  { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/browser.js", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/browser.js", mode = "644" },
   { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/extension.js", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/extension.js", mode = "644" },
   { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/qrcodegen.js", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/qrcodegen.js", mode = "644" },
   { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/qrselection.js", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/qrselection.js", mode = "644" },
@@ -45,11 +68,14 @@ assets = [
   { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/security-key-touch.svg", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/security-key-touch.svg", mode = "644" },
 ]
 post_install_script = "scripts/postinst"
+pre_uninstall_script = "scripts/prerm"
 post_uninstall_script = "scripts/postrm"
 
 [package.metadata.generate-rpm.requires]
 gnome-shell = "*"
 himmelblau = "*"
+acl = "*"
+xorg-x11-server-Xvfb = "*"
 
 [package.metadata.generate-rpm.recommends]
 dconf = "*"
