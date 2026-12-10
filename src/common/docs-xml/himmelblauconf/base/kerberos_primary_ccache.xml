@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<parameter name="kerberos_primary_ccache"
+           section="global"
+           type="enum"
+           rust_type="KerberosPrimaryCcache"
+           documented="true"
+           domain_specific="false"
+           order="5710">
+<description>
+Controls which Kerberos TGT becomes the primary (default) credential cache in the user's KEYRING:persistent collection when Cloud Kerberos Trust provides both a cloud TGT and an on-premises AD TGT.
+
+.RS
+.IP \(bu 2
+cloud \(em the cloud TGT is the primary cache (default). Choose this for Azure Files and other services that authenticate against Entra ID.
+.IP \(bu 2
+ad \(em after both tickets are stored, the on-premises AD TGT is made the primary cache, as if kswitch had been run. Programs that only read the default cache, such as cifs.upcall, smbclient and kvno, then use the AD TGT. The cloud TGT remains available in its own cache. If no AD TGT is available, the primary cache is not changed.
+.RE
+</description>
+<conf_description>Primary Kerberos ccache: cloud TGT or on-premises AD TGT.</conf_description>
+<default>cloud</default>
+<default_const>KerberosPrimaryCcache::Cloud</default_const>
+<example>kerberos_primary_ccache = &lt;cloud|ad&gt;</example>
+<enum_values>
+  <value rust="KerberosPrimaryCcache::Cloud">cloud</value>
+  <value rust="KerberosPrimaryCcache::Ad">ad</value>
+</enum_values>
+</parameter>

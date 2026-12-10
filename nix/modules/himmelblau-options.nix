@@ -1082,6 +1082,19 @@ in
       example = false;
     };
 
+    kerberos_primary_ccache = mkOption {
+      type = types.nullOr (types.enum [ "cloud" "ad" ]);
+      default = "cloud";
+      description = ''
+        Controls which Kerberos TGT becomes the primary (default) credential cache in the user's KEYRING:persistent collection when Cloud Kerberos Trust provides both a cloud TGT and an on-premises AD TGT.
+        
+        - cloud -- the cloud TGT is the primary cache (default). Choose this for Azure Files and other services that authenticate against Entra ID.
+        
+        - ad -- after both tickets are stored, the on-premises AD TGT is made the primary cache, as if kswitch had been run. Programs that only read the default cache, such as cifs.upcall, smbclient and kvno, then use the AD TGT. The cloud TGT remains available in its own cache. If no AD TGT is available, the primary cache is not changed.
+      '';
+      example = "cloud";
+    };
+
     fetch_profile_picture = mkOption {
       type = types.nullOr (types.bool);
       default = true;
