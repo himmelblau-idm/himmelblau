@@ -1275,7 +1275,9 @@ mod tests {
 
         match validated_password_cache_action(&result, true, Some("secret")) {
             AuthCacheAction::PasswordHashUpdate { cred } => assert_eq!(cred, "secret"),
-            AuthCacheAction::None => panic!("expected password hash update"),
+            AuthCacheAction::None | AuthCacheAction::CachedIdentity => {
+                panic!("expected password hash update")
+            }
         }
     }
 

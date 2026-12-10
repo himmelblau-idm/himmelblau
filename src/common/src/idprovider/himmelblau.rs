@@ -57,8 +57,8 @@ use crate::{
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use himmelblau::auth::{
-    BrokerClientApplication, LoadedMsHelloKey, PublicClientApplication, UserToken as UnixUserToken,
-    BROKER_APP_ID,
+    BrokerClientApplication, LoadedMsHelloKey, PublicClientApplication, SidToName, SidToNameError,
+    UserToken as UnixUserToken, BROKER_APP_ID,
 };
 use himmelblau::discovery::EnrollAttrs;
 use himmelblau::error::{MsalError, DEVICE_AUTH_FAIL};
@@ -548,8 +548,58 @@ fn throttle_backoff_delay(attempt: usize) -> Duration {
     Duration::from_millis(base_ms + jitter_ms)
 }
 
+async fn sid_lookup_confirms_stale_owner(
+    forward: Result<SidToName, MsalError>,
+    reserved_sid: &AadSid,
+    authenticated_sid: &AadSid,
+    reverse: impl std::future::Future<Output = Result<SidToName, SidToNameError>>,
+) -> bool {
+    let Some(sid) = forward
+        .ok()
+        .and_then(|identity| AadSid::from_sid_str(&identity.sid).ok())
+    else {
+        return false;
+    };
+    &sid == authenticated_sid
+        && &sid != reserved_sid
+        && matches!(
+            reverse.await,
+            Err(SidToNameError::Service {
+                status: reqwest::StatusCode::BAD_REQUEST
+            })
+        )
+}
+
 #[async_trait]
 impl IdProvider for HimmelblauProvider {
+    async fn is_stale_uid_owner(
+        &self,
+        upn: &str,
+        reserved_uuid: Uuid,
+        authenticated_uuid: Uuid,
+        tpm: &mut tpm::provider::BoxedDynTpm,
+        machine_key: &tpm::structures::StorageKey,
+    ) -> bool {
+        if self.is_consumer_tenant().await {
+            return false;
+        }
+        let (Ok(reserved_sid), Ok(authenticated_sid)) = (
+            AadSid::from_object_id(&reserved_uuid),
+            AadSid::from_object_id(&authenticated_uuid),
+        ) else {
+            return false;
+        };
+
+        let client = self.client.lock().await;
+        let forward = client.resolve_nametosid(upn, tpm, machine_key).await;
+        sid_lookup_confirms_stale_owner(forward, &reserved_sid, &authenticated_sid, async {
+            client
+                .resolve_sidtoname(&reserved_sid.to_string(), tpm, machine_key)
+                .await
+        })
+        .await
+    }
+
     async fn offline_break_glass(&self, ttl: Option<u64>) -> Result<(), IdpError> {
         impl_offline_break_glass!(self, ttl)
     }
@@ -2227,7 +2277,7 @@ impl IdProvider for HimmelblauProvider {
                         AuthResult::Success {
                             token: old_token.clone(),
                         },
-                        AuthCacheAction::None,
+                        AuthCacheAction::CachedIdentity,
                     ));
                 }
             }};
@@ -2396,7 +2446,7 @@ impl IdProvider for HimmelblauProvider {
                                     AuthResult::Success {
                                         token: old_token.clone(),
                                     },
-                                    AuthCacheAction::None,
+                                    AuthCacheAction::CachedIdentity,
                                 ));
                             }
                         }
@@ -2490,7 +2540,7 @@ impl IdProvider for HimmelblauProvider {
                                     AuthResult::Success {
                                         token: old_token.clone(),
                                     },
-                                    AuthCacheAction::None,
+                                    AuthCacheAction::CachedIdentity,
                                 ));
                             }
                         }
@@ -2739,7 +2789,7 @@ impl IdProvider for HimmelblauProvider {
                                             AuthResult::Success {
                                                 token: old_token.clone(),
                                             },
-                                            AuthCacheAction::None,
+                                            AuthCacheAction::CachedIdentity,
                                         ));
                                     }
                                 }
@@ -2877,7 +2927,7 @@ impl IdProvider for HimmelblauProvider {
                                         AuthResult::Success {
                                             token: old_token.clone(),
                                         },
-                                        AuthCacheAction::None,
+                                        AuthCacheAction::CachedIdentity,
                                     ));
                                 }
                             }
@@ -4047,7 +4097,7 @@ impl IdProvider for HimmelblauProvider {
                     tpm,
                     machine_key,
                     pending_sealed_totp,
-                    |auth_result| { (auth_result, AuthCacheAction::None) }
+                    |auth_result| { (auth_result, AuthCacheAction::CachedIdentity) }
                 )
             }
             _ => {
@@ -5426,6 +5476,71 @@ mod tests {
     use zeroize::Zeroizing;
 
     #[tokio::test]
+    async fn stale_uid_requires_matching_forward_sid_and_reverse_bad_request() {
+        use super::{sid_lookup_confirms_stale_owner, AadSid, SidToName, SidToNameError};
+        use reqwest::StatusCode;
+
+        let reserved = "S-1-12-1-1-2-3-4";
+        let authenticated = "S-1-12-1-4-3-2-1";
+        let reserved_sid = AadSid::from_sid_str(reserved).unwrap();
+        let authenticated_sid = AadSid::from_sid_str(authenticated).unwrap();
+        let identity = |sid: &str| SidToName {
+            upn: "user@example.com".into(),
+            email: None,
+            name: "User".into(),
+            family_name: None,
+            sid: sid.into(),
+            onprem_sam_account_name: None,
+            domain_netbios_name: None,
+            domain_dns_name: None,
+        };
+        let http_error = |status| Err(SidToNameError::Service { status });
+        for (forward, reverse, expected) in [
+            (
+                Some(authenticated),
+                http_error(StatusCode::BAD_REQUEST),
+                true,
+            ),
+            (
+                Some(authenticated),
+                http_error(StatusCode::NOT_FOUND),
+                false,
+            ),
+            (Some(authenticated), Ok(identity(reserved)), false),
+            (
+                Some(authenticated),
+                Err(SidToNameError::Client(MsalError::RequestFailed(
+                    "HTTP 400".into(),
+                ))),
+                false,
+            ),
+            (Some(reserved), http_error(StatusCode::BAD_REQUEST), false),
+            (
+                Some("malformed"),
+                http_error(StatusCode::BAD_REQUEST),
+                false,
+            ),
+            (None, http_error(StatusCode::BAD_REQUEST), false),
+        ] {
+            let mut reverse_called = false;
+            let result = sid_lookup_confirms_stale_owner(
+                forward
+                    .map(identity)
+                    .ok_or_else(|| MsalError::RequestFailed("forward failed".into())),
+                &reserved_sid,
+                &authenticated_sid,
+                async {
+                    reverse_called = true;
+                    reverse
+                },
+            )
+            .await;
+            assert_eq!(result, expected);
+            assert_eq!(reverse_called, forward == Some(authenticated));
+        }
+    }
+
+    #[tokio::test]
     async fn entra_authority_response_marks_online_without_following_redirects() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -5784,7 +5899,7 @@ mod tests {
 
         match action {
             AuthCacheAction::None => {}
-            AuthCacheAction::PasswordHashUpdate { .. } => {
+            AuthCacheAction::CachedIdentity | AuthCacheAction::PasswordHashUpdate { .. } => {
                 panic!("password change prompt must not update auth cache")
             }
         }

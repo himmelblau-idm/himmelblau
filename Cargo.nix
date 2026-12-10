@@ -10651,9 +10651,9 @@ rec {
       };
       "libhimmelblau" = rec {
         crateName = "libhimmelblau";
-        version = "0.8.48";
+        version = "0.8.50";
         edition = "2021";
-        sha256 = "0s8y4xapmd1vddaqn57kc76vhnmqyay4p7nbsd0b6nsli9w97dhn";
+        sha256 = "1zf9697h6aadcn6mfi7sclnxgga24rpghhn6bdwj5wy1lq6r4sgv";
         libName = "himmelblau";type = [ "rlib" "cdylib" ];
         authors = [
           "David Mulder <dmulder@suse.com>"
@@ -10706,10 +10706,6 @@ rec {
           {
             name = "os-release";
             packageId = "os-release";
-          }
-          {
-            name = "pastey";
-            packageId = "pastey 0.2.1";
           }
           {
             name = "pem-rfc7468";
@@ -10794,12 +10790,13 @@ rec {
         ];
         features = {
           "broker" = [ "dep:compact_jwt" "compact_jwt/msextensions" "dep:kanidm-hsm-crypto" ];
-          "capi" = [ "broker" "on_behalf_of" ];
+          "capi" = [ "broker" "dep:pastey" "on_behalf_of" ];
           "default" = [ "broker" ];
           "developer" = [ "broker" "proxyable" "custom_oidc_discovery_url" ];
+          "interactive" = [ "dep:gtk" "dep:webkit2gtk" ];
           "on_behalf_of" = [ "broker" ];
           "pop_support" = [ "broker" ];
-          "pyapi" = [ "broker" "dep:pyo3" ];
+          "pyapi" = [ "broker" "dep:pastey" "dep:pyo3" ];
           "redirect_uri" = [ "broker" ];
           "tpm" = [ "broker" "kanidm-hsm-crypto/tpm" ];
         };

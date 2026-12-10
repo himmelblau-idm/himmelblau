@@ -3247,9 +3247,9 @@ dependencies = [
 
 [[package]]
 name = "libhimmelblau"
-version = "0.8.48"
+version = "0.8.50"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16b693788a545bb340d3cb9e4bbcf2b85ab8cd61f3148b556b3bb47a55271e69"
+checksum = "fb69920da6c1f322795bc642f86e2642bdd72d65fa44578d654d29034f32c9fd"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",
@@ -3262,7 +3262,6 @@ dependencies = [
  "libkrimes",
  "openssl",
  "os-release",
- "pastey 0.2.1",
  "pem-rfc7468 1.0.0",
  "percent-encoding",
  "regex",
