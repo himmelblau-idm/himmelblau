@@ -2708,8 +2708,11 @@ impl IdProvider for HimmelblauProvider {
                         // required to be managed"). The other token paths retry with the
                         // default app ID; without that here, the Hello PIN setup on a
                         // first logon is denied and the user has to sign in again.
+                        // An SSPR demand is not retried: it goes to its own arms below,
+                        // as in the other token paths.
                         let retry_with_default_app = client_id == Some(EDGE_BROWSER_CLIENT_ID)
                             && match &prt_exchange_result {
+                                Err(e) if is_sspr_required(e) => false,
                                 Err(MsalError::AcquireTokenFailed(e)) => {
                                     !e.error_codes.contains(&CONSENT_REQUIRED)
                                 }
