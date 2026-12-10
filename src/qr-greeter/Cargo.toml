@@ -23,11 +23,11 @@ serde_json.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 nix = { version = "0.29", features = ["fs"] }
-x11rb = { version = "0.13.2", features = ["xtest"] }
+libloading = "0.8.7"
 
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
-depends = ["gnome-shell", "himmelblau", "xvfb", "xauth", "acl"]
+depends = ["gnome-shell", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6"]
 recommends = ["dconf-cli"]
 assets = [
   ["target/release/himmelblau-greeter-browser", "usr/libexec/himmelblau-greeter-browser", "755"],

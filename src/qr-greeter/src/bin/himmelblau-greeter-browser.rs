@@ -9,6 +9,9 @@ mod display;
 #[cfg(target_os = "linux")]
 #[path = "greeter_browser/session.rs"]
 mod session;
+#[cfg(target_os = "linux")]
+#[path = "greeter_browser/xlib.rs"]
+mod xlib;
 
 #[cfg(target_os = "linux")]
 fn main() {

@@ -64,7 +64,7 @@ SSO. The independent SDK broker case also verifies actual cloud Hello assurance.
 
 ## EmailOTP integration and published client
 
-Both production and test workspaces use published libhimmelblau **0.8.49**,
+Both production and test workspaces use published libhimmelblau **0.8.48**,
 which includes [libhimmelblau #111](https://github.com/himmelblau-idm/libhimmelblau/pull/111)
 and the existing scoped PRT v3 support. Himmelblau dispatches EmailOTP to code
 input, including when selected over another default method. `sdk-email` exercises
@@ -110,7 +110,7 @@ must never be described as execution of those private client continuations.
 The scanner includes builders stored in a local variable and sent in a later statement, including conditional credential headers on broker authorization.
 
 The source scanner and plan are adapted from Mittelblau's 0.8.47 inventory and
-reviewed against the published 0.8.49 crate.
+reviewed against the published 0.8.48 crate.
 Client upgrades require review of both inventories and policies. The tooling
 also verifies that the standalone protocol client's locked registry source, version and checksum
 match the production client. Backports to branches with a different client or
@@ -206,7 +206,7 @@ timeouts can be exhausted within one job.
 Fresh guests intentionally isolate each case, including SDK cases: account
 state, consumed TAPs, delivered factors, injected clocks, TPM material and TLS
 trust must not leak between scenarios. The SDK client uses the same published
-libhimmelblau 0.8.49 registry source/checksum as production. The fixture uses published Mittelblau 0.2.1 and libhimmelblau 0.8.49. This PR
+libhimmelblau 0.8.48 registry source/checksum as production. The fixture uses published Mittelblau 0.2.1 and libhimmelblau 0.8.48. This PR
 is the separate Authenticator follow-up to #2081. Its 45 additional scenarios
 have not yet been timed in the hosted matrix; the measurements above describe
 the original 112-scenario baseline, not the expanded 157-scenario run.

@@ -1755,9 +1755,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libhimmelblau"
-version = "0.8.49"
+version = "0.8.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a0f1851b0f5a3deab7e922762f7fc3beca1da358ac52855ff94ad078e91bf07"
+checksum = "16b693788a545bb340d3cb9e4bbcf2b85ab8cd61f3148b556b3bb47a55271e69"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",
@@ -1770,6 +1770,7 @@ dependencies = [
  "libkrimes",
  "openssl",
  "os-release",
+ "pastey",
  "pem-rfc7468",
  "percent-encoding",
  "regex",
@@ -2155,6 +2156,12 @@ dependencies = [
  "getrandom 0.4.3",
  "phc",
 ]
+
+[[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pbkdf2"

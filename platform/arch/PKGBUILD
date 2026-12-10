@@ -66,6 +66,7 @@ optdepends=(
   'krb5: Kerberos ticket support'
   'xorg-server-xvfb: GDM browser sign-in'
   'xorg-xauth: GDM browser sign-in'
+  'libxtst: GDM browser input'
   'chromium: GDM browser sign-in'
   'acl: GDM security key access'
   'openssh: SSH logon with MFA'

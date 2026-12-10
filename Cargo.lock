@@ -3260,9 +3260,9 @@ dependencies = [
 
 [[package]]
 name = "libhimmelblau"
-version = "0.8.49"
+version = "0.8.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a0f1851b0f5a3deab7e922762f7fc3beca1da358ac52855ff94ad078e91bf07"
+checksum = "16b693788a545bb340d3cb9e4bbcf2b85ab8cd61f3148b556b3bb47a55271e69"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",
@@ -3275,6 +3275,7 @@ dependencies = [
  "libkrimes",
  "openssl",
  "os-release",
+ "pastey 0.2.1",
  "pem-rfc7468 1.0.0",
  "percent-encoding",
  "regex",
@@ -4706,9 +4707,9 @@ version = "5.0.0"
 dependencies = [
  "greeter-browser",
  "libc",
+ "libloading",
  "nix",
  "serde_json",
- "x11rb",
 ]
 
 [[package]]
@@ -6782,23 +6783,6 @@ name = "writeable"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea2f10b9bb0928dfb1b42b65e1f9e36f7f54dbdf08457afefb38afcdec4fa2bb"
-
-[[package]]
-name = "x11rb"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
-dependencies = [
- "gethostname",
- "rustix",
- "x11rb-protocol",
-]
-
-[[package]]
-name = "x11rb-protocol"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "x509-cert"

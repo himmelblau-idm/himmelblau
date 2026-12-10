@@ -376,7 +376,7 @@ Older OSes may have to run the merge/reattach operations manually.
 
 Install `himmelblau-qr-greeter` and a native Chromium installation or Google
 Chrome, then set `enable_experimental_mfa = false` in `himmelblau.conf`. On
-Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth` and `acl`, then
+Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and `acl`, then
 enable the socket with `systemctl enable --now himmelblau-greeter-browser.socket`.
 The Ubuntu Chromium Snap launcher is outside the browser service's runtime
 environment. Google Chrome's Debian package is supported on Ubuntu.
