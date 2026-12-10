@@ -93,6 +93,16 @@ rec {
       # File a bug if you depend on any for non-debug work!
       debug = internal.debugCrate { inherit packageId; };
     };
+    "greeter-browser" = rec {
+      packageId = "greeter-browser";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "greeter-browser";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
     "himmelblau-collabora" = rec {
       packageId = "himmelblau-collabora";
       build = internal.buildRustCrateWithFeatures {
@@ -7293,6 +7303,47 @@ rec {
         ];
 
       };
+      "greeter-browser" = rec {
+        crateName = "greeter-browser";
+        version = "5.0.0";
+        edition = "2021";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/greeter-browser; };
+        libName = "greeter_browser";
+        authors = [
+          "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "tempfile";
+            packageId = "tempfile";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "url";
+            packageId = "url";
+          }
+          {
+            name = "zeroize";
+            packageId = "zeroize";
+          }
+        ];
+
+      };
       "group 0.13.0" = rec {
         crateName = "group";
         version = "0.13.0";
@@ -8173,6 +8224,10 @@ rec {
             packageId = "gettext-rs";
             rename = "gettextrs";
             features = [ "gettext-system" ];
+          }
+          {
+            name = "greeter-browser";
+            packageId = "greeter-browser";
           }
           {
             name = "hashbrown";
@@ -10651,9 +10706,9 @@ rec {
       };
       "libhimmelblau" = rec {
         crateName = "libhimmelblau";
-        version = "0.8.48";
+        version = "0.8.49";
         edition = "2021";
-        sha256 = "0s8y4xapmd1vddaqn57kc76vhnmqyay4p7nbsd0b6nsli9w97dhn";
+        sha256 = "01xzj670gbclzxajiica6pda3v1vzkvn49wjgsmxx8zmn18ih3ss";
         libName = "himmelblau";type = [ "rlib" "cdylib" ];
         authors = [
           "David Mulder <dmulder@suse.com>"
@@ -10706,10 +10761,6 @@ rec {
           {
             name = "os-release";
             packageId = "os-release";
-          }
-          {
-            name = "pastey";
-            packageId = "pastey 0.2.1";
           }
           {
             name = "pem-rfc7468";
@@ -10794,12 +10845,13 @@ rec {
         ];
         features = {
           "broker" = [ "dep:compact_jwt" "compact_jwt/msextensions" "dep:kanidm-hsm-crypto" ];
-          "capi" = [ "broker" "on_behalf_of" ];
+          "capi" = [ "broker" "dep:pastey" "on_behalf_of" ];
           "default" = [ "broker" ];
           "developer" = [ "broker" "proxyable" "custom_oidc_discovery_url" ];
+          "interactive" = [ "dep:gtk" "dep:webkit2gtk" ];
           "on_behalf_of" = [ "broker" ];
           "pop_support" = [ "broker" ];
-          "pyapi" = [ "broker" "dep:pyo3" ];
+          "pyapi" = [ "broker" "dep:pastey" "dep:pyo3" ];
           "redirect_uri" = [ "broker" ];
           "tpm" = [ "broker" "kanidm-hsm-crypto/tpm" ];
         };
@@ -11969,7 +12021,7 @@ rec {
           "user" = [ "feature" ];
           "zerocopy" = [ "fs" "uio" ];
         };
-        resolvedDefaultFeatures = [ "ioctl" ];
+        resolvedDefaultFeatures = [ "default" "fs" "ioctl" ];
       };
       "nom 7.1.3" = rec {
         crateName = "nom";
@@ -15423,10 +15475,44 @@ rec {
         crateName = "qr-greeter";
         version = "5.0.0";
         edition = "2021";
+        crateBin = [
+          {
+            name = "himmelblau-greeter-browser";
+            path = "src/bin/himmelblau-greeter-browser.rs";
+            requiredFeatures = [ ];
+          }
+        ];
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/qr-greeter; };
         libName = "qr_greeter";
         authors = [
           "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "greeter-browser";
+            packageId = "greeter-browser";
+          }
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "nix";
+            packageId = "nix";
+            target = { target, features }: ("linux" == target."os" or null);
+            features = [ "fs" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
+          {
+            name = "x11rb";
+            packageId = "x11rb";
+            target = { target, features }: ("linux" == target."os" or null);
+            features = [ "xtest" ];
+          }
         ];
 
       };
@@ -23052,6 +23138,107 @@ rec {
         features = {
           "either" = [ "dep:either" ];
         };
+      };
+      "x11rb" = rec {
+        crateName = "x11rb";
+        version = "0.13.2";
+        edition = "2021";
+        sha256 = "053lvnaw9ycbl791mgwly2hw27q6vqgzrb1y5kz1as52wmdsm4wr";
+        authors = [
+          "Uli Schlachter <psychon@znc.in>"
+          "Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>"
+          "notgull <jtnunley01@gmail.com>"
+        ];
+        dependencies = [
+          {
+            name = "gethostname";
+            packageId = "gethostname";
+          }
+          {
+            name = "rustix";
+            packageId = "rustix";
+            usesDefaultFeatures = false;
+            features = [ "std" "event" "fs" "net" "system" ];
+          }
+          {
+            name = "x11rb-protocol";
+            packageId = "x11rb-protocol";
+            usesDefaultFeatures = false;
+            features = [ "std" ];
+          }
+        ];
+        features = {
+          "all-extensions" = [ "x11rb-protocol/all-extensions" "composite" "damage" "dbe" "dpms" "dri2" "dri3" "glx" "present" "randr" "record" "render" "res" "screensaver" "shape" "shm" "sync" "xevie" "xf86dri" "xf86vidmode" "xfixes" "xinerama" "xinput" "xkb" "xprint" "xselinux" "xtest" "xv" "xvmc" ];
+          "allow-unsafe-code" = [ "libc" "as-raw-xcb-connection" ];
+          "as-raw-xcb-connection" = [ "dep:as-raw-xcb-connection" ];
+          "composite" = [ "x11rb-protocol/composite" "xfixes" ];
+          "cursor" = [ "render" "resource_manager" "xcursor" ];
+          "damage" = [ "x11rb-protocol/damage" "xfixes" ];
+          "dbe" = [ "x11rb-protocol/dbe" ];
+          "dl-libxcb" = [ "allow-unsafe-code" "libloading" "once_cell" ];
+          "dpms" = [ "x11rb-protocol/dpms" ];
+          "dri2" = [ "x11rb-protocol/dri2" ];
+          "dri3" = [ "x11rb-protocol/dri3" ];
+          "extra-traits" = [ "x11rb-protocol/extra-traits" ];
+          "glx" = [ "x11rb-protocol/glx" ];
+          "libc" = [ "dep:libc" ];
+          "libloading" = [ "dep:libloading" ];
+          "once_cell" = [ "dep:once_cell" ];
+          "present" = [ "x11rb-protocol/present" "randr" "xfixes" "sync" ];
+          "randr" = [ "x11rb-protocol/randr" "render" ];
+          "raw-window-handle" = [ "dep:raw-window-handle" ];
+          "record" = [ "x11rb-protocol/record" ];
+          "render" = [ "x11rb-protocol/render" ];
+          "request-parsing" = [ "x11rb-protocol/request-parsing" ];
+          "res" = [ "x11rb-protocol/res" ];
+          "resource_manager" = [ "x11rb-protocol/resource_manager" ];
+          "screensaver" = [ "x11rb-protocol/screensaver" ];
+          "shape" = [ "x11rb-protocol/shape" ];
+          "shm" = [ "x11rb-protocol/shm" ];
+          "sync" = [ "x11rb-protocol/sync" ];
+          "tracing" = [ "dep:tracing" ];
+          "xcursor" = [ "dep:xcursor" ];
+          "xevie" = [ "x11rb-protocol/xevie" ];
+          "xf86dri" = [ "x11rb-protocol/xf86dri" ];
+          "xf86vidmode" = [ "x11rb-protocol/xf86vidmode" ];
+          "xfixes" = [ "x11rb-protocol/xfixes" "render" "shape" ];
+          "xinerama" = [ "x11rb-protocol/xinerama" ];
+          "xinput" = [ "x11rb-protocol/xinput" "xfixes" ];
+          "xkb" = [ "x11rb-protocol/xkb" ];
+          "xprint" = [ "x11rb-protocol/xprint" ];
+          "xselinux" = [ "x11rb-protocol/xselinux" ];
+          "xtest" = [ "x11rb-protocol/xtest" ];
+          "xv" = [ "x11rb-protocol/xv" "shm" ];
+          "xvmc" = [ "x11rb-protocol/xvmc" "xv" ];
+        };
+        resolvedDefaultFeatures = [ "xtest" ];
+      };
+      "x11rb-protocol" = rec {
+        crateName = "x11rb-protocol";
+        version = "0.13.2";
+        edition = "2021";
+        sha256 = "1g81cznbyn522b0fbis0i44wh3adad2vhsz5pzf99waf3sbc4vza";
+        libName = "x11rb_protocol";
+        authors = [
+          "Uli Schlachter <psychon@znc.in>"
+          "Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>"
+          "notgull <jtnunley01@gmail.com>"
+        ];
+        features = {
+          "all-extensions" = [ "composite" "damage" "dbe" "dpms" "dri2" "dri3" "glx" "present" "randr" "record" "render" "res" "screensaver" "shape" "shm" "sync" "xevie" "xf86dri" "xf86vidmode" "xfixes" "xinerama" "xinput" "xkb" "xprint" "xselinux" "xtest" "xv" "xvmc" ];
+          "composite" = [ "xfixes" ];
+          "damage" = [ "xfixes" ];
+          "default" = [ "std" ];
+          "present" = [ "randr" "xfixes" "sync" "dri3" ];
+          "randr" = [ "render" ];
+          "resource_manager" = [ "std" ];
+          "serde" = [ "dep:serde" ];
+          "xfixes" = [ "render" "shape" ];
+          "xinput" = [ "xfixes" ];
+          "xv" = [ "shm" ];
+          "xvmc" = [ "xv" ];
+        };
+        resolvedDefaultFeatures = [ "std" "xtest" ];
       };
       "x509-cert 0.2.5" = rec {
         crateName = "x509-cert";
