@@ -61,7 +61,8 @@ zbus = { workspace = true }
 [package.metadata.deb]
 name = "himmelblau"
 maintainer = "David Mulder <dmulder@suse.com>"
-depends = ["$auto"]
+# The systemd unit requires the tss group created by tpm-udev.
+depends = ["$auto", "tpm-udev"]
 recommends = ["nss-himmelblau", "pam-himmelblau", "krb5-user", "tpm2-tools", "himmelblau-apparmor"]
 suggests = ["himmelblau-orchestrator"]
 assets = [

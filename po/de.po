@@ -417,3 +417,12 @@ msgid "{message}\n"
 "No push? Check your mobile device's internet connection."
 msgstr "{message}\n"
 "Keine Push-Benachrichtigung erhalten? Überprüfen Sie die Internetverbindung Ihres Mobilgeräts."
+
+msgid "Opening organization sign-in…"
+msgstr "Anmeldung bei Ihrer Organisation wird geöffnet…"
+
+msgid "Organization sign-in"
+msgstr "Anmeldung bei Ihrer Organisation"
+
+msgid "Sign in using another device"
+msgstr "Mit einem anderen Gerät anmelden"

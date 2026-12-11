@@ -22,6 +22,7 @@ pub(super) fn step(name: &str) -> &'static str {
 
 pub(super) fn prompt(request: &AuthRequest) {
     let kind = match request {
+        AuthRequest::BrowserSignIn(_) => "browser_sign_in",
         AuthRequest::Password { .. } => "password",
         AuthRequest::Input { .. } => "input",
         AuthRequest::Pin => "pin",

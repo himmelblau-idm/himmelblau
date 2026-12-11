@@ -73,6 +73,9 @@ macro_rules! auth_handle_mfa_resp {
 }
 
 pub trait MessagePrinter: Send + Sync {
+    fn supports_gdm_browser(&self) -> bool {
+        false
+    }
     fn print_text(&self, msg: &str);
     /// Show context for the next credential prompt. Printers may fold it into that prompt.
     fn print_prompt_description(&self, msg: &str) {
@@ -895,13 +898,7 @@ fn handle_pam_auth_response_denied(state: &AuthenticateState, msg: &str) -> PamW
     if !retry {
         return PamWhatNext::Finish(PamResultCode::PAM_AUTH_ERR);
     }
-    let req = ClientRequest::PamAuthenticateInit(
-        state.account_id.to_string(),
-        state.service.to_string(),
-        state.opts.no_hello_pin,
-        state.opts.force_reauth,
-    );
-    PamWhatNext::Next(req)
+    PamWhatNext::Next(state.initial_request())
 }
 
 fn handle_pam_auth_response_password(
@@ -1481,6 +1478,28 @@ fn authenticate_request_response(
     match response {
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
         PamAuthResponse::Success => handle_pam_auth_response_success(),
+        PamAuthResponse::BrowserSignIn(challenge) => {
+            #[cfg(target_os = "linux")]
+            let request = match greeter_browser::transport::open(challenge, |path| {
+                state
+                    .msg_printer
+                    .print_sensitive(&format!("[GDM_BROWSER] {path}"));
+            }) {
+                Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
+                    PamAuthRequest::BrowserSignIn(callback)
+                }
+                Ok(greeter_browser::transport::BrowserResult::Unavailable) | Err(_) => {
+                    PamAuthRequest::BrowserUnavailable
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let request = {
+                drop(challenge);
+                PamAuthRequest::BrowserUnavailable
+            };
+            PamWhatNext::Next(ClientRequest::PamAuthenticateStep(request))
+        }
+
         PamAuthResponse::Denied(msg) => handle_pam_auth_response_denied(state, &msg),
         PamAuthResponse::InitDenied { msg } => handle_pam_auth_init_denied(state, &msg),
         PamAuthResponse::Password {
@@ -1558,6 +1577,28 @@ struct AuthenticateState {
 }
 
 impl AuthenticateState {
+    fn initial_request(&self) -> ClientRequest {
+        if self.service == "gdm-password"
+            && !self.cfg.get_enable_experimental_mfa()
+            && self.msg_printer.supports_gdm_browser()
+        {
+            #[cfg(target_os = "linux")]
+            if greeter_browser::transport::available() {
+                return ClientRequest::PamAuthenticateInitGdm(
+                    self.account_id.clone(),
+                    self.opts.no_hello_pin,
+                    self.opts.force_reauth,
+                );
+            }
+        }
+        ClientRequest::PamAuthenticateInit(
+            self.account_id.clone(),
+            self.service.clone(),
+            self.opts.no_hello_pin,
+            self.opts.force_reauth,
+        )
+    }
+
     fn clear_enrollment_qr(&mut self) {
         // The empty marker is a greeter command, not a user-facing message.
         // Ordinary logins (including local-user fallthrough) never need it.
@@ -1672,12 +1713,7 @@ pub fn authenticate_with_client(
     };
 
     // This is the initial request to the daemon
-    let mut req = ClientRequest::PamAuthenticateInit(
-        state.account_id.to_owned(),
-        state.service.to_owned(),
-        state.opts.no_hello_pin,
-        state.opts.force_reauth,
-    );
+    let mut req = state.initial_request();
 
     loop {
         let res = authenticate_request_response(&mut state, &req);

@@ -1,0 +1,3 @@
+# Chrome's native FIDO transport needs CTAP access before a user owns the seat.
+# Leave the device's existing owner, group, and desktop seat ACLs in place.
+ACTION=="add|change", SUBSYSTEM=="hidraw", ENV{ID_FIDO_TOKEN}=="1", RUN+="/usr/bin/setfacl -m g:himmelblau-greeter:rw $devnode"

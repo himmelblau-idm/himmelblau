@@ -33,11 +33,9 @@ jobs:
       - name: Build candidate packages
         id: build
         run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --authentication
-      - name: Install Podman
+      - name: Check runner Podman
         id: podman
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y podman
+        run: sudo podman --version
       - name: Install packages and test services and NSS
         run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}'
       - name: Test installed authentication stack

@@ -814,13 +814,11 @@ If you prefer to manage browser policies manually, you can skip this
 package and configure the extension installation yourself.
 
 %package -n himmelblau-qr-greeter
-Summary:        Azure Entra Id DAG URL QR code GNOME Shell extension
+Summary:        Himmelblau sign-in for the GNOME login screen
 {dep_gen(qr_metadata)}
-BuildArch:      noarch
 
 %description -n himmelblau-qr-greeter
-GNOME Shell extension that adds a QR code to authentication prompts
-when a MS DAG URL is detected.
+GNOME Shell extension for browser sign-in and device authorization QR codes.
 
 {apparmor_package_section}
 

@@ -243,6 +243,12 @@ msgid "Open your authenticator app and scan this QR code to enroll. Then enter t
 "{qr}"
 msgstr ""
 
+msgid "Opening organization sign-in…"
+msgstr ""
+
+msgid "Organization sign-in"
+msgstr ""
+
 msgid "PIN must not use repeating or predictable sequences. Avoid patterns like '111111', '123456', or '135791'."
 msgstr ""
 
@@ -301,6 +307,9 @@ msgstr ""
 
 msgid "Set up a PIN\n"
 "A Hello PIN is a fast, secure way to sign in to your device, apps, and services."
+msgstr ""
+
+msgid "Sign in using another device"
 msgstr ""
 
 msgid "TOTP Code:"

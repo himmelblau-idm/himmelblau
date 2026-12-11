@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 6028)
+Total output lines: 566
+
 [![Primary Sponsor: SUSE](https://img.shields.io/badge/Primary%20Sponsor-SUSE-brightgreen)](https://www.suse.com)
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/himmelblau-idm/himmelblau/badge)](https://scorecard.dev/viewer/?uri=github.com/himmelblau-idm/himmelblau) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11235/badge)](https://www.bestpractices.dev/projects/11235)
@@ -257,8 +260,7 @@ sysext for each distribution and release, and again for x86-64 and arm64, are al
 listed in distro-specific SHA256SUMS files with their nightly version strings:
 
 ```bash
-$ wget -O- -q https://repo.himmelblau-idm.org/public/himmelblau/nightly/raw/versions/himmelblau-nightly-fedora44-x86-64-sysext/SHA256SUMS
-42113a7f470b9689a626b7377c39d99d2f73583fc4ef9f94cc8217519c3534cb *himmelblau_2026-11-19.060403367496-0b6793501f96-fedora44-x86-64.sysext.raw
+$ wget -O- -q https://repo.himmelblau-idm.org/publ…28 tokens truncated…7377c39d99d2f73583fc4ef9f94cc8217519c3534cb *himmelblau_2026-11-19.060403367496-0b6793501f96-fedora44-x86-64.sysext.raw
 $ wget -O- -q https://repo.himmelblau-idm.org/public/himmelblau/nightly/raw/versions/himmelblau-nightly-debian13-arm64-sysext/SHA256SUMS
 24be393a0d2424a2ef4fa43cbdc5b51fa1066ec60154592553bab8334f685573 *himmelblau_2026-11-19.060403367496-0b6793501f96-debian13-arm64.sysext.raw
 [...]
@@ -371,6 +373,52 @@ Older OSes may have to run the merge/reattach operations manually.
 ### MFA Authentication over SSH
 
 [![Azure Entra ID MFA Authentication over SSH: Himmelblau](img/ssh.png)](https://www.youtube.com/watch?v=IAqC8FoYLGc "Azure Entra ID MFA Authentication over SSH: Himmelblau")
+
+## Browser sign-in at the GDM login screen
+
+Install `himmelblau-qr-greeter`, then set `enable_experimental_mfa = false` in
+`himmelblau.conf`. The DEB and RPM packages require native Chromium or Google
+Chrome. Ubuntu's `chromium-browser` installs a Snap launcher which cannot run
+inside the isolated greeter service. On Ubuntu amd64, run this opt-in setup
+before installing the packages:
+
+```sh
+sudo ./scripts/setup-greeter-ubuntu.sh ./himmelblau-qr-greeter_*.deb
+```
+
+Pass any other local Himmelblau DEBs on the same command line if they are
+not available from your configured repository. The script explains the
+requirement and asks permission to add Google's signed Chrome APT repository.
+An installed native browser or a native Chromium/Chrome candidate in the
+configured APT repositories skips repository setup. Unattended setup without
+either fails; declining also exits with an error without changing repositories. Accepting installs
+Chrome and the requested packages, including the services and tools needed by
+the greeter. Without arguments, it installs `himmelblau-qr-greeter` from APT.
+The Ubuntu setup requires amd64; other architectures need a native Chromium
+package from a suitable repository.
+
+On Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and
+`acl`, then enable the socket with
+`systemctl enable --now himmelblau-greeter-browser.socket`.
+
+At the login screen, select or enter a cloud account. The greeter opens the
+organization's sign-in page and shows its current origin. The identity
+provider controls which authentication methods appear, including USB security
+keys and phone passkeys. If the browser is unavailable or the user chooses
+**Sign in using another device**, the usual device authorization flow is available.
+Established Hello PINs still take priority when eligible.
+
+For generic OIDC, register `oidc_redirect_uri` on the public client identified
+by `app_id`. Enable the authorization code grant and S256 PKCE, and use a
+query-mode response. The default redirect is `http://localhost:8765/callback`.
+A generic provider also needs a device authorization flow. Set
+`oidc_device_authorization_endpoint` if the provider supports that flow but
+omits its endpoint from discovery. Entra ID uses the Microsoft broker redirect.
+
+The service gives each sign-in its own browser profile and Xvfb display. The
+profile is removed when the session ends. A udev rule grants the browser
+access to FIDO security-key interfaces. Phone passkeys require a working
+Bluetooth adapter, BlueZ, and identity-provider support.
 
 ## Device Authorization QR Behavior
 

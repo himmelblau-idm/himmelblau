@@ -618,7 +618,19 @@ async fn handle_client(
                         ClientResponse::Error
                     })
             }
-            ClientRequest::PamAuthenticateInit(account_id, service, no_hello_pin, force_reauth) => {
+            request @ (ClientRequest::PamAuthenticateInit(..)
+            | ClientRequest::PamAuthenticateInitGdm(..)) => {
+                let (account_id, service, no_hello_pin, force_reauth, browser) = match request {
+                    ClientRequest::PamAuthenticateInit(account, service, no_pin, reauth) => {
+                        (account, service, no_pin, reauth, false)
+                    }
+                    ClientRequest::PamAuthenticateInitGdm(account, no_pin, reauth)
+                        if ucred.uid() == 0 =>
+                    {
+                        (account, "gdm-password".to_string(), no_pin, reauth, true)
+                    }
+                    _ => return Err(Box::new(IoError::other("Invalid GDM authentication peer"))),
+                };
                 let account_id = account_id.to_lowercase();
                 let span = span!(Level::INFO, "pam authenticate init");
                 trace!("pam authenticate init");
@@ -627,11 +639,12 @@ async fn handle_client(
                     // We may re-init upon auth failure, at which point we will
                     // disregard the previous state and start over.
                     match cachelayer
-                        .pam_account_authenticate_init(
+                        .pam_account_authenticate_init_with_browser(
                             account_id.as_str(),
                             service.as_str(),
                             no_hello_pin,
                             force_reauth,
+                            browser,
                             shutdown_tx.subscribe(),
                         )
                         .await

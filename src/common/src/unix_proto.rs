@@ -61,6 +61,7 @@ impl Drop for EnrollmentPresentation {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum PamAuthResponse {
+    BrowserSignIn(greeter_browser::Challenge),
     Unknown,
     Success,
     Denied(String),
@@ -175,6 +176,7 @@ impl PamAuthResponse {
                 msg: i18n::translate_external_message(&msg),
             },
             PamAuthResponse::Unknown
+            | PamAuthResponse::BrowserSignIn(_)
             | PamAuthResponse::Success
             | PamAuthResponse::MFAPollWait
             | PamAuthResponse::Pin
@@ -186,6 +188,8 @@ impl PamAuthResponse {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum PamAuthRequest {
+    BrowserSignIn(greeter_browser::Callback),
+    BrowserUnavailable,
     Password {
         cred: String,
     },
@@ -233,6 +237,7 @@ pub enum ClientRequest {
     NssGroupByName(String),
     NssInitgroups(String),
     PamAuthenticateInit(String, String, bool, bool),
+    PamAuthenticateInitGdm(String, bool, bool),
     PamAuthenticateStep(PamAuthRequest),
     PamAccountAllowed(String),
     PamAccountBeginSession(String),
@@ -262,6 +267,7 @@ impl ClientRequest {
                     id, service, no_hello_pin, force_reauth
                 )
             }
+            ClientRequest::PamAuthenticateInitGdm(..) => "PamAuthenticateInitGdm".to_string(),
             ClientRequest::PamAuthenticateStep(_) => "PamAuthenticateStep".to_string(),
             ClientRequest::PamAccountAllowed(id) => {
                 format!("PamAccountAllowed({})", id)

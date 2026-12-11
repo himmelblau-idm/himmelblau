@@ -1,0 +1,17 @@
+[Unit]
+Description=Dispatch a Himmelblau GDM browser sign-in session
+ConditionFileIsExecutable=/usr/bin/Xvfb
+
+[Service]
+ExecStart=/usr/libexec/himmelblau-greeter-dispatch
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+RuntimeMaxSec=335
