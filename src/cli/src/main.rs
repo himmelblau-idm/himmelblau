@@ -2749,14 +2749,14 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConfidentialClientCertProfile, ConfidentialClientSecretInfo, CredOpt, HimmelblauUnixOpt,
-        HimmelblauUnixParser,
-    };
-    use super::{
         canonical, configure_pam_in, detect_pam_files, included_pam_files, insert_module_line,
         preserve_numeric_account_success, reachable_pam_files, PamFiles, ACCOUNT_LINE,
         ACCOUNT_LINES, AUTH_LINE, AUTH_LINES, PASSWORD_LINE, PASSWORD_LINES, SESSION_LINE,
         TRY_UNSEAL_LINES,
+    };
+    use super::{
+        ConfidentialClientCertProfile, ConfidentialClientSecretInfo, CredOpt, HimmelblauUnixOpt,
+        HimmelblauUnixParser,
     };
     use clap::{error::ErrorKind, CommandFactory, Parser};
     use himmelblau_unix_common::db::{Cache, CacheTxn, Db};
