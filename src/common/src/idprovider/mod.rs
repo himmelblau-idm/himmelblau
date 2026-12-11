@@ -450,7 +450,7 @@ impl IdProvider for IdProviderProxy {
                     .await
             }
             Providers::Himmelblau(provider) => {
-                provider
+                let (mut request, mut handler) = provider
                     .unix_user_online_auth_init(
                         account_id,
                         token,
@@ -462,7 +462,19 @@ impl IdProvider for IdProviderProxy {
                         machine_key,
                         shutdown_rx,
                     )
-                    .await
+                    .await?;
+                if !no_hello_pin {
+                    provider
+                        .offer_browser_sign_in(
+                            account_id,
+                            service,
+                            &mut request,
+                            &mut handler,
+                            keystore,
+                        )
+                        .await;
+                }
+                Ok((request, handler))
             }
         }
     }
@@ -500,7 +512,9 @@ impl IdProvider for IdProviderProxy {
                     .await
             }
             Providers::Himmelblau(provider) => {
-                provider
+                let browser_attempted =
+                    matches!(&pam_next_req, PamAuthRequest::BrowserSignIn { .. });
+                let (mut result, cache_action) = provider
                     .unix_user_online_auth_step(
                         account_id,
                         old_token,
@@ -513,7 +527,21 @@ impl IdProvider for IdProviderProxy {
                         machine_key,
                         shutdown_rx,
                     )
-                    .await
+                    .await?;
+                if let AuthResult::Next(request) = &mut result {
+                    if !no_hello_pin && !browser_attempted {
+                        provider
+                            .offer_browser_sign_in(
+                                account_id,
+                                service,
+                                request,
+                                cred_handler,
+                                keystore,
+                            )
+                            .await;
+                    }
+                }
+                Ok((result, cache_action))
             }
         }
     }
