@@ -766,7 +766,6 @@ fn handle_pam_auth_response_mfapoll(
     msg: &str,
     polling_interval: u32,
     show_push_hint: bool,
-    device_code: Option<greeter_browser::DeviceCode>,
 ) -> PamWhatNext {
     let msg = format_mfa_poll_message(msg, &state.service, show_push_hint);
     if !msg.trim().is_empty() {
@@ -794,7 +793,6 @@ fn handle_pam_auth_response_mfapoll(
         );
     }
     state.poll_attempt = 0;
-    state.show_device_code_in_browser(device_code);
 
     // Daemon tell us the polling_interval
     state.polling_interval = polling_interval;
@@ -1475,7 +1473,6 @@ fn authenticate_request_response(
         response,
         PamAuthResponse::MFAPoll { .. } | PamAuthResponse::MFAPollWait
     ) {
-        state.close_device_code_browser();
         state.poll_attempt = -1;
     }
     match response {
@@ -1489,15 +1486,9 @@ fn authenticate_request_response(
                     .print_sensitive(&format!("[GDM_BROWSER] {path}"));
             }) {
                 Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
-                    state.msg_printer.print_sensitive("[GDM_BROWSER_CLOSE]");
                     PamAuthRequest::BrowserSignIn(callback)
                 }
-                Ok(greeter_browser::transport::BrowserResult::DeviceCode) => {
-                    state.device_code_requested = true;
-                    PamAuthRequest::BrowserUnavailable
-                }
                 Ok(greeter_browser::transport::BrowserResult::Unavailable) | Err(_) => {
-                    state.msg_printer.print_sensitive("[GDM_BROWSER_CLOSE]");
                     PamAuthRequest::BrowserUnavailable
                 }
             };
@@ -1523,17 +1514,10 @@ fn authenticate_request_response(
         PamAuthResponse::HelloTOTP { msg } => handle_pam_auth_response_hellototp(state, &msg),
         PamAuthResponse::MFAPoll {
             enrollment: _,
-            device_code,
             msg,
             polling_interval,
             show_push_hint,
-        } => handle_pam_auth_response_mfapoll(
-            state,
-            &msg,
-            polling_interval,
-            show_push_hint,
-            device_code,
-        ),
+        } => handle_pam_auth_response_mfapoll(state, &msg, polling_interval, show_push_hint),
         PamAuthResponse::MFAPollWait => handle_pam_auth_response_mfapollwait(state),
         PamAuthResponse::SetupPin { msg } => handle_pam_auth_response_setup_pin(state, &msg),
         PamAuthResponse::Pin => handle_pam_auth_response_pin(state),
@@ -1590,44 +1574,9 @@ struct AuthenticateState {
     poll_attempt: i32,
     polling_interval: u32,
     enrollment_qr_active: bool,
-    device_code_requested: bool,
-    #[cfg(target_os = "linux")]
-    device_code_browser: Option<std::os::unix::net::UnixStream>,
 }
 
 impl AuthenticateState {
-    fn show_device_code_in_browser(&mut self, device_code: Option<greeter_browser::DeviceCode>) {
-        if !std::mem::take(&mut self.device_code_requested) {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(device_code) = device_code {
-            self.device_code_browser =
-                greeter_browser::transport::open_device_code(device_code, |path| {
-                    self.msg_printer
-                        .print_sensitive(&format!("[GDM_BROWSER_DEVICE_CODE] {path}"));
-                })
-                .ok()
-                .flatten();
-            if self.device_code_browser.is_some() {
-                return;
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        drop(device_code);
-        self.msg_printer.print_sensitive("[GDM_BROWSER_CLOSE]");
-    }
-
-    fn close_device_code_browser(&mut self) {
-        if std::mem::take(&mut self.device_code_requested) {
-            self.msg_printer.print_sensitive("[GDM_BROWSER_CLOSE]");
-        }
-        #[cfg(target_os = "linux")]
-        {
-            self.device_code_browser = None;
-        }
-    }
-
     fn initial_request(&self) -> ClientRequest {
         if self.service == "gdm-password"
             && !self.cfg.get_enable_experimental_mfa()
@@ -1761,9 +1710,6 @@ pub fn authenticate_with_client(
         poll_attempt: -1,
         polling_interval: 2,
         enrollment_qr_active: false,
-        device_code_requested: false,
-        #[cfg(target_os = "linux")]
-        device_code_browser: None,
     };
 
     // This is the initial request to the daemon
@@ -1775,7 +1721,6 @@ pub fn authenticate_with_client(
             PamWhatNext::Next(next_request) => req = next_request,
             PamWhatNext::Finish(pam_result_code) => {
                 state.clear_enrollment_qr();
-                state.close_device_code_browser();
                 return pam_result_code;
             }
         }
@@ -2352,9 +2297,6 @@ mod tests {
                 poll_attempt: 0,
                 polling_interval: 0,
                 enrollment_qr_active: false,
-                device_code_requested: false,
-                #[cfg(target_os = "linux")]
-                device_code_browser: None,
             },
             listener,
         )
@@ -2535,8 +2477,7 @@ mod tests {
                 PamAuthRequest::Input { .. }
             ))
         ));
-        let next =
-            handle_pam_auth_response_mfapoll(&mut state, "Approve enrollment", 0, false, None);
+        let next = handle_pam_auth_response_mfapoll(&mut state, "Approve enrollment", 0, false);
         assert!(matches!(
             next,
             PamWhatNext::Next(ClientRequest::PamAuthenticateStep(

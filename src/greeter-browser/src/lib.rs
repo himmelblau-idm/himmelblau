@@ -33,34 +33,6 @@ impl fmt::Debug for Challenge {
 }
 
 #[derive(Deserialize, Serialize)]
-pub struct DeviceCode {
-    pub verification_uri: String,
-    pub user_code: String,
-}
-
-impl DeviceCode {
-    pub fn validate(&self) -> bool {
-        https_url(&self.verification_uri).is_some()
-            && !self.user_code.is_empty()
-            && self.user_code.len() <= 128
-            && self.user_code.bytes().all(|byte| byte.is_ascii_graphic())
-    }
-}
-
-impl fmt::Debug for DeviceCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Device code sign-in [redacted]")
-    }
-}
-
-impl Drop for DeviceCode {
-    fn drop(&mut self) {
-        self.verification_uri.zeroize();
-        self.user_code.zeroize();
-    }
-}
-
-#[derive(Deserialize, Serialize)]
 pub struct Callback(pub String);
 
 impl fmt::Debug for Callback {
@@ -77,15 +49,6 @@ impl Drop for Callback {
 
 pub fn parse_url(uri: &str) -> Option<Url> {
     Url::parse(uri).ok()
-}
-
-pub fn https_url(uri: &str) -> Option<Url> {
-    let url = parse_url(uri)?;
-    (url.scheme() == "https"
-        && url.host().is_some()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
 }
 
 pub fn redirect_endpoint(uri: &str) -> Option<Url> {
@@ -130,22 +93,6 @@ pub fn authorization_code(callback: &str, endpoint: &str, expected_state: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn device_code_requires_a_plain_https_location_and_printable_code() {
-        let mut code = DeviceCode {
-            verification_uri: "https://login.example.test/device".to_string(),
-            user_code: "ABCD-EFGH".to_string(),
-        };
-        assert!(code.validate());
-        code.user_code = "ABCD\nEFGH".to_string();
-        assert!(!code.validate());
-        code.user_code = "ABCD-EFGH".to_string();
-        code.verification_uri = "http://login.example.test/device".to_string();
-        assert!(!code.validate());
-        code.verification_uri = "https://idp:password@login.example.test/device".to_string();
-        assert!(!code.validate());
-    }
 
     #[test]
     fn requires_exact_callback_and_single_code_and_state() {

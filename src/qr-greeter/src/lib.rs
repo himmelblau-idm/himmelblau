@@ -44,9 +44,4 @@ mod tests {
     fn enrollment_qr_js_test() {
         run_js_test("enrollmentqr.test.js");
     }
-
-    #[test]
-    fn browser_js_test() {
-        run_js_test("browser.test.js");
-    }
 }

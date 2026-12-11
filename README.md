@@ -384,10 +384,8 @@ environment. Google Chrome's Debian package is supported on Ubuntu.
 At the login screen, select or enter a cloud account. The greeter opens the
 organization's sign-in page and shows its current origin. The identity
 provider controls which authentication methods appear, including USB security
-keys and phone passkeys. **Use a device code** opens the verification page in
-the same greeter dialog and shows the short code above it. **Use another
-device** returns to the QR code, URL, and short code. That fallback is also
-available when the browser is unavailable.
+keys and phone passkeys. If the browser is unavailable or the user chooses
+**Use a device code**, the usual device authorization flow is available.
 Established Hello PINs still take priority when eligible.
 
 For generic OIDC, register `oidc_redirect_uri` on the public client identified
@@ -395,11 +393,10 @@ by `app_id`. Enable the authorization code grant and S256 PKCE, and use a
 query-mode response. The default redirect is `http://localhost:8765/callback`.
 Entra ID uses the Microsoft broker redirect.
 
-The service starts Chromium in incognito mode with a temporary browser
-profile and a private Xvfb display. The profile is removed when the session
-ends. A udev rule grants the browser access to FIDO security-key interfaces.
-Phone passkeys require a working Bluetooth adapter, BlueZ, and
-identity-provider support.
+The service gives each sign-in its own browser profile and Xvfb display. The
+profile is removed when the session ends. A udev rule grants the browser
+access to FIDO security-key interfaces. Phone passkeys require a working
+Bluetooth adapter, BlueZ, and identity-provider support.
 
 ## Device Authorization QR Behavior
 

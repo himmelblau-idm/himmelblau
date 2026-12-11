@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use greeter_browser::transport::BrowserPage;
 use greeter_browser::{
-    https_url, is_callback, redirect_endpoint, Callback, CHROMIUM_EXECUTABLES, HEIGHT, WIDTH,
+    is_callback, redirect_endpoint, Callback, Challenge, CHROMIUM_EXECUTABLES, HEIGHT, WIDTH,
 };
 use nix::unistd::pipe2;
 use serde_json::{json, Value};
@@ -34,7 +33,6 @@ impl Browser {
             .args([
                 "--app=about:blank",
                 "--kiosk",
-                "--incognito",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--noerrdialogs",
@@ -81,19 +79,11 @@ impl Browser {
 
     pub fn wait_for_callback(
         &mut self,
-        page: BrowserPage,
+        start: Challenge,
         mut origin: impl FnMut(String),
     ) -> io::Result<Callback> {
-        let (url, endpoint) = match &page {
-            BrowserPage::Authorization(start) => (
-                &start.authorize_url,
-                Some(redirect_endpoint(&start.redirect_uri).ok_or_else(protocol_error)?),
-            ),
-            BrowserPage::DeviceCode(code) => (&code.verification_uri, None),
-        };
-        https_url(url)
-            .filter(|url| endpoint.is_none() || url.fragment().is_none())
-            .ok_or_else(protocol_error)?;
+        let endpoint = redirect_endpoint(&start.redirect_uri).ok_or_else(protocol_error)?;
+        let authorize = redirect_endpoint_without_query(&start.authorize_url)?;
         let targets = self.devtools.call(None, "Target.getTargets", json!({}))?;
         let target = targets["targetInfos"]
             .as_array()
@@ -134,7 +124,7 @@ impl Browser {
         // Page.navigate replies after navigation starts, which can require an
         // answer to Fetch.requestPaused first.
         self.devtools
-            .send(Some(session), "Page.navigate", json!({ "url": url }))?;
+            .send(Some(session), "Page.navigate", json!({ "url": authorize }))?;
 
         loop {
             let event = self.devtools.receive()?;
@@ -165,8 +155,7 @@ impl Browser {
             let parsed = greeter_browser::parse_url(raw_url);
             let is_redirect = parsed
                 .as_ref()
-                .zip(endpoint.as_ref())
-                .is_some_and(|(url, endpoint)| is_callback(url, endpoint));
+                .is_some_and(|url| is_callback(url, &endpoint));
             if is_redirect && params["frameId"] == top_frame {
                 // The worker terminates Chromium with the callback still paused.
                 return Ok(Callback(raw_url.to_string()));
@@ -192,6 +181,16 @@ impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn redirect_endpoint_without_query(uri: &str) -> io::Result<&str> {
+    let mut parsed = greeter_browser::parse_url(uri).ok_or_else(protocol_error)?;
+    parsed.set_query(None);
+    if parsed.scheme() == "https" && redirect_endpoint(parsed.as_str()).is_some() {
+        Ok(uri)
+    } else {
+        Err(protocol_error())
     }
 }
 

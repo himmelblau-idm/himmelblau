@@ -88,8 +88,6 @@ pub enum PamAuthResponse {
     MFAPoll {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         enrollment: Option<EnrollmentPresentation>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device_code: Option<greeter_browser::DeviceCode>,
         /// Initial message to display as the polling begins.
         msg: String,
         /// Seconds between polling attempts.
@@ -159,13 +157,11 @@ impl PamAuthResponse {
             },
             PamAuthResponse::MFAPoll {
                 enrollment,
-                device_code,
                 msg,
                 polling_interval,
                 show_push_hint,
             } => PamAuthResponse::MFAPoll {
                 enrollment,
-                device_code,
                 msg: i18n::translate_external_message(&msg),
                 polling_interval,
                 show_push_hint,
@@ -436,12 +432,10 @@ fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
     match response {
         PamAuthResponse::MFAPoll {
             enrollment: _,
-            device_code,
             msg,
             polling_interval,
             show_push_hint,
         } => {
-            assert!(device_code.is_none());
             assert_eq!(msg, "Approve");
             assert_eq!(polling_interval, 5);
             assert!(show_push_hint);
@@ -454,7 +448,6 @@ fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
 fn test_mfa_poll_response_preserves_push_hint_opt_out() {
     let response = PamAuthResponse::MFAPoll {
         enrollment: None,
-        device_code: None,
         msg: "Waiting for browser authentication to complete...".to_string(),
         polling_interval: 2,
         show_push_hint: false,
@@ -468,7 +461,6 @@ fn test_mfa_poll_response_preserves_push_hint_opt_out() {
             msg,
             polling_interval,
             show_push_hint,
-            ..
         } => {
             assert_eq!(msg, "Waiting for browser authentication to complete...");
             assert_eq!(polling_interval, 2);

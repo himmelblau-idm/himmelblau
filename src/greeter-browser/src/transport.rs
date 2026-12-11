@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{Callback, Challenge, DeviceCode, CHROMIUM_EXECUTABLES, TIMEOUT};
+use crate::{Callback, Challenge, CHROMIUM_EXECUTABLES, TIMEOUT};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Permissions};
@@ -19,21 +19,13 @@ const GDM_ACCOUNTS: &[&str] = &["gdm", "Debian-gdm", "gdm-greeter"];
 
 #[derive(Deserialize, Serialize)]
 pub struct Start {
-    pub challenge: BrowserPage,
+    pub challenge: Challenge,
     pub greeter_uid: u32,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum BrowserPage {
-    Authorization(Challenge),
-    DeviceCode(DeviceCode),
 }
 
 #[derive(Deserialize, Serialize)]
 pub enum BrowserResult {
     Callback(Callback),
-    DeviceCode,
     Unavailable,
 }
 
@@ -80,27 +72,8 @@ pub fn available() -> bool {
 }
 
 pub fn open(challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<BrowserResult> {
-    let Some(mut control) = connect(BrowserPage::Authorization(challenge), prompt)? else {
-        return Ok(BrowserResult::Unavailable);
-    };
-    control.set_read_timeout(Some(TIMEOUT))?;
-    read_message(&mut control)
-}
-
-/// Keep the worker alive while PAM polls the daemon for token issuance.
-pub fn open_device_code(
-    code: DeviceCode,
-    prompt: impl FnOnce(&str),
-) -> io::Result<Option<UnixStream>> {
-    if !code.validate() {
-        return Ok(None);
-    }
-    connect(BrowserPage::DeviceCode(code), prompt)
-}
-
-fn connect(page: BrowserPage, prompt: impl FnOnce(&str)) -> io::Result<Option<UnixStream>> {
     if !available() {
-        return Ok(None);
+        return Ok(BrowserResult::Unavailable);
     }
     let mut control = UnixStream::connect(SOCKET)?;
     if peer_uid(&control)? != 0 {
@@ -111,7 +84,7 @@ fn connect(page: BrowserPage, prompt: impl FnOnce(&str)) -> io::Result<Option<Un
     }
     let gdm_uids = local_greeter_uids()?;
     if gdm_uids.is_empty() {
-        return Ok(None);
+        return Ok(BrowserResult::Unavailable);
     }
 
     let dir = tempfile::Builder::new()
@@ -131,7 +104,7 @@ fn connect(page: BrowserPage, prompt: impl FnOnce(&str)) -> io::Result<Option<Un
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let (greeter, greeter_uid) = loop {
         if Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(BrowserResult::Unavailable);
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -156,11 +129,12 @@ fn connect(page: BrowserPage, prompt: impl FnOnce(&str)) -> io::Result<Option<Un
     send_message(
         &mut control,
         &Start {
-            challenge: page,
+            challenge,
             greeter_uid,
         },
     )?;
-    Ok(Some(control))
+    control.set_read_timeout(Some(TIMEOUT))?;
+    read_message(&mut control)
 }
 
 fn local_greeter_uids() -> io::Result<Vec<u32>> {
