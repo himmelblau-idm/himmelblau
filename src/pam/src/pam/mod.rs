@@ -736,14 +736,6 @@ impl PamHooks for PamKanidm {
             return PamResultCode::PAM_SERVICE_ERR;
         }
 
-        let mut daemon_client = match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
-            Ok(dc) => dc,
-            Err(e) => {
-                debug!(err = ?e, "himmelblaud not available, ignoring");
-                return PamResultCode::PAM_IGNORE;
-            }
-        };
-
         let conv = match pamh.get_item::<PamConv>() {
             Ok(conv) => conv,
             Err(err) => {
@@ -1180,6 +1172,16 @@ impl PamHooks for PamKanidm {
             token.refresh_token.clone(),
             pin,
         );
+
+        // PIN entry and token acquisition can outlast the daemon's first-request
+        // deadline. Connect only when the request is ready to send.
+        let mut daemon_client = match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
+            Ok(dc) => dc,
+            Err(e) => {
+                debug!(err = ?e, "himmelblaud not available, ignoring");
+                return PamResultCode::PAM_IGNORE;
+            }
+        };
 
         match daemon_client.call_and_wait(&req, cfg.get_unix_sock_timeout()) {
             Ok(ClientResponse::Ok) => {

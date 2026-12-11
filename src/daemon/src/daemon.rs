@@ -28,7 +28,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 use std::time::Duration;
 
 use bytes::{BufMut, BytesMut};
@@ -66,7 +66,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::sync::oneshot;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time;
 use tokio_util::codec::{Decoder, Encoder, Framed};
 use tracing::span;
@@ -100,6 +100,72 @@ type IntunePolicyThrottle = Arc<Mutex<HashMap<String, IntunePolicyThrottleState>
 const INTUNE_POLICY_THROTTLE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const LOCAL_GROUPS_TASK_QUEUE_TIMEOUT: Duration = Duration::from_millis(100);
 const LOCAL_GROUPS_TASK_RESPONSE_TIMEOUT: Duration = Duration::from_millis(1000);
+const MAX_CONCURRENT_CLIENT_CONNECTIONS: usize = 256;
+const MAX_CLIENT_CONNECTIONS_PER_UID: usize = 32;
+const FIRST_CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CLIENT_REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const CLIENT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
+
+struct ClientAdmission {
+    global: Arc<Semaphore>,
+    per_uid: StdMutex<HashMap<u32, usize>>,
+    max_per_uid: usize,
+}
+
+impl ClientAdmission {
+    fn new(max_global: usize, max_per_uid: usize) -> Self {
+        Self {
+            global: Arc::new(Semaphore::new(max_global)),
+            per_uid: StdMutex::new(HashMap::new()),
+            max_per_uid,
+        }
+    }
+
+    fn per_uid_counts(&self) -> StdMutexGuard<'_, HashMap<u32, usize>> {
+        match self.per_uid.lock() {
+            Ok(counts) => counts,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn try_acquire(self: &Arc<Self>, peer_uid: u32) -> Option<ClientConnectionPermit> {
+        let global_permit = self.global.clone().try_acquire_owned().ok()?;
+        let mut per_uid = self.per_uid_counts();
+        let count = per_uid.entry(peer_uid).or_default();
+        if *count >= self.max_per_uid {
+            return None;
+        }
+        *count += 1;
+        drop(per_uid);
+
+        Some(ClientConnectionPermit {
+            admission: self.clone(),
+            peer_uid,
+            _global_permit: global_permit,
+        })
+    }
+}
+
+struct ClientConnectionPermit {
+    admission: Arc<ClientAdmission>,
+    peer_uid: u32,
+    _global_permit: OwnedSemaphorePermit,
+}
+
+impl Drop for ClientConnectionPermit {
+    fn drop(&mut self) {
+        let mut per_uid = self.admission.per_uid_counts();
+        if let std::collections::hash_map::Entry::Occupied(mut count) = per_uid.entry(self.peer_uid)
+        {
+            if *count.get() == 1 {
+                count.remove();
+            } else {
+                *count.get_mut() -= 1;
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IntunePolicyThrottleState {
@@ -518,20 +584,48 @@ async fn reconcile_local_groups_periodically(
     info!("Stopped local group reconciler");
 }
 
+async fn next_client_request(
+    requests: &mut Framed<UnixStream, ClientCodec>,
+    timeout: Duration,
+) -> io::Result<Option<ClientRequest>> {
+    match time::timeout(timeout, requests.next()).await {
+        Ok(Some(Ok(request))) => Ok(Some(request)),
+        Ok(Some(Err(err))) => Err(err),
+        Ok(None) => Ok(None),
+        Err(_) => Err(IoError::new(
+            io::ErrorKind::TimedOut,
+            "IPC client request timed out",
+        )),
+    }
+}
+
+async fn send_client_response(
+    requests: &mut Framed<UnixStream, ClientCodec>,
+    response: ClientResponse,
+) -> io::Result<()> {
+    match time::timeout(CLIENT_RESPONSE_TIMEOUT, async {
+        requests.send(response).await?;
+        requests.flush().await
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(IoError::new(
+            io::ErrorKind::TimedOut,
+            "IPC client response timed out",
+        )),
+    }
+}
+
 async fn handle_client(
     sock: UnixStream,
+    peer_uid: u32,
     cachelayer: Arc<Resolver<IdProviderProxy>>,
     task_channel_tx: &Sender<AsyncTaskRequest>,
     intune_policy_throttle: IntunePolicyThrottle,
     cfg: HimmelblauConfig,
 ) -> Result<(), Box<dyn Error>> {
     trace!("Accepted connection");
-
-    let Ok(ucred) = sock.peer_cred() else {
-        return Err(Box::new(IoError::other(
-            "Unable to verify peer credentials.",
-        )));
-    };
 
     let mut reqs = Framed::new(sock, ClientCodec);
     let mut pam_auth_session_state = None;
@@ -541,7 +635,17 @@ async fn handle_client(
     let (shutdown_tx, _shutdown_rx) = broadcast::channel(1);
 
     trace!("Waiting for requests ...");
-    while let Some(Ok(req)) = reqs.next().await {
+    let mut request_timeout = FIRST_CLIENT_REQUEST_TIMEOUT;
+    loop {
+        let req = match next_client_request(&mut reqs, request_timeout).await {
+            Ok(Some(req)) => req,
+            Ok(None) => break,
+            Err(err) => {
+                debug!(?err, peer_uid, "Client request failed");
+                break;
+            }
+        };
+        request_timeout = CLIENT_REQUEST_IDLE_TIMEOUT;
         let resp = match req {
             ClientRequest::NssAccounts => {
                 trace!("nssaccounts req");
@@ -880,11 +984,8 @@ async fn handle_client(
 
                     // PAM opens a fresh connection for session setup. Trust the
                     // privileged PAM caller to select the account for provisioning.
-                    if !peer_may_begin_pam_session(ucred.uid()) {
-                        warn!(
-                            peer_uid = ucred.uid(),
-                            "Only root may provision a PAM session"
-                        );
+                    if !peer_may_begin_pam_session(peer_uid) {
+                        warn!(peer_uid, "Only root may provision a PAM session");
                         return ClientResponse::Error;
                     }
 
@@ -1019,7 +1120,7 @@ async fn handle_client(
                     // `uid_attr_map` setting (spn vs. name), while `NssUser::uid`
                     // is always the account's gidnumber — the POSIX uid the peer
                     // actually runs as.
-                    let target_uid = if ucred.uid() == 0 {
+                    let target_uid = if peer_uid == 0 {
                         None // not consulted; root is always authorized
                     } else {
                         cachelayer
@@ -1029,12 +1130,11 @@ async fn handle_client(
                             .flatten()
                             .map(|nss_user| nss_user.uid)
                     };
-                    if !peer_may_change_hello_pin(ucred.uid(), target_uid) {
+                    if !peer_may_change_hello_pin(peer_uid, target_uid) {
                         error!(
                             "Refusing Hello PIN change for {}: uid {} is neither root \
                              nor the owner of that account",
-                            account_id,
-                            ucred.uid()
+                            account_id, peer_uid
                         );
                         return ClientResponse::Error;
                     }
@@ -1074,7 +1174,7 @@ async fn handle_client(
             }
             ClientRequest::ClearCache => {
                 trace!("clear cache");
-                if ucred.uid() == 0 {
+                if peer_uid == 0 {
                     cachelayer
                         .clear_cache()
                         .await
@@ -1087,7 +1187,7 @@ async fn handle_client(
             }
             ClientRequest::OfflineBreakGlass(ttl) => {
                 trace!("offline break glass");
-                if ucred.uid() == 0 {
+                if peer_uid == 0 {
                     cachelayer
                         .offline_break_glass(ttl)
                         .await
@@ -1118,17 +1218,17 @@ async fn handle_client(
 
                     // Resolve the calling user's Unix UID to an account name.
                     // NOTE: this intentionally uses `get_nssaccount_gid()` even though
-                    // `ucred.uid()` is a UID. In the current NSS mapping, the resolver
+                    // `peer_uid` is a UID. In the current NSS mapping, the resolver
                     // looks up the account via `gidnumber`, which is used as the NSS uid.
                     let account_id = match cachelayer
-                        .get_nssaccount_gid(ucred.uid(), OnExpiry::Refresh)
+                        .get_nssaccount_gid(peer_uid, OnExpiry::Refresh)
                         .await
                     {
                         Ok(Some(nss_user)) => nss_user.name,
                         _ => {
                             error!(
                                 "compliance check: could not resolve uid {} to an account",
-                                ucred.uid()
+                                peer_uid
                             );
                             return ClientResponse::Error;
                         }
@@ -1225,8 +1325,10 @@ async fn handle_client(
                 .await
             }
         };
-        reqs.send(resp).await?;
-        reqs.flush().await?;
+        if let Err(err) = send_client_response(&mut reqs, resp).await {
+            debug!(?err, peer_uid, "Client response failed");
+            break;
+        }
         trace!("flushed response!");
     }
 
@@ -1611,6 +1713,61 @@ mod tests {
         assert!(matches!(
             ClientCodec.decode(&mut oversized),
             Err(err) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn client_admission_enforces_global_limit() {
+        let admission = Arc::new(ClientAdmission::new(2, 2));
+        let first = admission.try_acquire(1000);
+        let second = admission.try_acquire(1001);
+
+        assert!(first.is_some());
+        assert!(second.is_some());
+        assert!(admission.try_acquire(1002).is_none());
+
+        drop(first);
+        assert!(admission.try_acquire(1002).is_some());
+    }
+
+    #[test]
+    fn client_admission_enforces_per_uid_limit() {
+        let admission = Arc::new(ClientAdmission::new(3, 1));
+        let first = admission.try_acquire(1000);
+
+        assert!(first.is_some());
+        assert!(admission.try_acquire(1000).is_none());
+        assert!(admission.try_acquire(1001).is_some());
+
+        drop(first);
+        assert!(admission.try_acquire(1000).is_some());
+    }
+
+    #[tokio::test]
+    async fn client_request_deadline_rejects_partial_frame() -> Result<(), Box<dyn Error>> {
+        let (server, mut client) = UnixStream::pair()?;
+        client.write_all(b"{").await?;
+        let mut requests = Framed::new(server, ClientCodec);
+
+        assert!(matches!(
+            next_client_request(&mut requests, Duration::ZERO).await,
+            Err(err) if err.kind() == io::ErrorKind::TimedOut
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_request_deadline_accepts_complete_request() -> Result<(), Box<dyn Error>> {
+        let (server, mut client) = UnixStream::pair()?;
+        client
+            .write_all(&serde_json::to_vec(&ClientRequest::Status)?)
+            .await?;
+        let mut requests = Framed::new(server, ClientCodec);
+
+        assert!(matches!(
+            next_client_request(&mut requests, Duration::from_secs(1)).await,
+            Ok(Some(ClientRequest::Status))
         ));
         Ok(())
     }
@@ -2593,6 +2750,10 @@ async fn main() -> ExitCode {
             // Keep a reference for PRT FD store persistence on service shutdown.
             let shutdown_cachelayer = cachelayer.clone();
             let intune_policy_throttle = Arc::new(Mutex::new(HashMap::new()));
+            let client_admission = Arc::new(ClientAdmission::new(
+                MAX_CONCURRENT_CLIENT_CONNECTIONS,
+                MAX_CLIENT_CONNECTIONS_PER_UID,
+            ));
 
             let task_a = tokio::spawn(async move {
                 loop {
@@ -2607,9 +2768,31 @@ async fn main() -> ExitCode {
                         accept_res = listener.accept() => {
                             match accept_res {
                                 Ok((socket, _addr)) => {
+                                    let peer_uid = match socket.peer_cred() {
+                                        Ok(credentials) => credentials.uid(),
+                                        Err(err) => {
+                                            debug!(?err, "Unable to verify peer credentials");
+                                            continue;
+                                        }
+                                    };
+                                    let Some(connection_permit) =
+                                        client_admission.try_acquire(peer_uid)
+                                    else {
+                                        debug!(peer_uid, "Client connection limit reached");
+                                        continue;
+                                    };
                                     let cachelayer_ref = cachelayer.clone();
                                     tokio::spawn(async move {
-                                        if let Err(e) = handle_client(socket, cachelayer_ref.clone(), &tc_tx, intune_policy_throttle, cfg_h).await
+                                        let _connection_permit = connection_permit;
+                                        if let Err(e) = handle_client(
+                                            socket,
+                                            peer_uid,
+                                            cachelayer_ref,
+                                            &tc_tx,
+                                            intune_policy_throttle,
+                                            cfg_h,
+                                        )
+                                        .await
                                         {
                                             debug!("handle_client disconnected; error = {:?}", e);
                                         }
@@ -2617,6 +2800,7 @@ async fn main() -> ExitCode {
                                 }
                                 Err(err) => {
                                     error!("Error while handling connection -> {:?}", err);
+                                    time::sleep(ACCEPT_ERROR_BACKOFF).await;
                                 }
                             }
                         }

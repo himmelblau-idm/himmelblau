@@ -48,6 +48,20 @@ def read_unit(path):
 
 
 class GeneratorTests(unittest.TestCase):
+    def test_authentication_daemon_has_resource_caps(self):
+        for version in (239, 240, 253, 257):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                unit = read_unit(generate(root, version) / "himmelblaud.service")
+                self.assertEqual(unit["Service"]["LimitNOFILE"], "4096")
+                self.assertEqual(unit["Service"]["TasksMax"], "512")
+                if version >= 240:
+                    socket_unit = read_unit(
+                        root / "platform/systemd/himmelblaud.socket"
+                    )
+                    self.assertEqual(socket_unit["Socket"]["Backlog"], "128")
+                    self.assertEqual(socket_unit["Socket"]["SocketMode"], "0666")
+
     def test_fd_store_version_gating(self):
         for version in (239, 249, 252, 253, 254, 255, 256, 257, 260):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
