@@ -74,9 +74,10 @@ impl Display {
         const SHIFT_R: u32 = 0xffe2;
 
         if down {
+            let held = self.pressed.get(&symbol).copied();
             let (key, shifted) = if let Some(&mapped) = self.keys.get(&symbol) {
                 mapped
-            } else if let Some(&held) = self.pressed.get(&symbol) {
+            } else if let Some(held) = held {
                 (held, false)
             } else {
                 let Some(index) = self
@@ -94,6 +95,9 @@ impl Display {
                 self.x.bind_key(key, symbol);
                 (key, false)
             };
+            if let Some(held) = held {
+                self.x.key(held, false)?;
+            }
             let synthetic_shift = self.keys.get(&SHIFT_L).map(|&(code, _)| code).filter(|_| {
                 shifted
                     && !self.pressed.contains_key(&SHIFT_L)

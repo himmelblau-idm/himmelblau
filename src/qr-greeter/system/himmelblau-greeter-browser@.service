@@ -3,7 +3,8 @@ Description=Himmelblau GDM browser sign-in session
 ConditionFileIsExecutable=/usr/bin/Xvfb
 
 [Service]
-ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset" /usr/libexec/himmelblau-greeter-browser
+# Replay GNOME's keyboard repeat events without running a second repeat timer in Xvfb.
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset -r" /usr/libexec/himmelblau-greeter-browser
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
@@ -35,6 +36,7 @@ PrivateTmp=yes
 TemporaryFileSystem=/etc:ro /var:ro /srv:ro /mnt:ro /media:ro
 BindReadOnlyPaths=-/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/alternatives -/etc/localtime -/etc/machine-id -/etc/passwd -/etc/group
 BindReadOnlyPaths=-/etc/ssl/certs -/etc/pki -/etc/ca-certificates -/etc/fonts -/var/lib/ca-certificates
+# The managed HTTP loopback exceptions let Fetch intercept configured OAuth redirects.
 BindReadOnlyPaths=/usr/share/himmelblau/greeter-browser/policy.json:/etc/chromium/policies/managed/himmelblau-greeter.json
 BindReadOnlyPaths=/usr/share/himmelblau/greeter-browser/policy.json:/etc/opt/chrome/policies/managed/himmelblau-greeter.json
 InaccessiblePaths=-/run/user -/run/credentials -/run/secrets -/run/himmelblau

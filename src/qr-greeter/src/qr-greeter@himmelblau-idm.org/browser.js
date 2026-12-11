@@ -34,6 +34,12 @@ const CONTROL_SHIFT_KEYS = new Set([
     ...EDITING_MODIFIERS_AND_NAVIGATION,
     Clutter.KEY_v, Clutter.KEY_V, Clutter.KEY_z, Clutter.KEY_Z,
 ]);
+// Mutter reports XKB keycodes. Chromium's private Xvfb uses the US keymap.
+// Keep the usual physical editing keys for layouts without Latin letters.
+const XKB_EDITING_KEYS = new Map([
+    [38, Clutter.KEY_a], [54, Clutter.KEY_c], [55, Clutter.KEY_v],
+    [53, Clutter.KEY_x], [29, Clutter.KEY_y], [52, Clutter.KEY_z],
+]);
 const BROWSER_MODIFIERS = Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.MOD4_MASK |
     Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.HYPER_MASK | Clutter.ModifierType.META_MASK;
 const BROWSER_KEYS = new Set([
@@ -42,17 +48,26 @@ const BROWSER_KEYS = new Set([
     Clutter.KEY_Menu, Clutter.KEY_Print, Clutter.KEY_Sys_Req,
 ]);
 
-function browserKeyAllowed(symbol, state) {
+function browserKeySymbol(symbol, state, code) {
     // Keep editing shortcuts, normal text (including AltGr), and the keys
     // needed to interact with Chromium's security-key prompts.
     if (state & BROWSER_MODIFIERS || BROWSER_KEYS.has(symbol) ||
         (symbol >= Clutter.KEY_F1 && symbol <= Clutter.KEY_F35) ||
+        (symbol === Clutter.KEY_Escape && state & Clutter.ModifierType.SHIFT_MASK) ||
         symbol >= 0x1008ff00)
-        return false;
+        return null;
     if (!(state & Clutter.ModifierType.CONTROL_MASK))
-        return true;
+        return symbol;
     const allowed = state & Clutter.ModifierType.SHIFT_MASK ? CONTROL_SHIFT_KEYS : CONTROL_KEYS;
-    return allowed.has(symbol);
+    if (allowed.has(symbol))
+        return symbol;
+
+    const character = String.fromCodePoint(Clutter.keysym_to_unicode(symbol));
+    const editingKey = XKB_EDITING_KEYS.get(code);
+    if (editingKey !== undefined && allowed.has(editingKey) &&
+        /\p{Letter}/u.test(character) && !/\p{Script=Latin}/u.test(character))
+        return editingKey;
+    return null;
 }
 
 function frameBounds(width, height, unit) {
@@ -385,8 +400,9 @@ class BrowserDialog {
                 this.cancelButton.grab_key_focus();
                 return Clutter.EVENT_STOP;
             }
-            if (browserKeyAllowed(symbol, event.get_state())) {
-                const press = this.pressedKeys.get(code) ?? symbol;
+            const browserSymbol = browserKeySymbol(symbol, event.get_state(), code);
+            if (browserSymbol !== null) {
+                const press = this.pressedKeys.get(code) ?? browserSymbol;
                 this.pressedKeys.set(code, press);
                 this.send(2, 1, 0, press);
             }

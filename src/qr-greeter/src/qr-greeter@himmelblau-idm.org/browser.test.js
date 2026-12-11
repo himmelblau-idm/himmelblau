@@ -17,6 +17,7 @@ const Clutter = {
     KEY_Escape: 0xff1b, KEY_F1: 0xffbe, KEY_F6: 0xffc3, KEY_F12: 0xffc9, KEY_F35: 0xffe0,
     KEY_a: 0x61, KEY_C: 0x43, KEY_t: 0x74, KEY_V: 0x56, KEY_Delete: 0xffff,
     KEY_Left: 0xff51, KEY_Return: 0xff0d, KEY_Tab: 0xff09,
+    keysym_to_unicode: symbol => symbol === 0x06c6 ? 0x0444 : 0,
 };
 const {BrowserDialog, frameBounds, size} = runInNewContext(
     source + '\n;({BrowserDialog, frameBounds, size: FRAME_SIZE});',
@@ -137,6 +138,7 @@ test('browser shortcuts are blocked while text editing and security-key controls
     for (const [symbol, modifier] of [
         [Clutter.KEY_t, CONTROL_MASK], [Clutter.KEY_Left, MOD1_MASK], [Clutter.KEY_F12, 0],
         [Clutter.KEY_C, CONTROL_MASK | SHIFT_MASK], [Clutter.KEY_Delete, CONTROL_MASK | SHIFT_MASK],
+        [Clutter.KEY_Escape, SHIFT_MASK],
     ]) {
         input(events.KEY_PRESS, symbol, modifier, 10);
         input(events.KEY_RELEASE, symbol, modifier, 10);
@@ -157,4 +159,14 @@ test('browser shortcuts are blocked while text editing and security-key controls
     dialog.releaseKeys();
     const allowed = [Clutter.KEY_a, Clutter.KEY_V, euro, Clutter.KEY_Return, Clutter.KEY_Tab, Clutter.KEY_Escape];
     assert.deepEqual(sent, allowed.flatMap(key => [[2, 1, 0, key], [2, 0, 0, key]]));
+
+    sent.length = 0;
+    const cyrillicEf = 0x06c6;
+    input(events.KEY_PRESS, cyrillicEf, 0, 38);
+    input(events.KEY_RELEASE, cyrillicEf, 0, 38);
+    input(events.KEY_PRESS, cyrillicEf, CONTROL_MASK, 38);
+    input(events.KEY_RELEASE, cyrillicEf, 0, 38);
+    input(events.KEY_PRESS, cyrillicEf, CONTROL_MASK, 28);
+    input(events.KEY_RELEASE, cyrillicEf, 0, 28);
+    assert.deepEqual(sent, [cyrillicEf, Clutter.KEY_a].flatMap(key => [[2, 1, 0, key], [2, 0, 0, key]]));
 });
