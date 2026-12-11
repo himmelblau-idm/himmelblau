@@ -330,6 +330,10 @@ fn peer_may_begin_pam_session(peer_uid: u32) -> bool {
     peer_uid == 0
 }
 
+fn peer_may_invalidate_cache(peer_uid: u32) -> bool {
+    peer_uid == 0
+}
+
 async fn is_account_sudoer(
     cachelayer: &Resolver<IdProviderProxy>,
     cfg: &HimmelblauConfig,
@@ -1057,11 +1061,16 @@ async fn handle_client(
             }
             ClientRequest::InvalidateCache => {
                 trace!("invalidate cache");
-                cachelayer
-                    .invalidate()
-                    .await
-                    .map(|_| ClientResponse::Ok)
-                    .unwrap_or(ClientResponse::Error)
+                if peer_may_invalidate_cache(ucred.uid()) {
+                    cachelayer
+                        .invalidate()
+                        .await
+                        .map(|_| ClientResponse::Ok)
+                        .unwrap_or(ClientResponse::Error)
+                } else {
+                    error!("Only root may invalidate the cache");
+                    ClientResponse::Error
+                }
             }
             ClientRequest::ClearCache => {
                 trace!("clear cache");
@@ -1919,6 +1928,16 @@ mod tests {
     #[test]
     fn pam_session_setup_denies_unprivileged_peers() {
         assert!(!peer_may_begin_pam_session(1000));
+    }
+
+    #[test]
+    fn cache_invalidation_allows_root() {
+        assert!(peer_may_invalidate_cache(0));
+    }
+
+    #[test]
+    fn cache_invalidation_denies_unprivileged_peers() {
+        assert!(!peer_may_invalidate_cache(1000));
     }
 }
 
