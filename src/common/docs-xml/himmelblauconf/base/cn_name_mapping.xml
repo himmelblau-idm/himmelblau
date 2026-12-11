@@ -8,6 +8,9 @@
            order="1700">
 <description>
 Allows users to enter the short form of their username (e.g., 'dave') instead of the full UPN.
+Himmelblau can learn an Entra ID onPremisesSamAccountName as a short login alias after a successful online sign-in with the full UPN. The primary daemon stores aliases in a separate cache table and serves lookups through its public socket. Aliases persist across daemon restarts and can be used for offline Entra sign-in while the daemon is running. Clearing the NSS cache with the cache-clear command also removes these aliases.
+SAM aliases are case insensitive. They accept ASCII letters, digits, periods, underscores and hyphens, start with a letter, digit or underscore, and contain a non-digit. Local users, explicit user mappings and name_mapping_script take precedence. The first successful claim keeps an alias. When CN mapping is enabled, a cached canonical short name takes precedence and removes any conflicting alias. A user whose CN has yet to be cached can sign in with the full UPN to reclaim it.
+NSS user lookups by SAM alias return the same account entry as a UPN lookup, with the configured account name, UID, GID and home directory. Group-name lookups use their existing mapping rules.
 </description>
 <conf_description>Map short usernames to UPNs in the primary domain.</conf_description>
 <default>true</default>

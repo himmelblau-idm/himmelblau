@@ -285,6 +285,11 @@ pub enum AuthResult {
     Next(AuthRequest),
 }
 
+pub struct SamAccountName {
+    pub uuid: Uuid,
+    pub name: Option<String>,
+}
+
 pub enum AuthCacheAction {
     None,
     PasswordHashUpdate { cred: String },
@@ -388,6 +393,7 @@ pub trait IdProvider {
         _service: &str,
         _no_hello_pin: bool,
         _cred_handler: &mut AuthCredHandler,
+        _sam_account_name: &mut Option<SamAccountName>,
         _pam_next_req: PamAuthRequest,
         _keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,

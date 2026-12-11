@@ -20,7 +20,7 @@ use crate::db::KeyStoreTxn;
 use crate::idprovider::himmelblau::HimmelblauProvider;
 use crate::idprovider::interface::{
     tpm, AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
-    IdProvider, IdpError, UserToken, UserTokenState,
+    IdProvider, IdpError, SamAccountName, UserToken, UserTokenState,
 };
 use crate::idprovider::oidc_router::OidcRouter;
 use crate::unix_proto::PamAuthRequest;
@@ -474,6 +474,7 @@ impl IdProvider for IdProviderProxy {
         service: &str,
         no_hello_pin: bool,
         cred_handler: &mut AuthCredHandler,
+        sam_account_name: &mut Option<SamAccountName>,
         pam_next_req: PamAuthRequest,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
@@ -491,6 +492,7 @@ impl IdProvider for IdProviderProxy {
                         service,
                         no_hello_pin,
                         cred_handler,
+                        sam_account_name,
                         pam_next_req,
                         keystore,
                         tpm,
@@ -507,6 +509,7 @@ impl IdProvider for IdProviderProxy {
                         service,
                         no_hello_pin,
                         cred_handler,
+                        sam_account_name,
                         pam_next_req,
                         keystore,
                         tpm,

@@ -19,7 +19,7 @@ use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_lib_crypto::DbPasswordV1;
 use kanidm_lib_crypto::Password;
 use libc::umask;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -339,6 +339,58 @@ impl<'a> DbTxn<'a> {
         CacheError::Sqlite
     }
 
+    pub(crate) fn clear_login_aliases(&self) -> Result<(), CacheError> {
+        self.conn
+            .execute("DELETE FROM sam_login_alias_t", [])
+            .map(|_| ())
+            .map_err(|e| self.sqlite_error("clear SAM login alias cache", &e))
+    }
+
+    pub(crate) fn remove_login_alias(&self, uuid: Uuid) -> Result<(), CacheError> {
+        self.conn
+            .execute(
+                "DELETE FROM sam_login_alias_t WHERE uuid = ?1",
+                [uuid.to_string()],
+            )
+            .map(|_| ())
+            .map_err(|e| self.sqlite_error("remove SAM alias", &e))
+    }
+
+    pub(crate) fn reserve_login_cn(&self, cn: &str) -> Result<(), CacheError> {
+        self.conn
+            .execute("DELETE FROM sam_login_alias_t WHERE alias = ?1", [cn])
+            .map(|_| ())
+            .map_err(|e| self.sqlite_error("reserve canonical login name", &e))
+    }
+
+    pub(crate) fn update_login_alias(
+        &self,
+        uuid: Uuid,
+        upn: &str,
+        alias: Option<&str>,
+        cn_domain: Option<&str>,
+    ) -> Result<bool, CacheError> {
+        self.remove_login_alias(uuid)?;
+        let Some(alias) = alias else {
+            return Ok(true);
+        };
+        let cn_upn = cn_domain.map(|domain| format!("{alias}@{domain}"));
+        self.conn
+            .execute(
+                "INSERT INTO sam_login_alias_t (alias, uuid, upn)
+                 SELECT ?1, ?2, ?3
+                 WHERE EXISTS (
+                     SELECT 1 FROM account_t WHERE uuid = ?2 AND spn = ?3 COLLATE NOCASE
+                 ) AND NOT EXISTS (
+                     SELECT 1 FROM account_t WHERE spn = ?4 COLLATE NOCASE
+                 )
+                 ON CONFLICT(alias) DO NOTHING",
+                params![alias, uuid.to_string(), upn, cn_upn],
+            )
+            .map(|count| count == 1)
+            .map_err(|e| self.sqlite_error("record SAM alias", &e))
+    }
+
     fn get_db_version(&self, key: &str) -> i64 {
         self.conn
             .query_row(
@@ -605,7 +657,30 @@ impl<'a> CacheTxn for DbTxn<'a> {
                     [],
                 )
                 .map_err(|e| self.sqlite_error("hsm_data_t create error", &e))?;
+        }
 
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS sam_login_alias_t (
+                    alias TEXT PRIMARY KEY COLLATE NOCASE,
+                    uuid TEXT UNIQUE NOT NULL REFERENCES account_t(uuid) ON DELETE CASCADE,
+                    upn TEXT NOT NULL COLLATE NOCASE
+                );
+                CREATE TRIGGER IF NOT EXISTS sam_login_alias_delete
+                    AFTER DELETE ON account_t
+                    BEGIN
+                        DELETE FROM sam_login_alias_t WHERE uuid = OLD.uuid;
+                    END;
+                CREATE TRIGGER IF NOT EXISTS sam_login_alias_rename
+                    AFTER UPDATE OF spn ON account_t
+                    WHEN OLD.spn != NEW.spn COLLATE NOCASE
+                    BEGIN
+                        DELETE FROM sam_login_alias_t WHERE uuid = OLD.uuid;
+                    END;",
+            )
+            .map_err(|e| self.sqlite_error("create SAM login alias cache", &e))?;
+
+        if db_version < 1 {
             // Since this is the 0th migration, we have to reset the HSM here.
             self.clear_hsm()?;
         }
@@ -706,9 +781,9 @@ impl<'a> CacheTxn for DbTxn<'a> {
 
         self.conn
             .execute("DELETE FROM account_t", [])
-            .map_err(|e| self.sqlite_error("delete group_t", &e))?;
+            .map_err(|e| self.sqlite_error("delete account_t", &e))?;
 
-        Ok(())
+        self.clear_login_aliases()
     }
 
     fn clear_hello_keys(&mut self) -> Result<(), CacheError> {
@@ -1304,6 +1379,27 @@ impl<'a> Drop for DbTxn<'a> {
 impl DbReadTxn<'_> {
     pub(crate) fn uid_conflicts(&self, account: &UserToken) -> Result<bool, CacheError> {
         self.txn.uid_conflicts(account, false)
+    }
+
+    pub(crate) fn resolve_login_alias(
+        &self,
+        alias: &str,
+        cn_domain: Option<&str>,
+    ) -> Result<Option<String>, CacheError> {
+        let cn_upn = cn_domain.map(|domain| format!("{alias}@{domain}"));
+        self.txn
+            .conn
+            .query_row(
+                "SELECT m.upn FROM sam_login_alias_t AS m
+                 JOIN account_t AS a ON a.uuid = m.uuid AND m.upn = a.spn
+                 WHERE m.alias = ?1 AND NOT EXISTS (
+                     SELECT 1 FROM account_t WHERE spn = ?2 COLLATE NOCASE
+                 )",
+                params![alias, cn_upn],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| self.txn.sqlite_error("resolve SAM alias", &e))
     }
 
     pub fn get_account(&mut self, account_id: &Id) -> Result<Option<(UserToken, u64)>, CacheError> {

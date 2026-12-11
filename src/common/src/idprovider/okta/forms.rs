@@ -2394,6 +2394,7 @@ mod regression_tests {
                     "login",
                     false,
                     &mut handler,
+                    &mut None,
                     PamAuthRequest::SetupPin {
                         pin: "SECRET-PIN".into(),
                     },

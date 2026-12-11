@@ -618,6 +618,11 @@ async fn handle_client(
                         ClientResponse::Error
                     })
             }
+            ClientRequest::ResolveSamAlias(alias) => cachelayer
+                .resolve_sam_alias(&alias)
+                .await
+                .map(ClientResponse::SamAlias)
+                .unwrap_or(ClientResponse::Error),
             ClientRequest::PamAuthenticateInit(account_id, service, no_hello_pin, force_reauth) => {
                 let account_id = account_id.to_lowercase();
                 let span = span!(Level::INFO, "pam authenticate init");
@@ -1055,13 +1060,19 @@ async fn handle_client(
                 .instrument(span)
                 .await
             }
-            ClientRequest::InvalidateCache => {
-                trace!("invalidate cache");
-                cachelayer
-                    .invalidate()
-                    .await
-                    .map(|_| ClientResponse::Ok)
-                    .unwrap_or(ClientResponse::Error)
+            ClientRequest::InvalidateCache | ClientRequest::InvalidateCacheAndSamAliases => {
+                let clear_sam_aliases = matches!(req, ClientRequest::InvalidateCacheAndSamAliases);
+                if clear_sam_aliases && ucred.uid() != 0 {
+                    error!("Only root may clear the SAM login alias cache");
+                    ClientResponse::Error
+                } else {
+                    trace!("invalidate cache");
+                    cachelayer
+                        .invalidate(clear_sam_aliases)
+                        .await
+                        .map(|_| ClientResponse::Ok)
+                        .unwrap_or(ClientResponse::Error)
+                }
             }
             ClientRequest::ClearCache => {
                 trace!("clear cache");
@@ -2331,6 +2342,7 @@ async fn main() -> ExitCode {
                 UidAttr::Name,
                 cfg.get_initgroups_mode(),
                 user_map.get_id_overrides(),
+                cfg.get_configured_entra_domain().filter(|_| cfg.get_cn_name_mapping()),
             )
             .await
             {

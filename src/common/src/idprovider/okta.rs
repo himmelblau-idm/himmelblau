@@ -15,7 +15,7 @@ use super::common::{
 };
 use super::interface::{
     tpm, AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
-    IdProvider, IdpError, UserToken, UserTokenState,
+    IdProvider, IdpError, SamAccountName, UserToken, UserTokenState,
 };
 use super::openidconnect::OidcProvider;
 use crate::config::HimmelblauConfig;
@@ -1354,6 +1354,7 @@ impl IdProvider for OktaProvider {
         service: &str,
         no_hello_pin: bool,
         cred_handler: &mut AuthCredHandler,
+        _sam_account_name: &mut Option<SamAccountName>,
         pam_next_req: PamAuthRequest,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,

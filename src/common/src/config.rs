@@ -23,13 +23,13 @@ use oauth2::url;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Error;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{debug, error};
 
+use crate::client_sync::DaemonClientBlocking;
 use crate::constants::{
     CN_NAME_MAPPING, DEFAULT_ALLOW_REMOTE_HELLO, DEFAULT_AUTHORITY_HOST, DEFAULT_BROKER_SOCK_PATH,
     DEFAULT_CACHE_TIMEOUT, DEFAULT_CONFIG_PATH, DEFAULT_CONN_TIMEOUT,
@@ -47,6 +47,7 @@ use crate::constants::{
 };
 use crate::mapping::{MappedNameCache, Mode};
 use crate::unix_config::{HomeAttr, HsmType};
+use crate::unix_proto::{ClientRequest, ClientResponse};
 use himmelblau::auth::IpVersion;
 use himmelblau::error::MsalError;
 use idmap::{DEFAULT_IDMAP_RANGE, DEFAULT_SUBID_RANGE};
@@ -93,6 +94,32 @@ impl From<JoinType> for u32 {
             JoinType::Join => 0,     // Device Join
             JoinType::Register => 4, // Device Registration
         }
+    }
+}
+
+pub(crate) fn portable_login_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && !name.bytes().all(|b| b.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub(crate) fn passwd_has_user(path: &str, name: &str) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|contents| parse_etc_passwd(&contents).ok())
+        .is_some_and(|users| users.iter().any(|user| user.name == name))
+}
+
+fn resolve_login_alias(
+    client: &mut DaemonClientBlocking,
+    alias: &str,
+    timeout: u64,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    match client.call_and_wait(&ClientRequest::ResolveSamAlias(alias.to_string()), timeout)? {
+        ClientResponse::SamAlias(upn) => Ok(upn),
+        _ => Err(Error::other("unexpected SAM alias lookup response").into()),
     }
 }
 
@@ -946,11 +973,69 @@ impl HimmelblauConfig {
     /// (empty, or a known local-only name). Callers treat `None` as user-unknown
     /// and must not look it up against Entra. See himmelblau-idm/himmelblau#1392.
     pub fn map_name_to_upn(&self, account_id: &str) -> Option<String> {
-        self.map_name_to_upn_impl(account_id, "/etc/passwd")
+        self.map_login_name_to_upn(account_id).map(|(upn, _)| upn)
     }
 
-    /// Inner impl with an injectable passwd path for hermetic unit tests.
-    fn map_name_to_upn_impl(&self, account_id: &str, passwd_path: &str) -> Option<String> {
+    /// Resolve an NSS login name and report whether a learned SAM alias was used.
+    /// Keep the lookup bounded and use ordinary name mapping if it is unavailable.
+    pub fn map_login_name_to_upn(&self, name: &str) -> Option<(String, bool)> {
+        self.map_login_name(name, |alias| {
+            let mut client = DaemonClientBlocking::new(&self.get_socket_path()).ok()?;
+            resolve_login_alias(&mut client, alias, self.get_unix_sock_timeout().min(1))
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// Resolve a PAM login on its authentication connection. An unavailable
+    /// alias lookup must not be treated as a confirmed alias miss.
+    pub fn map_login_name_on_daemon(
+        &self,
+        name: &str,
+        client: &mut DaemonClientBlocking,
+        timeout: u64,
+    ) -> Result<Option<(String, bool)>, Box<dyn std::error::Error>> {
+        let mut lookup_error = None;
+        let mapped = self.map_login_name(name, |alias| {
+            match resolve_login_alias(client, alias, timeout) {
+                Ok(upn) => upn,
+                Err(err) => {
+                    lookup_error = Some(err);
+                    None
+                }
+            }
+        });
+        match lookup_error {
+            Some(err) => Err(err),
+            None => Ok(mapped),
+        }
+    }
+
+    fn map_login_name(
+        &self,
+        name: &str,
+        resolve_sam: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<(String, bool)> {
+        let mut used_sam_alias = false;
+        let upn = self.map_name_to_upn_impl(name, "/etc/passwd", |alias| {
+            let resolved = resolve_sam(alias);
+            used_sam_alias = resolved.is_some();
+            resolved
+        })?;
+        Some((upn, used_sam_alias))
+    }
+
+    /// Apply normal account naming rules without consulting learned login aliases.
+    pub fn map_name_to_upn_without_sam(&self, name: &str) -> Option<String> {
+        self.map_name_to_upn_impl(name, "/etc/passwd", |_| None)
+    }
+
+    fn map_name_to_upn_impl(
+        &self,
+        account_id: &str,
+        passwd_path: &str,
+        resolve_sam: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<String> {
         let name_mapping_script = self.get_name_mapping_script();
         let cn_name_mapping = self.get_cn_name_mapping();
         let domain = self.get_configured_entra_domain();
@@ -959,18 +1044,7 @@ impl HimmelblauConfig {
             return None;
         }
 
-        // Make sure this account_id isn't a local user
-        let mut contents = vec![];
-        if let Ok(mut file) = File::open(passwd_path) {
-            let _ = file.read_to_end(&mut contents);
-        }
-        let local_users = parse_etc_passwd(contents.as_slice()).unwrap_or_default();
-        if local_users
-            .into_iter()
-            .map(|u| u.name.to_string())
-            .collect::<Vec<String>>()
-            .contains(&account_id.to_string())
-        {
+        if passwd_has_user(passwd_path, account_id) {
             return Some(account_id.to_string());
         }
 
@@ -1025,6 +1099,11 @@ impl HimmelblauConfig {
                         );
                     }
                 }
+            }
+        }
+        if name_mapping_script.is_none() && portable_login_name(account_id) {
+            if let Some(upn) = resolve_sam(account_id) {
+                return Some(upn);
             }
         }
         if cn_name_mapping && !account_id.contains('@') {
@@ -1143,6 +1222,117 @@ mod tests {
         let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
         fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
         file_path
+    }
+
+    #[test]
+    fn nss_login_mapping_reports_aliases_and_preserves_fallbacks() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let config_path =
+            create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = true\n");
+        let mut config = HimmelblauConfig::new(Some(&config_path)).unwrap();
+        let socket = format!("{config_path}.sock");
+        config.set("global", "socket_path", &socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let alias = format!("sam-{}", uuid::Uuid::new_v4());
+        let request = serde_json::to_vec(&ClientRequest::ResolveSamAlias(alias.clone())).unwrap();
+        let server = std::thread::spawn(move || {
+            for response in [
+                Some(ClientResponse::SamAlias(Some("user@example.com".into()))),
+                Some(ClientResponse::SamAlias(None)),
+                Some(ClientResponse::Error),
+                None,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut received = vec![0; request.len()];
+                stream.read_exact(&mut received).unwrap();
+                assert_eq!(received, request);
+                if let Some(response) = response {
+                    stream
+                        .write_all(&serde_json::to_vec(&response).unwrap())
+                        .unwrap();
+                }
+            }
+        });
+
+        assert_eq!(
+            config.map_login_name_to_upn(&alias),
+            Some(("user@example.com".into(), true))
+        );
+        let fallback = Some((format!("{alias}@example.com"), false));
+        for _ in 0..3 {
+            assert_eq!(config.map_login_name_to_upn(&alias), fallback);
+        }
+        server.join().unwrap();
+        // A daemon that is not listening also preserves ordinary NSS mapping.
+        assert_eq!(config.map_login_name_to_upn(&alias), fallback);
+        assert_eq!(
+            config.map_login_name_to_upn("user@example.com"),
+            Some(("user@example.com".into(), false))
+        );
+        assert_eq!(config.map_login_name_to_upn(""), None);
+        config.set("global", "cn_name_mapping", "false");
+        assert_eq!(config.map_login_name_to_upn(&alias), Some((alias, false)));
+
+        fs::remove_file(socket).unwrap();
+        fs::remove_file(config_path).unwrap();
+    }
+
+    #[test]
+    fn pam_distinguishes_a_delayed_alias_reply_from_an_unavailable_lookup() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        let config_path =
+            create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = true\n");
+        let config = HimmelblauConfig::new(Some(&config_path)).unwrap();
+        let socket = format!("{config_path}.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let alias = "himmelblau-sam-test";
+        let server = std::thread::spawn(move || {
+            for response in [
+                Some(ClientResponse::SamAlias(Some("user@example.com".into()))),
+                Some(ClientResponse::SamAlias(None)),
+                None,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request =
+                    vec![
+                        0;
+                        serde_json::to_vec(&ClientRequest::ResolveSamAlias(alias.into()))
+                            .unwrap()
+                            .len()
+                    ];
+                stream.read_exact(&mut request).unwrap();
+                if let Some(response) = response {
+                    if matches!(&response, ClientResponse::SamAlias(Some(_))) {
+                        std::thread::sleep(Duration::from_millis(1100));
+                    }
+                    stream
+                        .write_all(&serde_json::to_vec(&response).unwrap())
+                        .unwrap();
+                }
+            }
+        });
+
+        for expected in [
+            Some(("user@example.com", true)),
+            Some(("himmelblau-sam-test@example.com", false)),
+            None,
+        ] {
+            let mut client = DaemonClientBlocking::new(&socket).unwrap();
+            let actual = config.map_login_name_on_daemon(alias, &mut client, 3);
+            if let Some((name, is_alias)) = expected {
+                assert_eq!(actual.unwrap(), Some((name.into(), is_alias)));
+            } else {
+                assert!(actual.is_err());
+            }
+        }
+        server.join().unwrap();
+        fs::remove_file(socket).unwrap();
+        fs::remove_file(config_path).unwrap();
     }
 
     // Helper function to create an empty config (to test defaults without system config interference)
@@ -2462,7 +2652,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("user", &passwd),
+            config.map_name_to_upn_impl("user", &passwd, |_| None),
             Some("user".to_string())
         );
     }
@@ -2481,9 +2671,23 @@ mod tests {
             PASSWD_MINIMAL
         ));
         assert_eq!(
-            config.map_name_to_upn_impl("localuser", &passwd),
+            config.map_name_to_upn_impl("localuser", &passwd, |_| None),
             Some("localuser".to_string())
         );
+    }
+
+    #[test]
+    fn learned_aliases_preserve_local_and_qualified_names() {
+        let path = create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = true\n");
+        let config = HimmelblauConfig::new(Some(&path)).unwrap();
+        let passwd = create_temp_passwd(&format!(
+            "{PASSWD_MINIMAL}Alice:x:1000:1000:Alice:/home/Alice:/bin/sh\n"
+        ));
+        let map =
+            |name| config.map_name_to_upn_impl(name, &passwd, |_| Some("bob@example.com".into()));
+        assert_eq!(map("Alice"), Some("Alice".into()));
+        assert_eq!(map("alice"), Some("bob@example.com".into()));
+        assert_eq!(map("alice@example.com"), Some("alice@example.com".into()));
     }
 
     #[test]
@@ -2500,7 +2704,7 @@ mod tests {
             PASSWD_MINIMAL
         ));
         assert_eq!(
-            config.map_name_to_upn_impl("systemd-coredump", &passwd),
+            config.map_name_to_upn_impl("systemd-coredump", &passwd, |_| None),
             Some("systemd-coredump".to_string())
         );
     }
@@ -2517,7 +2721,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("user", &passwd),
+            config.map_name_to_upn_impl("user", &passwd, |_| None),
             Some("user@example.com".to_string())
         );
     }
@@ -2532,8 +2736,8 @@ mod tests {
         )))
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
-        assert_eq!(config.map_name_to_upn_impl("", &passwd), None);
-        assert_eq!(config.map_name_to_upn_impl("   ", &passwd), None);
+        assert_eq!(config.map_name_to_upn_impl("", &passwd, |_| None), None);
+        assert_eq!(config.map_name_to_upn_impl("   ", &passwd, |_| None), None);
     }
 
     #[test]
@@ -2558,7 +2762,7 @@ mod tests {
             "pam_unix_non_existent:",
         ] {
             assert_eq!(
-                config.map_name_to_upn_impl(name, &passwd),
+                config.map_name_to_upn_impl(name, &passwd, |_| None),
                 None,
                 "{name} should be None"
             );
@@ -2577,7 +2781,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("gdmitrij.popov", &passwd),
+            config.map_name_to_upn_impl("gdmitrij.popov", &passwd, |_| None),
             Some("gdmitrij.popov@example.com".to_string())
         );
     }
@@ -2592,7 +2796,7 @@ mod tests {
         .unwrap();
         let passwd = create_temp_passwd(PASSWD_MINIMAL);
         assert_eq!(
-            config.map_name_to_upn_impl("user", &passwd),
+            config.map_name_to_upn_impl("user", &passwd, |_| None),
             Some("user".to_string())
         );
     }
@@ -3051,5 +3255,36 @@ mod tests {
         assert_eq!(split_username("user@"), Some(("user", "")));
         // Just @ sign
         assert_eq!(split_username("@"), Some(("", "")));
+    }
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn sam_aliases_preserve_existing_naming_rules() {
+        for options in ["", "cn_name_mapping = true"] {
+            let path = create_temp_config(&format!("[global]\ndomains = example.com\n{options}\n"));
+            let config = HimmelblauConfig::new(Some(&path)).unwrap();
+            assert_eq!(config.map_upn_to_name("user@example.com"), "user");
+            assert_eq!(
+                config.map_name_to_upn("user@example.com"),
+                Some("user@example.com".into())
+            );
+        }
+        let path = create_temp_config("[global]\ndomains = example.com\ncn_name_mapping = false\n");
+        let config = HimmelblauConfig::new(Some(&path)).unwrap();
+        assert_eq!(
+            config.map_upn_to_name("user@example.com"),
+            "user@example.com"
+        );
+    }
+
+    #[test]
+    fn sam_aliases_are_portable_short_names() {
+        for valid in ["onprem-user", "J.Doe_1-x", "_svc", "9user"] {
+            assert!(portable_login_name(valid), "{valid}");
+        }
+        for invalid in [
+            "", " ", "123", ".hidden", "-option", "a/b", "a:b", "a@domain", "a\nb", "é",
+        ] {
+            assert!(!portable_login_name(invalid), "{invalid}");
+        }
     }
 }

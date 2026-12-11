@@ -27,8 +27,8 @@ use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::config::InitgroupsMode;
-use crate::constants::SERVER_CONFIG_PATH;
+use crate::config::{passwd_has_user, portable_login_name, split_username, InitgroupsMode};
+use crate::constants::{NSS_CACHE, SERVER_CONFIG_PATH};
 use crate::db::{Cache, CacheError, CacheTxn, Db};
 use crate::idprovider::interface::{
     AuthCacheAction,
@@ -41,9 +41,11 @@ use crate::idprovider::interface::{
     IdProvider,
     IdpError,
     // KeyStore,
+    SamAccountName,
     UserToken,
     UserTokenState,
 };
+use crate::nss_cache::{Mode, NssCache};
 use crate::unix_config::{HomeAttr, UidAttr};
 use crate::unix_proto::{HomeDirectoryInfo, NssGroup, NssUser, PamAuthRequest, PamAuthResponse};
 
@@ -92,6 +94,7 @@ pub enum AuthSession {
         id: Id,
         token: Option<Box<UserToken>>,
         pending_password: Option<(u64, Zeroizing<String>)>,
+        sam_account_name: Option<SamAccountName>,
         // Retain the accepted identity's order through local PIN/TOTP setup too.
         cache_generation: u64,
         identity_staged: bool,
@@ -144,6 +147,7 @@ where
     client: I,
     pam_allow_groups: BTreeSet<String>,
     oidc_auth: bool,
+    login_cn_domain: Option<String>,
     timeout_seconds: u64,
     default_shell: String,
     home_prefix: String,
@@ -198,7 +202,7 @@ mod tests {
     use crate::db::{Cache, CacheTxn, Db, KeyStoreTxn};
     use crate::idprovider::interface::{
         tpm, AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
-        IdProvider, IdpError, UserToken, UserTokenState,
+        IdProvider, IdpError, SamAccountName, UserToken, UserTokenState,
     };
     use crate::unix_config::{HomeAttr, UidAttr};
     use crate::unix_proto::{PamAuthRequest, PamAuthResponse};
@@ -210,6 +214,7 @@ mod tests {
     use std::sync::RwLock;
     use std::time::{Duration, SystemTime};
     use tokio::sync::{broadcast, Notify};
+    use uuid::Uuid;
 
     #[tokio::test]
     async fn local_uid_does_not_exclude_enrolled_group() {
@@ -463,6 +468,7 @@ mod tests {
             _service: &str,
             _no_hello_pin: bool,
             _cred_handler: &mut AuthCredHandler,
+            sam_account_name: &mut Option<SamAccountName>,
             _pam_next_req: PamAuthRequest,
             _keystore: &mut D,
             _tpm: &mut tpm::provider::BoxedDynTpm,
@@ -491,6 +497,20 @@ mod tests {
                 ));
             }
             if matches!(self.user_get_error.load(Ordering::Acquire), 4 | 7) {
+                if let PamAuthRequest::Password { cred } = &_pam_next_req {
+                    if cred == "stage-sam-alias" {
+                        *sam_account_name = Some(SamAccountName {
+                            uuid: self.auth_token().uuid,
+                            name: Some("onprem-user".to_string()),
+                        });
+                        return Ok((
+                            AuthResult::Next(AuthRequest::HelloTOTP {
+                                msg: "Enter local TOTP".to_string(),
+                            }),
+                            AuthCacheAction::None,
+                        ));
+                    }
+                }
                 if matches!(&_pam_next_req, PamAuthRequest::Password { cred } if cred == "direct-totp")
                 {
                     return Ok((
@@ -702,6 +722,7 @@ mod tests {
             UidAttr::Name,
             initgroups_mode,
             Vec::new(),
+            Some("example.com".to_string()),
         )
         .await
         .expect("failed to create resolver")
@@ -1339,7 +1360,7 @@ mod tests {
             .unwrap();
         assert!(resolver.identity_refreshes.lock().await.queued.is_empty());
 
-        resolver.invalidate().await.unwrap();
+        resolver.invalidate(false).await.unwrap();
         resolver
             .get_nssaccount_name(&spn, OnExpiry::RefreshInBackground)
             .await
@@ -2296,14 +2317,14 @@ mod tests {
         newer.gidnumber += 1;
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut newer, 2, None)
+                .set_cache_usertoken_guarded(&mut newer, 2, None, None)
                 .await
                 .unwrap(),
             CacheUpdateResult::Updated
         );
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut test_token(), 1, None)
+                .set_cache_usertoken_guarded(&mut test_token(), 1, None, None)
                 .await
                 .unwrap(),
             CacheUpdateResult::IdentityChanged
@@ -2324,14 +2345,14 @@ mod tests {
         unrelated.gidnumber += 1;
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut unrelated, 2, Some("other-secret"))
+                .set_cache_usertoken_guarded(&mut unrelated, 2, Some("other-secret"), None)
                 .await
                 .unwrap(),
             CacheUpdateResult::Updated
         );
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut test_token(), 1, Some("original-secret"))
+                .set_cache_usertoken_guarded(&mut test_token(), 1, Some("original-secret"), None)
                 .await
                 .unwrap(),
             CacheUpdateResult::Updated
@@ -2597,7 +2618,7 @@ mod tests {
                 }
                 assert_eq!(resolver.client.user_get_calls.load(Ordering::Acquire), 0);
                 match change {
-                    "expire" => resolver.invalidate().await.unwrap(),
+                    "expire" => resolver.invalidate(false).await.unwrap(),
                     "remove" => resolver.delete_cache_usertoken(token.uuid).await.unwrap(),
                     _ => {
                         let mut current = token.clone();
@@ -2903,6 +2924,199 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn first_sam_claim_wins_until_a_cached_cn_takes_precedence() {
+        let resolver = setup_resolver().await;
+        // A local group of this name has no bearing on a user lookup.
+        resolver
+            .reload_nxset(
+                std::iter::empty(),
+                [("Shared".to_string(), 32760)].into_iter(),
+            )
+            .await;
+        let mut first = test_token();
+        let mut second = first.clone();
+        second.uuid = Uuid::new_v4();
+        second.name = "second@example.com".to_string();
+        second.spn = second.name.clone();
+        second.gidnumber += 1;
+        let first_alias = SamAccountName {
+            uuid: first.uuid,
+            name: Some("Shared".to_string()),
+        };
+        let second_alias = SamAccountName {
+            uuid: second.uuid,
+            name: Some("shared".to_string()),
+        };
+        resolver
+            .set_cache_usertoken_guarded(&mut first, 1, None, Some(&first_alias))
+            .await
+            .unwrap();
+        resolver
+            .set_cache_usertoken_guarded(&mut second, 2, None, Some(&second_alias))
+            .await
+            .unwrap();
+        assert_eq!(
+            resolver
+                .resolve_sam_alias("SHARED")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(first.spn.as_str())
+        );
+
+        // Expiry still permits offline resolution. Once a canonical user
+        // appears, the alias is permanently released, even if that row expires.
+        resolver.invalidate(false).await.unwrap();
+        assert_eq!(
+            resolver
+                .resolve_sam_alias("shared")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(first.spn.as_str())
+        );
+        second.name = "shared@example.com".to_string();
+        second.spn = second.name.clone();
+        resolver
+            .set_cache_usertoken_guarded(&mut second, 3, None, None)
+            .await
+            .unwrap();
+        assert_eq!(resolver.resolve_sam_alias("shared").await.unwrap(), None);
+
+        resolver
+            .set_cache_usertoken_guarded(&mut first, 4, None, Some(&first_alias))
+            .await
+            .unwrap();
+
+        // The old claim never reappears, even if the canonical account is removed.
+        resolver.delete_cache_usertoken(second.uuid).await.unwrap();
+        assert_eq!(resolver.resolve_sam_alias("shared").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn sam_alias_is_published_only_after_authentication_finishes() {
+        let resolver = setup_resolver().await;
+        resolver.client.user_get_error.store(4, Ordering::Release);
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let (mut session, _) = resolver
+            .pam_account_authenticate_init(
+                "testuser@example.com",
+                "sshd",
+                false,
+                false,
+                shutdown_rx,
+            )
+            .await
+            .unwrap();
+        let response = resolver
+            .pam_account_authenticate_step(
+                &mut session,
+                PamAuthRequest::Password {
+                    cred: "stage-sam-alias".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(response, PamAuthResponse::HelloTOTP { .. }));
+        assert_eq!(
+            resolver.resolve_sam_alias("onprem-user").await.unwrap(),
+            None
+        );
+
+        let response = resolver
+            .pam_account_authenticate_step(
+                &mut session,
+                PamAuthRequest::HelloTOTP {
+                    cred: "code".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(response, PamAuthResponse::Success));
+        assert_eq!(
+            resolver
+                .resolve_sam_alias("onprem-user")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("testuser@example.com")
+        );
+    }
+
+    #[tokio::test]
+    async fn sam_alias_survives_lookup_failure_but_tracks_authoritative_changes() {
+        let resolver = setup_resolver().await;
+        let mut user = test_token();
+        let mut observation = SamAccountName {
+            uuid: user.uuid,
+            name: Some("original".to_string()),
+        };
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 1, None, Some(&observation))
+            .await
+            .unwrap();
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 2, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            resolver
+                .resolve_sam_alias("original")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(user.spn.as_str())
+        );
+
+        observation.name = Some("renamed".to_string());
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 3, None, Some(&observation))
+            .await
+            .unwrap();
+        assert_eq!(resolver.resolve_sam_alias("original").await.unwrap(), None);
+        assert_eq!(
+            resolver
+                .resolve_sam_alias("renamed")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(user.spn.as_str())
+        );
+
+        // A UPN change must not leave the old mapping claim in the cache.
+        user.name = "another@example.com".to_string();
+        user.spn = user.name.clone();
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 4, None, None)
+            .await
+            .unwrap();
+        assert_eq!(resolver.resolve_sam_alias("renamed").await.unwrap(), None);
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 5, None, Some(&observation))
+            .await
+            .unwrap();
+
+        observation.name = None;
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 6, None, Some(&observation))
+            .await
+            .unwrap();
+        assert_eq!(resolver.resolve_sam_alias("renamed").await.unwrap(), None);
+        observation.name = Some("restored".to_string());
+        resolver
+            .set_cache_usertoken_guarded(&mut user, 7, None, Some(&observation))
+            .await
+            .unwrap();
+        assert!(resolver
+            .resolve_sam_alias("restored")
+            .await
+            .unwrap()
+            .is_some());
+        resolver.invalidate(true).await.unwrap();
+        assert_eq!(resolver.resolve_sam_alias("restored").await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn hello_password_reauth_cannot_fall_back_to_offline_auth() {
         let resolver = setup_resolver().await;
         resolver
@@ -2917,6 +3131,7 @@ mod tests {
             id: Id::Name("testuser@example.com".to_string()),
             token: Some(Box::new(test_token())),
             pending_password: None,
+            sam_account_name: None,
             cache_generation: 0,
             identity_staged: false,
             online_at_init: true,
@@ -2963,6 +3178,7 @@ where
         gid_attr_map: UidAttr,
         initgroups_mode: InitgroupsMode,
         allow_id_overrides: Vec<String>,
+        login_cn_domain: Option<String>,
     ) -> ResolverResult<Self> {
         let hsm = Mutex::new(hsm);
         let mut hsm_lock = hsm.lock().await;
@@ -3030,6 +3246,7 @@ where
             timeout_seconds,
             pam_allow_groups: pam_allow_groups.into_iter().collect(),
             oidc_auth,
+            login_cn_domain,
             default_shell,
             home_prefix,
             home_attr,
@@ -3081,13 +3298,18 @@ where
         Ok(())
     }
 
-    pub async fn invalidate(&self) -> ResolverResult<()> {
+    pub async fn invalidate(&self, clear_sam_aliases: bool) -> ResolverResult<()> {
         let mut nxcache_txn = self.nxcache.lock().await;
         nxcache_txn.clear();
         let mut dbtxn = self.db.write().await;
         dbtxn
             .invalidate()
-            .and_then(|_| dbtxn.commit())
+            .and_then(|_| {
+                if clear_sam_aliases {
+                    dbtxn.clear_login_aliases()?;
+                }
+                dbtxn.commit()
+            })
             .map_err(|_| ResolverError)?;
         self.identity_refreshes.lock().await.next_allowed.clear();
         Ok(())
@@ -3434,6 +3656,7 @@ where
         token: &mut UserToken,
         generation: u64,
         password: Option<&str>,
+        sam_account_name: Option<&SamAccountName>,
     ) -> ResolverResult<CacheUpdateResult> {
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
@@ -3499,6 +3722,37 @@ where
             Err(CacheError::UidConflict) => return Ok(CacheUpdateResult::UidConflict),
             Err(_) => return Err(ResolverError),
         }
+        if let Some(observation) = sam_account_name.filter(|observation| {
+            observation.uuid == token.uuid
+                && latest_identity_generation.is_none_or(|latest| latest <= generation)
+        }) {
+            let alias = observation
+                .name
+                .as_deref()
+                .filter(|name| portable_login_name(name) && !passwd_has_user("/etc/passwd", name));
+            let result = async {
+                let alias = match alias {
+                    Some(name) if self.nss_reserves_login_cn(name)? => None,
+                    _ => alias,
+                };
+                let txn = self.db.write().await;
+                let inserted = txn.update_login_alias(
+                    token.uuid,
+                    &token.spn,
+                    alias,
+                    self.login_cn_domain.as_deref(),
+                )?;
+                txn.commit()?;
+                Ok::<_, CacheError>(inserted)
+            }
+            .await;
+            match result {
+                Ok(true) => {}
+                Ok(false) => debug!(?alias, "SAM login alias is already in use"),
+                Err(err) => warn!(?err, "Failed to update SAM login alias"),
+            }
+        }
+
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
             PasswordCacheKey::Name(token.name.clone()),
@@ -3579,12 +3833,11 @@ where
         }
 
         let mut dbtxn = self.db.write().await;
-        let clear_password = clear_password
-            || dbtxn
-                .get_account(&Id::Name(token.uuid.hyphenated().to_string()))?
-                .is_some_and(|(cached, _)| {
-                    cached.uuid == token.uuid && cached.tenant_id != token.tenant_id
-                });
+        let identity_changed = dbtxn
+            .get_account(&Id::Name(token.uuid.hyphenated().to_string()))?
+            .is_some_and(|(cached, _)| {
+                cached.uuid == token.uuid && cached.tenant_id != token.tenant_id
+            });
         token
             .groups
             .iter()
@@ -3595,7 +3848,19 @@ where
                 dbtxn
                     .update_account(token, offset.as_secs()))
             .and_then(|_| {
-                if clear_password {
+                if identity_changed {
+                    dbtxn.remove_login_alias(token.uuid)?;
+                }
+                if let Some((cn, domain)) = split_username(&token.spn) {
+                    if self
+                        .login_cn_domain
+                        .as_deref()
+                        .is_some_and(|configured| domain.eq_ignore_ascii_case(configured))
+                    {
+                        dbtxn.reserve_login_cn(cn)?;
+                    }
+                }
+                if clear_password || identity_changed {
                     // Commit invalidation with the authenticated identity so
                     // a failed replacement cannot retain the old verifier.
                     dbtxn.clear_account_password(token.uuid)
@@ -3702,7 +3967,7 @@ where
         match user_get_result {
             Ok(UserTokenState::Update(mut n_tok)) => {
                 match self
-                    .set_cache_usertoken_guarded(&mut n_tok, generation, None)
+                    .set_cache_usertoken_guarded(&mut n_tok, generation, None, None)
                     .await?
                 {
                     CacheUpdateResult::Updated => Ok(Some((n_tok, true))),
@@ -4370,6 +4635,39 @@ where
         Ok(Some(named))
     }
 
+    fn nss_reserves_login_cn(&self, alias: &str) -> Result<bool, CacheError> {
+        let Some(domain) = self.login_cn_domain.as_deref() else {
+            return Ok(false);
+        };
+        let upn = format!("{alias}@{domain}");
+        NssCache::new(NSS_CACHE, &Mode::ReadOnly)
+            .and_then(|cache| cache.has_canonical_user(&upn))
+            .map_err(|err| {
+                warn!(
+                    ?err,
+                    "Could not check canonical login name in the NSS cache"
+                );
+                CacheError::Sqlite
+            })
+    }
+
+    /// Public lookup of a login alias. The daemon keeps database writes and
+    /// the underlying identity cache private.
+    pub async fn resolve_sam_alias(&self, alias: &str) -> ResolverResult<Option<String>> {
+        if !portable_login_name(alias)
+            || self
+                .nss_reserves_login_cn(alias)
+                .map_err(|_| ResolverError)?
+        {
+            return Ok(None);
+        }
+        self.db
+            .read()
+            .await
+            .resolve_login_alias(alias, self.login_cn_domain.as_deref())
+            .map_err(|_| ResolverError)
+    }
+
     /// Checks PAM account access, applying the configured group allow list.
     ///
     /// Without an allow list, a cached identity is allowed without a provider refresh, even if
@@ -4543,6 +4841,7 @@ where
                     id,
                     token: token.map(Box::new),
                     pending_password: None,
+                    sam_account_name: None,
                     cache_generation,
                     identity_staged: false,
                     online_at_init,
@@ -4582,6 +4881,7 @@ where
                 id: _,
                 token: _,
                 pending_password: _,
+                sam_account_name: _,
                 cache_generation: _,
                 identity_staged: _,
                 online_at_init: _,
@@ -4593,6 +4893,7 @@ where
             _ => self.get_cachestate(None).await,
         };
 
+        let online_step = matches!(state, CacheState::Online);
         let maybe_err = match (&mut *auth_session, state) {
             (
                 &mut AuthSession::InProgress {
@@ -4601,6 +4902,7 @@ where
                     id: _,
                     token: Some(ref token),
                     ref mut pending_password,
+                    ref mut sam_account_name,
                     ref mut cache_generation,
                     ref mut identity_staged,
                     online_at_init: true,
@@ -4622,6 +4924,7 @@ where
                         service,
                         no_hello_pin,
                         cred_handler,
+                        sam_account_name,
                         pam_next_req,
                         &mut dbtxn,
                         hsm_lock.deref_mut(),
@@ -4717,6 +5020,7 @@ where
                     id: _,
                     token: Some(ref token),
                     pending_password: _,
+                    sam_account_name: _,
                     cache_generation: _,
                     identity_staged: _,
                     online_at_init,
@@ -4876,21 +5180,31 @@ where
                     Ok(PamAuthResponse::Unknown)
                 } else {
                     trace!("provider authentication success.");
-                    let (generation, pending_password) = match &*auth_session {
+                    let (generation, pending_password, sam_account_name) = match &*auth_session {
                         AuthSession::InProgress {
                             cache_generation,
                             pending_password,
+                            sam_account_name,
+                            online_at_init,
                             ..
                         } => (
                             pending_password
                                 .as_ref()
                                 .map_or(*cache_generation, |(generation, _)| *generation),
                             pending_password.as_ref().map(|(_, cred)| cred.as_str()),
+                            sam_account_name
+                                .as_ref()
+                                .filter(|_| *online_at_init && online_step),
                         ),
                         _ => return Err(ResolverError),
                     };
                     let result = self
-                        .set_cache_usertoken_guarded(&mut token, generation, pending_password)
+                        .set_cache_usertoken_guarded(
+                            &mut token,
+                            generation,
+                            pending_password,
+                            sam_account_name,
+                        )
                         .await?;
                     let denial = match result {
                         CacheUpdateResult::UidConflict => {

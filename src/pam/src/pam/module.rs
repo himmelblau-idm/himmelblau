@@ -26,7 +26,7 @@
 //! Functions for use in pam modules.
 
 use std::ffi::{CStr, CString};
-use std::{mem, ptr};
+use std::ptr;
 use tracing::error;
 
 use libc::c_char;
@@ -88,9 +88,7 @@ extern "C" {
 ///
 /// We're doing what we can for this one, but it's FFI.
 pub unsafe extern "C" fn cleanup<T>(_: *const PamHandle, c_data: *mut PamDataT, _: PamResultCode) {
-    let c_data = Box::from_raw(c_data);
-    let data: Box<T> = mem::transmute(c_data);
-    mem::drop(data);
+    drop(Box::from_raw(c_data.cast::<T>()));
 }
 
 pub type PamResult<T> = Result<T, PamResultCode>;
@@ -149,14 +147,13 @@ impl PamHandle {
     /// <http://www.linux-pam.org/Linux-PAM-html/mwg-expected-by-module-item.html>
     pub fn set_data<T>(&self, key: &str, data: Box<T>) -> PamResult<()> {
         let c_key = CString::new(key).unwrap();
-        let res = unsafe {
-            let c_data: Box<PamDataT> = mem::transmute(data);
-            let c_data = Box::into_raw(c_data);
-            pam_set_data(self, c_key.as_ptr(), c_data, cleanup::<T>)
-        };
-        if PamResultCode::PAM_SUCCESS == res {
+        let ptr = Box::into_raw(data);
+        let res = unsafe { pam_set_data(self, c_key.as_ptr(), ptr.cast(), cleanup::<T>) };
+        if res == PamResultCode::PAM_SUCCESS {
             Ok(())
         } else {
+            // PAM takes ownership only when pam_set_data succeeds.
+            drop(unsafe { Box::from_raw(ptr) });
             Err(res)
         }
     }

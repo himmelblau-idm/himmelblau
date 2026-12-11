@@ -17,7 +17,7 @@
 */
 use super::interface::{
     AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
-    IdProvider, IdpError, UserToken,
+    IdProvider, IdpError, SamAccountName, UserToken,
 };
 use crate::auth_handle_mfa_resp;
 use crate::config::split_username;
@@ -1290,7 +1290,7 @@ impl IdProvider for HimmelblauProvider {
             }
         };
         match self
-            .token_validate(&account_id, &token, old_token, PrtCacheUpdate::Fresh)
+            .token_validate(&account_id, &token, old_token, None, PrtCacheUpdate::Fresh)
             .await
         {
             Ok(AuthResult::Success { mut token }) => {
@@ -1613,6 +1613,7 @@ impl IdProvider for HimmelblauProvider {
         account_id,
         old_token,
         cred_handler,
+        sam_account_name,
         pam_next_req,
         keystore,
         tpm,
@@ -1626,6 +1627,7 @@ impl IdProvider for HimmelblauProvider {
         service: &str,
         no_hello_pin: bool,
         cred_handler: &mut AuthCredHandler,
+        sam_account_name: &mut Option<SamAccountName>,
         pam_next_req: PamAuthRequest,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
@@ -2982,7 +2984,7 @@ impl IdProvider for HimmelblauProvider {
                 }
 
                 match self
-                    .token_validate(account_id, &token, None, prt_cache_update)
+                    .token_validate(account_id, &token, None, Some(sam_account_name), prt_cache_update)
                     .await
                 {
                     Ok(AuthResult::Success { token }) => {
@@ -3163,7 +3165,7 @@ impl IdProvider for HimmelblauProvider {
                                     account_id,
                                     &msal_token,
                                     None,
-                                    PrtCacheUpdate::Reused,
+                                    Some(sam_account_name), PrtCacheUpdate::Reused,
                                 )
                                 .await
                             {
@@ -3399,7 +3401,13 @@ impl IdProvider for HimmelblauProvider {
                         debug!("ROPC succeeded - no MFA required");
                         let token2 = enroll_and_obtain_enrolled_token!(token, Some(cred.clone()));
                         return match self
-                            .token_validate(account_id, &token2, None, PrtCacheUpdate::Fresh)
+                            .token_validate(
+                                account_id,
+                                &token2,
+                                None,
+                                Some(sam_account_name),
+                                PrtCacheUpdate::Fresh,
+                            )
                             .await
                         {
                             Ok(AuthResult::Success { token }) => {
@@ -3746,7 +3754,7 @@ impl IdProvider for HimmelblauProvider {
                         };
                         let token2 = enroll_and_obtain_enrolled_token!(token, Some(cred.clone()));
                         return match self
-                            .token_validate(account_id, &token2, None, PrtCacheUpdate::Fresh)
+                            .token_validate(account_id, &token2, None, Some(sam_account_name), PrtCacheUpdate::Fresh)
                             .await
                         {
                             Ok(AuthResult::Success { token }) => {
@@ -3807,7 +3815,13 @@ impl IdProvider for HimmelblauProvider {
                 );
                 let token2 = enroll_and_obtain_enrolled_token!(token, password.clone());
                 match self
-                    .token_validate(account_id, &token2, None, PrtCacheUpdate::Fresh)
+                    .token_validate(
+                        account_id,
+                        &token2,
+                        None,
+                        Some(sam_account_name),
+                        PrtCacheUpdate::Fresh,
+                    )
                     .await
                 {
                     Ok(AuthResult::Success { token: token3 }) => {
@@ -3935,7 +3949,13 @@ impl IdProvider for HimmelblauProvider {
                     enroll_and_obtain_enrolled_token!(token, password.clone())
                 };
                 match self
-                    .token_validate(account_id, &token2, None, PrtCacheUpdate::Fresh)
+                    .token_validate(
+                        account_id,
+                        &token2,
+                        None,
+                        Some(sam_account_name),
+                        PrtCacheUpdate::Fresh,
+                    )
                     .await
                 {
                     Ok(AuthResult::Success { token: token3 }) => {
@@ -4035,7 +4055,13 @@ impl IdProvider for HimmelblauProvider {
                 );
                 let token2 = enroll_and_obtain_enrolled_token!(token, password.clone());
                 match self
-                    .token_validate(account_id, &token2, None, PrtCacheUpdate::Fresh)
+                    .token_validate(
+                        account_id,
+                        &token2,
+                        None,
+                        Some(sam_account_name),
+                        PrtCacheUpdate::Fresh,
+                    )
                     .await
                 {
                     Ok(AuthResult::Success { token: token3 }) => {
@@ -4594,6 +4620,7 @@ impl HimmelblauProvider {
         account_id: &str,
         token: &UnixUserToken,
         old_token: Option<&UserToken>,
+        sam_account_name: Option<&mut Option<SamAccountName>>,
         prt_cache_update: PrtCacheUpdate,
     ) -> Result<AuthResult, IdpError> {
         // UUID is only used for logging; tolerate tokens where the oid claim is
@@ -4605,7 +4632,7 @@ impl HimmelblauProvider {
             .map(|u| u.to_string())
             .unwrap_or_else(|_| "unknown".to_string());
         match &token.access_token {
-            Some(_) => {
+            Some(access_token) => {
                 /* Fixes bug#37: MFA can respond with different user than requested.
                  * Azure resource names are case insensitive.
                  */
@@ -4662,15 +4689,36 @@ impl HimmelblauProvider {
                         )
                         .await;
                 }
-                Ok(AuthResult::Success {
-                    token: self
-                        .user_token_from_unix_user_token(
-                            account_id,
-                            TokenOrObj::UserToken(Box::new(token.clone())),
-                            old_token,
-                        )
-                        .await?,
-                })
+                let user = self
+                    .user_token_from_unix_user_token(
+                        account_id,
+                        TokenOrObj::UserToken(Box::new(token.clone())),
+                        old_token,
+                    )
+                    .await?;
+
+                if let Some(observation) = sam_account_name {
+                    if self.config.lock().await.get_name_mapping_script().is_none() {
+                        match self
+                            .graph
+                            .request_user(access_token, &user.uuid.to_string())
+                            .await
+                        {
+                            Ok(entry) if Uuid::parse_str(&entry.id) == Ok(user.uuid) => {
+                                *observation = Some(SamAccountName {
+                                    uuid: user.uuid,
+                                    name: entry.on_premises_sam_account_name,
+                                });
+                            }
+                            Ok(_) => {
+                                debug!(uuid = %user.uuid, "SAM lookup returned a different user")
+                            }
+                            Err(err) => debug!(?err, "Failed fetching onPremisesSamAccountName"),
+                        }
+                    }
+                }
+
+                Ok(AuthResult::Success { token: user })
             }
             None => {
                 info!("Authentication failed for user '{}'", uuid);

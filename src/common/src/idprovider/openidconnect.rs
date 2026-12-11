@@ -32,7 +32,7 @@ use crate::idprovider::common::{
 use crate::idprovider::common::{BadPinCounter, RefreshCache, RefreshCacheEntry};
 use crate::idprovider::interface::{
     tpm, AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, CacheState, GroupToken, Id,
-    IdProvider, IdpError, UserToken, UserTokenState,
+    IdProvider, IdpError, SamAccountName, UserToken, UserTokenState,
 };
 use crate::unix_proto::PamAuthRequest;
 use crate::{
@@ -3095,6 +3095,7 @@ impl IdProvider for OidcProvider {
         service: &str,
         no_hello_pin: bool,
         cred_handler: &mut AuthCredHandler,
+        _sam_account_name: &mut Option<SamAccountName>,
         pam_next_req: PamAuthRequest,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,

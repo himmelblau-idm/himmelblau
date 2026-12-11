@@ -236,8 +236,13 @@ impl PasswdHooks for HimmelblauPasswd {
             (name.to_lowercase(), Some(local))
         } else {
             // No mapping - use standard cn_name_mapping
-            match cfg.map_name_to_upn(&name) {
-                Some(upn) => (upn, None),
+            match cfg.map_login_name_to_upn(&name) {
+                Some((upn, used_sam_alias)) => {
+                    let local = used_sam_alias
+                        .then(|| user_map.get_local_from_upn(&upn))
+                        .flatten();
+                    (upn, local)
+                }
                 None => return Response::NotFound,
             }
         };
@@ -391,7 +396,7 @@ impl GroupHooks for HimmelblauGroup {
         if is_local_group(&cfg.map_upn_to_name(&name)) {
             return Response::NotFound;
         }
-        let upn = match cfg.map_name_to_upn(&name) {
+        let upn = match cfg.map_name_to_upn_without_sam(&name) {
             Some(upn) => upn,
             None => return Response::NotFound,
         };
@@ -862,8 +867,13 @@ impl ShadowHooks for HimmelblauShadow {
             (name.to_lowercase(), Some(local))
         } else {
             // No mapping - use standard cn_name_mapping
-            match cfg.map_name_to_upn(&name) {
-                Some(upn) => (upn, None),
+            match cfg.map_login_name_to_upn(&name) {
+                Some((upn, used_sam_alias)) => {
+                    let local = used_sam_alias
+                        .then(|| user_map.get_local_from_upn(&upn))
+                        .flatten();
+                    (upn, local)
+                }
                 None => return Response::NotFound,
             }
         };
