@@ -238,20 +238,27 @@ class BrowserDialog {
                 context.$dispose();
             }
         });
-        const spin = new Clutter.PropertyTransition({
-            property_name: 'rotation-angle-z',
-            duration: 900,
-            repeat_count: -1,
-            progress_mode: Clutter.AnimationMode.LINEAR,
-        });
-        spin.set_from(0);
-        spin.set_to(360);
+        let tick = 0;
+        const stop = () => {
+            if (tick) {
+                GLib.Source.remove(tick);
+                tick = 0;
+            }
+        };
         spinner.connect('notify::mapped', () => {
-            if (spinner.mapped)
-                spinner.add_transition('spin', spin);
-            else
-                spinner.remove_transition('spin');
+            if (!spinner.mapped) {
+                stop();
+                return;
+            }
+            const start = GLib.get_monotonic_time();
+            const period = 900_000;
+            tick = GLib.timeout_add(PRIORITY, 33, () => {
+                const elapsed = GLib.get_monotonic_time() - start;
+                spinner.rotation_angle_z = 360 * (elapsed % period) / period;
+                return GLib.SOURCE_CONTINUE;
+            });
         });
+        spinner.connect('destroy', stop);
         return spinner;
     }
 
