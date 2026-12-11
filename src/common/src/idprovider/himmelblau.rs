@@ -2695,7 +2695,7 @@ impl IdProvider for HimmelblauProvider {
                             .await
                             .exchange_prt_for_access_token(
                                 &prt,
-                                scopes,
+                                scopes.clone(),
                                 None,
                                 client_id,
                                 tpm,
@@ -2703,6 +2703,58 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             ).await;
+                        // Conditional Access can refuse the Edge Browser app right after
+                        // the device join and Intune enrollment (AADSTS530003, "device is
+                        // required to be managed"). The other token paths retry with the
+                        // default app ID; without that here, the Hello PIN setup on a
+                        // first logon is denied and the user has to sign in again.
+                        // An SSPR demand or a device-removal error is not retried: it
+                        // goes to its own handling below, as in the other token paths.
+                        let retry_with_default_app = client_id == Some(EDGE_BROWSER_CLIENT_ID)
+                            && match &prt_exchange_result {
+                                Err(e) if is_sspr_required(e) => false,
+                                Err(MsalError::AcquireTokenFailed(e)) => {
+                                    !e.error_codes.contains(&CONSENT_REQUIRED)
+                                        && !is_device_removed_error(&e.error_codes)
+                                }
+                                Err(MsalError::AADSTSError(e)) => !is_device_removed_error(&[e.code]),
+                                _ => false,
+                            };
+                        let prt_exchange_result = if retry_with_default_app {
+                            info!(
+                                error = ?prt_exchange_result.as_ref().err(),
+                                "Token acquisition failed with Edge Browser app. \
+                                 Retrying with default app ID."
+                            );
+                            let retry_result = self
+                                .client
+                                .lock()
+                                .await
+                                .exchange_prt_for_access_token(
+                                    &prt,
+                                    scopes,
+                                    None,
+                                    Some(DEFAULT_APP_ID),
+                                    tpm,
+                                    machine_key,
+                                    None,
+                                    None,
+                                ).await;
+                            match retry_result {
+                                // A transport failure on the retry must not turn the Edge
+                                // denial into an offline success: keep the original result.
+                                Err(MsalError::RequestFailed(_)) => {
+                                    warn!(
+                                        "Retry with default app ID did not reach Entra. \
+                                         Keeping the Edge Browser app result."
+                                    );
+                                    prt_exchange_result
+                                }
+                                other => other,
+                            }
+                        } else {
+                            prt_exchange_result
+                        };
                         // The MutexGuard from .lock() above is dropped here
                         // (before the match), so we can re-lock inside the
                         // match arms without deadlocking.
