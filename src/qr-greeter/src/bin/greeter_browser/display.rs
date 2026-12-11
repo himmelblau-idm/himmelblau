@@ -74,10 +74,9 @@ impl Display {
         const SHIFT_R: u32 = 0xffe2;
 
         if down {
-            let held = self.pressed.get(&symbol).copied();
             let (key, shifted) = if let Some(&mapped) = self.keys.get(&symbol) {
                 mapped
-            } else if let Some(held) = held {
+            } else if let Some(&held) = self.pressed.get(&symbol) {
                 (held, false)
             } else {
                 let Some(index) = self
@@ -95,25 +94,68 @@ impl Display {
                 self.x.bind_key(key, symbol);
                 (key, false)
             };
-            if let Some(held) = held {
-                self.x.key(held, false)?;
-            }
             let synthetic_shift = self.keys.get(&SHIFT_L).map(|&(code, _)| code).filter(|_| {
                 shifted
                     && !self.pressed.contains_key(&SHIFT_L)
                     && !self.pressed.contains_key(&SHIFT_R)
             });
-            if let Some(shift) = synthetic_shift {
-                self.x.key(shift, true)?;
-            }
-            self.pressed.insert(symbol, key);
-            self.x.key(key, true)?;
-            if let Some(shift) = synthetic_shift {
-                self.x.key(shift, false)?;
-            }
+            replay_press(
+                &mut self.pressed,
+                symbol,
+                key,
+                synthetic_shift,
+                |key, down| self.x.key(key, down),
+            )?;
         } else if let Some(key) = self.pressed.remove(&symbol) {
             self.x.key(key, false)?;
         }
         Ok(())
+    }
+}
+
+fn replay_press(
+    pressed: &mut HashMap<u32, u8>,
+    symbol: u32,
+    key: u8,
+    synthetic_shift: Option<u8>,
+    mut send: impl FnMut(u8, bool) -> io::Result<()>,
+) -> io::Result<()> {
+    // Xvfb's repeat timer is disabled. Each repeat from GDM must generate
+    // a fresh press while leaving the key held until GDM sends its release.
+    if let Some(&held) = pressed.get(&symbol) {
+        send(held, false)?;
+    }
+    if let Some(shift) = synthetic_shift {
+        send(shift, true)?;
+    }
+    pressed.insert(symbol, key);
+    send(key, true)?;
+    if let Some(shift) = synthetic_shift {
+        send(shift, false)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeat_releases_the_held_key_before_pressing_it_again() {
+        let symbol = u32::from('a');
+        let key = 38;
+        let mut pressed = HashMap::new();
+        let mut events = Vec::new();
+
+        for _ in 0..2 {
+            replay_press(&mut pressed, symbol, key, None, |key, down| {
+                events.push((key, down));
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        assert_eq!(events, [(key, true), (key, false), (key, true)]);
+        assert_eq!(pressed.get(&symbol), Some(&key));
     }
 }
