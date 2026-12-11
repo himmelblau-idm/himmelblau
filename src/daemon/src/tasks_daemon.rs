@@ -624,6 +624,8 @@ fn store_tgt(tgt: &KerberosCredentials, uid: uid_t, gid: uid_t) -> Result<(), St
     // collection.primary() for every store would re-init the same cache and clear
     // the other principal when KerberosTGTs stores both cloud and AD tickets.
     //
+    // libkrimes >= 0.2.1 Collection::find skips subsidiaries whose principal
+    // cannot be read, so an empty earlier subsidiary cannot hide a later match.
     // When find() misses: use primary() if it is empty/uninitialized so default
     // lookups discover the ticket (new_unique() does not set primary). If primary
     // already holds a different principal, create a unique subsidiary instead.
