@@ -14,6 +14,8 @@ pub const CHROMIUM_EXECUTABLES: &[&str] = &[
     "/usr/bin/google-chrome-stable",
     "/usr/bin/google-chrome",
     "/usr/bin/chromium-freeworld",
+    // Fedora's /usr/bin/chromium-browser name is also used by Ubuntu's Snap launcher.
+    "/usr/lib64/chromium-browser/chromium-browser",
 ];
 
 pub const TIMEOUT: Duration = Duration::from_secs(300);

@@ -27,7 +27,8 @@ libloading = "0.8.7"
 
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
-depends = ["gnome-shell", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6"]
+# A versioned Chromium dependency excludes Ubuntu's unversioned Snap wrapper provide.
+depends = ["gnome-shell", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6", "chromium (>= 1) | google-chrome-stable"]
 recommends = ["dconf-cli"]
 assets = [
   ["target/release/himmelblau-greeter-browser", "usr/libexec/himmelblau-greeter-browser", "755"],
@@ -78,6 +79,9 @@ gnome-shell = "*"
 himmelblau = "*"
 acl = "*"
 xorg-x11-server-Xvfb = "*"
+"libX11.so.6()(64bit)" = "*"
+"libXtst.so.6()(64bit)" = "*"
+"(chromium or chromium-freeworld or google-chrome-stable)" = ""
 
 [package.metadata.generate-rpm.recommends]
 dconf = "*"

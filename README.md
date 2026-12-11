@@ -374,18 +374,22 @@ Older OSes may have to run the merge/reattach operations manually.
 
 ## Browser sign-in at the GDM login screen
 
-Install `himmelblau-qr-greeter` and a native Chromium installation or Google
-Chrome, then set `enable_experimental_mfa = false` in `himmelblau.conf`. On
-Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and `acl`, then
-enable the socket with `systemctl enable --now himmelblau-greeter-browser.socket`.
-The Ubuntu Chromium Snap launcher is outside the browser service's runtime
-environment. Google Chrome's Debian package is supported on Ubuntu.
+Install `himmelblau-qr-greeter`, then set `enable_experimental_mfa = false` in
+`himmelblau.conf`. The DEB and RPM packages require native Chromium or Google
+Chrome. On Ubuntu, make `google-chrome-stable` available from the signed
+Google Chrome APT repository before installing the greeter. Ubuntu's
+`chromium-browser` package installs a Snap launcher, which cannot run inside
+the greeter's browser service.
+
+On Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and
+`acl`, then enable the socket with
+`systemctl enable --now himmelblau-greeter-browser.socket`.
 
 At the login screen, select or enter a cloud account. The greeter opens the
 organization's sign-in page and shows its current origin. The identity
 provider controls which authentication methods appear, including USB security
 keys and phone passkeys. If the browser is unavailable or the user chooses
-**Use a device code**, the usual device authorization flow is available.
+**Sign in using another device**, the usual device authorization flow is available.
 Established Hello PINs still take priority when eligible.
 
 For generic OIDC, register `oidc_redirect_uri` on the public client identified
