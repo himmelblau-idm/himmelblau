@@ -395,10 +395,11 @@ by `app_id`. Enable the authorization code grant and S256 PKCE, and use a
 query-mode response. The default redirect is `http://localhost:8765/callback`.
 Entra ID uses the Microsoft broker redirect.
 
-The service gives each sign-in its own browser profile and Xvfb display. The
-profile is removed when the session ends. A udev rule grants the browser
-access to FIDO security-key interfaces. Phone passkeys require a working
-Bluetooth adapter, BlueZ, and identity-provider support.
+The service starts Chromium in incognito mode with a temporary browser
+profile and a private Xvfb display. The profile is removed when the session
+ends. A udev rule grants the browser access to FIDO security-key interfaces.
+Phone passkeys require a working Bluetooth adapter, BlueZ, and
+identity-provider support.
 
 ## Device Authorization QR Behavior
 

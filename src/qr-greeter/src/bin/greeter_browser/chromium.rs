@@ -34,6 +34,7 @@ impl Browser {
             .args([
                 "--app=about:blank",
                 "--kiosk",
+                "--incognito",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--noerrdialogs",
