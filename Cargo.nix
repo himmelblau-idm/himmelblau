@@ -363,6 +363,10 @@ rec {
             packageId = "uuid";
             features = [ "v4" "v5" ];
           }
+          {
+            name = "zeroize";
+            packageId = "zeroize";
+          }
         ];
         features = {
           "default" = [ "donation-messages" ];
