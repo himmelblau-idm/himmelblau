@@ -3,15 +3,16 @@
 //! Bind the system X11 and XTEST libraries used by the private Xvfb display.
 
 use greeter_browser::{HEIGHT, WIDTH};
-use libc::{c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
+use libc::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
 use libloading::Library;
 use std::io;
+use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::OnceLock;
 
 type DisplayHandle = c_void;
-type Window = c_ulong;
+pub type Window = c_ulong;
 type KeySym = c_ulong;
 
 // Xlib's XImage through the end of its pixel-format fields. The function
@@ -33,6 +34,57 @@ struct ImageHeader {
     red_mask: c_ulong,
     green_mask: c_ulong,
     blue_mask: c_ulong,
+}
+
+#[repr(C)]
+struct WindowAttributes {
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+    border_width: c_int,
+    depth: c_int,
+    visual: *mut c_void,
+    root: Window,
+    class: c_int,
+    bit_gravity: c_int,
+    win_gravity: c_int,
+    backing_store: c_int,
+    backing_planes: c_ulong,
+    backing_pixel: c_ulong,
+    save_under: c_int,
+    colormap: c_ulong,
+    map_installed: c_int,
+    map_state: c_int,
+    all_event_masks: c_long,
+    your_event_mask: c_long,
+    do_not_propagate_mask: c_long,
+    override_redirect: c_int,
+    screen: *mut c_void,
+}
+
+#[repr(C)]
+struct TextProperty {
+    value: *mut c_uchar,
+    encoding: c_ulong,
+    format: c_int,
+    count: c_ulong,
+}
+
+impl WindowAttributes {
+    fn visible(&self) -> bool {
+        const INPUT_OUTPUT: c_int = 1;
+        const IS_VIEWABLE: c_int = 2;
+        self.class == INPUT_OUTPUT && self.map_state == IS_VIEWABLE
+    }
+
+    fn overlaps(&self, width: u16, height: u16) -> bool {
+        self.visible()
+            && self.x - self.border_width < i32::from(width)
+            && self.y - self.border_width < i32::from(height)
+            && self.x + self.width + self.border_width > 0
+            && self.y + self.height + self.border_width > 0
+    }
 }
 
 macro_rules! functions {
@@ -70,6 +122,12 @@ functions! {
     open_display: x11::XOpenDisplay => (*const c_char) -> *mut DisplayHandle,
     close_display: x11::XCloseDisplay => (*mut DisplayHandle) -> c_int,
     root_window: x11::XDefaultRootWindow => (*mut DisplayHandle) -> Window,
+    grab_server: x11::XGrabServer => (*mut DisplayHandle) -> c_int,
+    ungrab_server: x11::XUngrabServer => (*mut DisplayHandle) -> c_int,
+    query_tree: x11::XQueryTree => (*mut DisplayHandle, Window, *mut Window, *mut Window, *mut *mut Window, *mut c_uint) -> c_int,
+    attributes: x11::XGetWindowAttributes => (*mut DisplayHandle, Window, *mut WindowAttributes) -> c_int,
+    window_name: x11::XGetWMName => (*mut DisplayHandle, Window, *mut TextProperty) -> c_int,
+    transient_for: x11::XGetTransientForHint => (*mut DisplayHandle, Window, *mut Window) -> c_int,
     get_image: x11::XGetImage => (*mut DisplayHandle, Window, c_int, c_int, c_uint, c_uint, c_ulong, c_int) -> *mut ImageHeader,
     destroy_image: x11::XDestroyImage => (*mut ImageHeader) -> c_int,
     keycodes: x11::XDisplayKeycodes => (*mut DisplayHandle, *mut c_int, *mut c_int) -> c_int,
@@ -109,34 +167,51 @@ impl XConnection {
         Ok(Self { lib, display, root })
     }
 
-    pub fn pixels(&self) -> io::Result<Vec<u8>> {
+    pub fn find_window(&self, title: &str) -> io::Result<Option<Window>> {
+        let _grab = self.grab();
+        for window in self.windows()? {
+            if self.attributes(window)?.visible() && self.has_title(window, title) {
+                return Ok(Some(window));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn pixels(&self, window: Window) -> io::Result<Vec<u8>> {
         const Z_PIXMAP: c_int = 2;
-        const ROW_BYTES: usize = WIDTH as usize * 4;
-        // SAFETY: Xlib owns the display. A successful call returns a newly
-        // allocated image with the documented XImage prefix.
-        let image = NonNull::new(unsafe {
-            (self.lib.get_image)(
-                self.display.as_ptr(),
-                self.root,
-                0,
-                0,
-                WIDTH.into(),
-                HEIGHT.into(),
-                c_ulong::MAX,
-                Z_PIXMAP,
-            )
-        })
-        .ok_or_else(|| io::Error::other("private X11 image unavailable"))?;
+        let (image, width, height) = {
+            // Keep the composition fixed between checking the stack and taking
+            // the image. Release the server before converting or writing pixels.
+            let _grab = self.grab();
+            let (width, height) = self.capture_size(window)?;
+            // SAFETY: The rectangle lies inside the private display. Xlib
+            // returns a newly allocated image with the documented XImage prefix.
+            let image = NonNull::new(unsafe {
+                (self.lib.get_image)(
+                    self.display.as_ptr(),
+                    self.root,
+                    0,
+                    0,
+                    width.into(),
+                    height.into(),
+                    c_ulong::MAX,
+                    Z_PIXMAP,
+                )
+            })
+            .ok_or_else(|| io::Error::other("private X11 image unavailable"))?;
+            (image, width, height)
+        };
         let image = Image {
             lib: &self.lib,
             handle: image,
         };
         // SAFETY: The image is live until this guard drops.
         let header = unsafe { image.handle.as_ref() };
-        if header.width != i32::from(WIDTH)
-            || header.height != i32::from(HEIGHT)
+        let source_row = usize::from(width) * 4;
+        if header.width != i32::from(width)
+            || header.height != i32::from(height)
             || header.bits_per_pixel != 32
-            || header.bytes_per_line != ROW_BYTES as i32
+            || header.bytes_per_line != source_row as i32
             || (header.red_mask, header.green_mask, header.blue_mask)
                 != (0xff0000, 0x00ff00, 0x0000ff)
             || !matches!(header.byte_order, 0 | 1)
@@ -152,12 +227,115 @@ impl XConnection {
         };
         // SAFETY: The validated XImage is packed with the expected row
         // length. The guard retains its pixel buffer through the conversion.
-        let pixels = unsafe { slice::from_raw_parts(header.data, ROW_BYTES * usize::from(HEIGHT)) };
-        let mut frame = Vec::with_capacity(pixels.len() / 4 * 3);
-        for pixel in pixels.chunks_exact(4) {
-            frame.extend_from_slice(&[pixel[r], pixel[g], pixel[b]]);
+        let pixels =
+            unsafe { slice::from_raw_parts(header.data, source_row * usize::from(height)) };
+        let output_row = usize::from(WIDTH) * 3;
+        let mut frame = vec![0; output_row * usize::from(HEIGHT)];
+        for (source, dest) in pixels
+            .chunks_exact(source_row)
+            .zip(frame.chunks_exact_mut(output_row))
+        {
+            for (pixel, output) in source.chunks_exact(4).zip(dest.chunks_exact_mut(3)) {
+                output.copy_from_slice(&[pixel[r], pixel[g], pixel[b]]);
+            }
         }
         Ok(frame)
+    }
+
+    fn grab(&self) -> ServerGrab<'_> {
+        // SAFETY: The connection is live and the guard sends the matching ungrab.
+        unsafe { (self.lib.grab_server)(self.display.as_ptr()) };
+        ServerGrab(self)
+    }
+
+    fn windows(&self) -> io::Result<Vec<Window>> {
+        let mut root = 0;
+        let mut parent = 0;
+        let mut children = ptr::null_mut();
+        let mut count = 0;
+        // SAFETY: All output slots are writable and root is a live X window.
+        sent(unsafe {
+            (self.lib.query_tree)(
+                self.display.as_ptr(),
+                self.root,
+                &mut root,
+                &mut parent,
+                &mut children,
+                &mut count,
+            )
+        })?;
+        if children.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: XQueryTree allocated count Window IDs in stacking order.
+        let windows = unsafe { slice::from_raw_parts(children, count as usize).to_vec() };
+        // SAFETY: The returned array belongs to this call and is freed once.
+        unsafe { (self.lib.free)(children.cast()) };
+        Ok(windows)
+    }
+
+    fn attributes(&self, window: Window) -> io::Result<WindowAttributes> {
+        let mut info = MaybeUninit::uninit();
+        // SAFETY: The caller holds the server grab and found window in the live tree.
+        sent(unsafe { (self.lib.attributes)(self.display.as_ptr(), window, info.as_mut_ptr()) })?;
+        // SAFETY: XGetWindowAttributes succeeded and initialized the result.
+        Ok(unsafe { info.assume_init() })
+    }
+
+    fn has_title(&self, window: Window, title: &str) -> bool {
+        let mut property = MaybeUninit::uninit();
+        // SAFETY: The caller holds the server grab and found window in the live tree.
+        let found =
+            unsafe { (self.lib.window_name)(self.display.as_ptr(), window, property.as_mut_ptr()) };
+        if found == 0 {
+            return false;
+        }
+        // SAFETY: XGetWMName succeeded and initialized the result.
+        let property = unsafe { property.assume_init() };
+        if property.value.is_null() {
+            return false;
+        }
+        // SAFETY: For an 8-bit property, Xlib provides count readable bytes.
+        let matches = property.format == 8
+            && String::from_utf8_lossy(unsafe {
+                slice::from_raw_parts(property.value, property.count as usize)
+            })
+            .contains(title);
+        // SAFETY: XGetWMName allocated the value, which is freed once here.
+        unsafe { (self.lib.free)(property.value.cast()) };
+        matches
+    }
+
+    fn capture_size(&self, browser: Window) -> io::Result<(u16, u16)> {
+        let windows = self.windows()?;
+        let index = windows
+            .iter()
+            .position(|&window| window == browser)
+            .ok_or_else(|| io::Error::other("Chromium sign-in window closed"))?;
+        let bounds = self.attributes(browser)?;
+        if !bounds.visible()
+            || bounds.x != 0
+            || bounds.y != 0
+            || !(i32::from(WIDTH) - 1..=i32::from(WIDTH)).contains(&bounds.width)
+            || !(i32::from(HEIGHT) - 1..=i32::from(HEIGHT)).contains(&bounds.height)
+        {
+            return Err(io::Error::other(
+                "Chromium sign-in window is not fullscreen",
+            ));
+        }
+        let (width, height) = (bounds.width as u16, bounds.height as u16);
+        for &window in &windows[index + 1..] {
+            if self.attributes(window)?.overlaps(width, height) {
+                let mut owner = 0;
+                // SAFETY: The server grab keeps the window and its stacking order live.
+                let transient =
+                    unsafe { (self.lib.transient_for)(self.display.as_ptr(), window, &mut owner) };
+                if transient == 0 || owner != browser {
+                    return Err(io::Error::other("Chromium sign-in window is obscured"));
+                }
+            }
+        }
+        Ok((width, height))
     }
 
     pub fn keyboard(&self) -> io::Result<(u8, usize, Vec<KeySym>)> {
@@ -231,6 +409,16 @@ impl Drop for XConnection {
     fn drop(&mut self) {
         // SAFETY: This connection owns the Xlib display handle.
         unsafe { (self.lib.close_display)(self.display.as_ptr()) };
+    }
+}
+
+struct ServerGrab<'a>(&'a XConnection);
+
+impl Drop for ServerGrab<'_> {
+    fn drop(&mut self) {
+        // SAFETY: This guard owns the server grab for a live connection.
+        unsafe { (self.0.lib.ungrab_server)(self.0.display.as_ptr()) };
+        self.0.flush();
     }
 }
 

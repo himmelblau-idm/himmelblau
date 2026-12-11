@@ -92,7 +92,7 @@ fn drive(
     let mut next_frame = Instant::now();
     let expires = next_frame + TIMEOUT;
     let mut previous = Vec::new();
-    let mut painted = false;
+    let mut capture_window = None;
     loop {
         match callback_rx.try_recv() {
             Ok(result) => return result.map(BrowserResult::Callback),
@@ -107,7 +107,7 @@ fn drive(
                     greeter.write_all(origin.as_bytes())?;
                 }
                 BrowserEvent::Origin(_) => (),
-                BrowserEvent::FirstPaint => painted = true,
+                BrowserEvent::FirstPaint(window) => capture_window = Some(window),
             }
         }
         let now = Instant::now();
@@ -115,8 +115,8 @@ fn drive(
             return Ok(BrowserResult::Unavailable);
         }
         if now >= next_frame {
-            if painted {
-                let frame = display.pixels()?;
+            if let Some(window) = capture_window {
+                let frame = display.pixels(window)?;
                 if frame != previous {
                     greeter.write_all(&(frame.len() as u32).to_be_bytes())?;
                     greeter.write_all(&frame)?;

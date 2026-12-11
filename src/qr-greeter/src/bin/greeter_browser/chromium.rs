@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::xlib::{Window, XConnection};
 use greeter_browser::{
     is_callback, redirect_endpoint, Callback, Challenge, CHROMIUM_EXECUTABLES, HEIGHT, WIDTH,
 };
@@ -11,6 +12,11 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const START_PAGE_TITLE: &str = "Himmelblau greeter browser";
+const START_PAGE: &str = "data:text/html,%3Ctitle%3EHimmelblau%20greeter%20browser%3C/title%3E";
 
 pub struct Browser {
     child: Child,
@@ -19,7 +25,7 @@ pub struct Browser {
 
 pub enum BrowserEvent {
     Origin(String),
-    FirstPaint,
+    FirstPaint(Window),
 }
 
 impl Browser {
@@ -36,7 +42,7 @@ impl Browser {
         let mut command = Command::new(executable);
         command
             .args([
-                "--app=about:blank",
+                "--no-startup-window",
                 "--kiosk",
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -89,18 +95,34 @@ impl Browser {
     ) -> io::Result<Callback> {
         let endpoint = redirect_endpoint(&start.redirect_uri).ok_or_else(protocol_error)?;
         let authorize = redirect_endpoint_without_query(&start.authorize_url)?;
-        let targets = self.devtools.call(None, "Target.getTargets", json!({}))?;
-        let target = targets["targetInfos"]
-            .as_array()
-            .and_then(|entries| entries.iter().find(|entry| entry["type"] == "page"))
-            .and_then(|target| target["targetId"].as_str())
+        let created = self.devtools.call(
+            None,
+            "Target.createTarget",
+            json!({ "url": START_PAGE, "newWindow": true }),
+        )?;
+        let target = created["targetId"].as_str().ok_or_else(protocol_error)?;
+        let browser_window = self.devtools.call(
+            None,
+            "Browser.getWindowForTarget",
+            json!({ "targetId": target }),
+        )?;
+        let window_id = browser_window["windowId"]
+            .as_i64()
             .ok_or_else(protocol_error)?;
+        self.devtools.call(
+            None,
+            "Browser.setWindowBounds",
+            json!({ "windowId": window_id, "bounds": { "windowState": "fullscreen" } }),
+        )?;
         let attached = self.devtools.call(
             None,
             "Target.attachToTarget",
             json!({ "targetId": target, "flatten": true }),
         )?;
         let session = attached["sessionId"].as_str().ok_or_else(protocol_error)?;
+        self.devtools
+            .call(Some(session), "Page.bringToFront", json!({}))?;
+        let capture_window = wait_for_window()?;
         let tree = self
             .devtools
             .call(Some(session), "Page.getFrameTree", json!({}))?;
@@ -131,6 +153,21 @@ impl Browser {
                 ]
             }),
         )?;
+        self.devtools.call(
+            None,
+            "Target.setDiscoverTargets",
+            json!({ "discover": true, "filter": [{ "type": "page" }] }),
+        )?;
+        let targets = self.devtools.call(None, "Target.getTargets", json!({}))?;
+        let pages = targets["targetInfos"]
+            .as_array()
+            .ok_or_else(protocol_error)?;
+        if pages
+            .iter()
+            .any(|page| page["type"] == "page" && page["targetId"] != target)
+        {
+            return Err(io::Error::other("Chromium opened another page"));
+        }
         // Page.navigate replies after navigation starts, which can require an
         // answer to Fetch.requestPaused first.
         self.devtools
@@ -146,6 +183,12 @@ impl Browser {
             {
                 return Err(protocol_error());
             }
+            if event["method"] == "Target.targetCreated" {
+                let page = &event["params"]["targetInfo"];
+                if page["type"] == "page" && page["targetId"] != target {
+                    return Err(io::Error::other("Chromium opened another page"));
+                }
+            }
             if event["sessionId"] == session && event["method"] == "Page.frameNavigated" {
                 let frame = &event["params"]["frame"];
                 if frame["id"] == top_frame {
@@ -155,6 +198,8 @@ impl Browser {
                         report(BrowserEvent::Origin(url.origin().ascii_serialization()));
                     } else if frame["unreachableUrl"].is_string() {
                         loader = frame["loaderId"].as_str().map(str::to_owned);
+                    } else if frame["url"] != START_PAGE || loader.is_some() {
+                        return Err(io::Error::other("Chromium left the sign-in page"));
                     }
                 }
             }
@@ -166,7 +211,7 @@ impl Browser {
                     && params["name"] == "firstContentfulPaint"
                 {
                     painted = true;
-                    report(BrowserEvent::FirstPaint);
+                    report(BrowserEvent::FirstPaint(capture_window));
                 }
             }
             if event["method"] != "Fetch.requestPaused" || event["sessionId"] != session {
@@ -206,6 +251,22 @@ impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn wait_for_window() -> io::Result<Window> {
+    // Identify the X11 surface while it still displays the local startup page.
+    // DevTools target IDs do not identify a window on the private X server.
+    let display = XConnection::open()?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(window) = display.find_window(START_PAGE_TITLE)? {
+            return Ok(window);
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("Chromium sign-in window unavailable"));
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
