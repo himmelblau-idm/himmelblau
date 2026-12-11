@@ -70,8 +70,8 @@ use kanidm_hsm_crypto::structures::{LoadableRS256Key, SealedData};
 use kanidm_hsm_crypto::{
     provider::Tpm, structures::LoadableMsDeviceEnrolmentKey, structures::LoadableMsOapxbcRsaKey,
 };
-use rpassword::read_password;
-use serde::Deserialize;
+use rpassword::{prompt_password, read_password};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, to_string_pretty, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -79,6 +79,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 struct ConfidentialClientCertProfile {
     subject: x509::Name,
@@ -117,6 +118,12 @@ struct Accounts {
 #[derive(Debug, Deserialize)]
 struct Account {
     username: String,
+}
+
+#[derive(Serialize)]
+struct ConfidentialClientSecretInfo<'a> {
+    secret: &'a str,
+    client_id: &'a str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -911,7 +918,6 @@ async fn main() -> ExitCode {
             debug,
             client_id: _,
             domain: _,
-            secret: _,
         }) => debug,
         HimmelblauUnixOpt::Cred(CredOpt::Delete {
             debug,
@@ -1521,7 +1527,6 @@ async fn main() -> ExitCode {
             debug: _,
             client_id,
             domain,
-            secret,
         }) => {
             debug!("Starting add-cred secret tool ...");
 
@@ -1560,19 +1565,32 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE
             );
 
-            let secret_info = json!({
-                "secret": secret,
-                "client_id": client_id,
-            });
+            let secret = match prompt_password("Client secret: ") {
+                Ok(secret) => Zeroizing::new(secret),
+                Err(e) => {
+                    error!(?e, "Failed reading client secret");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let secret_info = match serde_json::to_vec(&ConfidentialClientSecretInfo {
+                secret: secret.as_str(),
+                client_id: &client_id,
+            }) {
+                Ok(secret_info) => Zeroizing::new(secret_info),
+                Err(e) => {
+                    error!(?e, "Failed encoding client secret");
+                    return ExitCode::FAILURE;
+                }
+            };
 
-            let sealed_secret =
-                match tpm.seal_data(&machine_key, secret_info.to_string().into_bytes().into()) {
-                    Ok(sealed_secret) => sealed_secret,
-                    Err(e) => {
-                        error!(?e, "Failed sealing secret");
-                        return ExitCode::FAILURE;
-                    }
-                };
+            let sealed_secret = match tpm.seal_data(&machine_key, secret_info) {
+                Ok(sealed_secret) => sealed_secret,
+                Err(e) => {
+                    error!(?e, "Failed sealing secret");
+                    return ExitCode::FAILURE;
+                }
+            };
+            drop(secret);
 
             let mut db_txn = db.write().await;
 
@@ -2730,15 +2748,17 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::ConfidentialClientCertProfile;
-    use super::HimmelblauUnixParser;
+    use super::{
+        ConfidentialClientCertProfile, ConfidentialClientSecretInfo, CredOpt, HimmelblauUnixOpt,
+        HimmelblauUnixParser,
+    };
     use super::{
         canonical, configure_pam_in, detect_pam_files, included_pam_files, insert_module_line,
         preserve_numeric_account_success, reachable_pam_files, PamFiles, ACCOUNT_LINE,
         ACCOUNT_LINES, AUTH_LINE, AUTH_LINES, PASSWORD_LINE, PASSWORD_LINES, SESSION_LINE,
         TRY_UNSEAL_LINES,
     };
-    use clap::CommandFactory;
+    use clap::{error::ErrorKind, CommandFactory, Parser};
     use himmelblau_unix_common::db::{Cache, CacheTxn, Db};
     use himmelblau_unix_common::tpm::resolve_hsm_type;
     use himmelblau_unix_common::unix_config::HsmType;
@@ -2750,6 +2770,78 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn confidential_client_secret_command_accepts_identifiers() -> anyhow::Result<()> {
+        let parser = HimmelblauUnixParser::try_parse_from([
+            "aad-tool",
+            "cred",
+            "secret",
+            "--client-id",
+            "client-id",
+            "--domain",
+            "example.com",
+        ])?;
+
+        assert!(matches!(
+            parser.commands,
+            HimmelblauUnixOpt::Cred(CredOpt::Secret {
+                debug: _,
+                client_id,
+                domain,
+            }) if client_id == "client-id" && domain == "example.com"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn confidential_client_secret_command_rejects_argv_secret() {
+        let spaced = HimmelblauUnixParser::try_parse_from([
+            "aad-tool",
+            "cred",
+            "secret",
+            "--client-id",
+            "client-id",
+            "--domain",
+            "example.com",
+            "--secret",
+            "process-visible-secret",
+        ]);
+        let equals = HimmelblauUnixParser::try_parse_from([
+            "aad-tool",
+            "cred",
+            "secret",
+            "--client-id",
+            "client-id",
+            "--domain",
+            "example.com",
+            "--secret=process-visible-secret",
+        ]);
+
+        for parser in [spaced, equals] {
+            assert!(matches!(
+                parser,
+                Err(error) if error.kind() == ErrorKind::UnknownArgument
+            ));
+        }
+    }
+
+    #[test]
+    fn confidential_client_secret_encoding_remains_compatible() -> anyhow::Result<()> {
+        let encoded = serde_json::to_value(ConfidentialClientSecretInfo {
+            secret: "client-secret",
+            client_id: "client-id",
+        })?;
+
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "secret": "client-secret",
+                "client_id": "client-id",
+            })
+        );
+        Ok(())
+    }
 
     #[test]
     fn confidential_client_certificate_is_self_signed_without_extensions() -> anyhow::Result<()> {
