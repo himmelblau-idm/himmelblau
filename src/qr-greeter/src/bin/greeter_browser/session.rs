@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{chromium::Browser, display::Display};
+use crate::{
+    chromium::{Browser, BrowserEvent},
+    display::Display,
+};
 use greeter_browser::transport::{
     peer_uid, read_message, receive_greeter, send_message, BrowserResult, Start,
 };
@@ -10,7 +13,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,13 +72,10 @@ fn drive(
     let mut display = Display::open()?;
     let mut browser = Browser::launch(&home)?;
     let (callback_tx, callback_rx) = mpsc::channel();
-    let origin_update = Arc::new(Mutex::new(None));
-    let latest_origin = Arc::clone(&origin_update);
+    let (event_tx, event_rx) = mpsc::channel();
     thread::spawn(move || {
-        let result = browser.wait_for_callback(start.challenge, |origin| {
-            if let Ok(mut update) = latest_origin.lock() {
-                *update = Some(origin);
-            }
+        let result = browser.wait_for_callback(start.challenge, |event| {
+            let _ = event_tx.send(event);
         });
         drop(browser);
         let _ = callback_tx.send(result);
@@ -97,22 +96,22 @@ fn drive(
     let mut next_frame = Instant::now();
     let expires = next_frame + TIMEOUT;
     let mut previous = Vec::new();
+    let mut painted = false;
     loop {
         match callback_rx.try_recv() {
             Ok(result) => return result.map(BrowserResult::Callback),
             Err(TryRecvError::Disconnected) => return Ok(BrowserResult::Unavailable),
             Err(TryRecvError::Empty) => (),
         }
-        let origin = origin_update
-            .lock()
-            .ok()
-            .and_then(|mut update| update.take());
-        if let Some(origin) = origin {
-            let bytes = origin.as_bytes();
-            if bytes.len() <= 512 {
-                let length = (bytes.len() as u32) | (1 << 31);
-                greeter.write_all(&length.to_be_bytes())?;
-                greeter.write_all(bytes)?;
+        for event in event_rx.try_iter() {
+            match event {
+                BrowserEvent::Origin(origin) if origin.len() <= 512 => {
+                    let length = (origin.len() as u32) | (1 << 31);
+                    greeter.write_all(&length.to_be_bytes())?;
+                    greeter.write_all(origin.as_bytes())?;
+                }
+                BrowserEvent::Origin(_) => (),
+                BrowserEvent::FirstPaint => painted = true,
             }
         }
         let now = Instant::now();
@@ -120,11 +119,13 @@ fn drive(
             return Ok(BrowserResult::Unavailable);
         }
         if now >= next_frame {
-            let frame = display.pixels()?;
-            if frame != previous {
-                greeter.write_all(&(frame.len() as u32).to_be_bytes())?;
-                greeter.write_all(&frame)?;
-                previous = frame;
+            if painted {
+                let frame = display.pixels()?;
+                if frame != previous {
+                    greeter.write_all(&(frame.len() as u32).to_be_bytes())?;
+                    greeter.write_all(&frame)?;
+                    previous = frame;
+                }
             }
             next_frame = now + frame_interval;
         }

@@ -297,6 +297,7 @@ def main():
     (legacy_dir / "enrollmentqr.js").write_text(enrollment)
 
     browser = (src_dir / "browser.js").read_text().replace("Gdk?version=4.0", "Gdk?version=3.0")
+    browser = browser.replace("import Cairo from 'cairo';", "const Cairo = imports.cairo;")
     browser = re.sub(
         r"import (\w+) from 'gi://(\w+)(?:\?version=([0-9.]+))?';",
         lambda m: (f"imports.gi.versions.{m[2]} = '{m[3]}';\n" if m[3] else "")
@@ -341,10 +342,11 @@ def main():
     print(f"Copying {css_src} -> {css_dst}")
     shutil.copy(css_src, css_dst)
 
-    for svg in src_dir.glob("*.svg"):
-        svg_dst = legacy_dir / svg.name
-        print(f"Copying {svg} -> {svg_dst}")
-        shutil.copy(svg, svg_dst)
+    for pattern in ("*.svg", "*.png"):
+        for asset in src_dir.glob(pattern):
+            asset_dst = legacy_dir / asset.name
+            print(f"Copying {asset} -> {asset_dst}")
+            shutil.copy(asset, asset_dst)
 
     # Create legacy metadata.json
     metadata_dst = legacy_dir / "metadata.json"

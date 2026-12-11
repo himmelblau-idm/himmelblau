@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Gdk from 'gi://Gdk?version=4.0';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
@@ -14,6 +16,31 @@ const HEIGHT = 560;
 const FRAME_SIZE = WIDTH * HEIGHT * 3;
 const PRIORITY = GLib.PRIORITY_DEFAULT;
 const SOCKET_PATH = /^\/run\/himmelblau-greeter\/session-[A-Za-z0-9]{24}\/ui$/;
+const tr = message => GLib.dgettext('himmelblau', message);
+
+function frameBounds(width, height, unit) {
+    const bottom = Math.min(56 * unit, height / 6);
+    const scale = Math.min((width - 24 * unit) / WIDTH,
+        (height - bottom - 16 * unit) / HEIGHT, 0.65 * unit);
+    if (scale <= 0)
+        return null;
+
+    return {
+        x: (width - WIDTH * scale) / 2,
+        y: (height - bottom - HEIGHT * scale) / 2,
+        scale,
+    };
+}
+
+// Xvfb may still contain a blank frame when Chromium reports its first paint.
+function hasContent(frame) {
+    for (let i = 3; i < frame.length; i += 3) {
+        if (frame[i] !== frame[0] || frame[i + 1] !== frame[1] || frame[i + 2] !== frame[2])
+            return true;
+    }
+    return false;
+}
+
 let activeBrowser = null;
 
 export function showBrowser(prompt, path) {
@@ -37,6 +64,7 @@ class BrowserDialog {
             .map(signal => prompt.connect(signal, () => this.close()));
         this.pending = [];
         this.writing = false;
+        this.pressedButtons = new Set();
     }
 
     connectGreeter() {
@@ -51,8 +79,8 @@ class BrowserDialog {
                     return;
                 }
                 this.connection = connection;
-                this.mount();
-                this.readFrame();
+                if (this.mount())
+                    this.readFrame();
             } catch (_) {
                 this.close();
             }
@@ -61,48 +89,184 @@ class BrowserDialog {
 
     mount() {
         const monitor = Main.layoutManager.currentMonitor ?? Main.layoutManager.primaryMonitor;
-        const scale = Math.max(0.2, Math.min(1, (monitor.width - 64) / WIDTH, (monitor.height - 170) / HEIGHT));
-        this.dialog = new ModalDialog.ModalDialog({styleClass: 'himmelblau-browser-dialog'});
-        this.dialog.setButtons([{
-            label: _('Use a device code'),
-            action: () => this.close(),
-        }, {
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        this.unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this.dialog = new ModalDialog.ModalDialog({
+            styleClass: 'himmelblau-browser-dialog',
+            shellReactive: true,
+            shouldFadeIn: false,
+        });
+        const signInLabel = tr("Organization sign-in");
+        this.dialog.accessible_name = signInLabel;
+        const window = new St.BoxLayout({
+            style_class: 'himmelblau-browser-window',
+            vertical: true,
+            width: Math.min(552 * this.unit, area.width - 32 * this.unit),
+            height: Math.min(535 * this.unit, area.height - 104 * this.unit),
+        });
+        const header = new St.BoxLayout({style_class: 'himmelblau-browser-header'});
+        this.lock = new St.Icon({
+            icon_name: 'channel-secure-symbolic',
+            style_class: 'himmelblau-browser-lock',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this.origin = new St.Label({
+            style_class: 'himmelblau-browser-origin',
+            text: signInLabel,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this.origin.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this.cancelButton = new St.Button({
+            style_class: 'himmelblau-browser-cancel',
             label: _('Cancel'),
-            key: Clutter.KEY_Escape,
-            action: () => {
-                this.close();
-                this.prompt.cancel();
-            },
-        }]);
+            can_focus: true,
+        });
+        const cancelAttempt = () => {
+            this.close();
+            this.prompt.cancel();
+        };
+        this.cancelButton.connect('clicked', cancelAttempt);
+        this.dialog.connect('key-press-event', (_actor, event) => {
+            if (event.get_key_symbol() !== Clutter.KEY_Escape)
+                return Clutter.EVENT_PROPAGATE;
+            cancelAttempt();
+            return Clutter.EVENT_STOP;
+        });
+        header.add_child(this.lock);
+        header.add_child(this.origin);
+        header.add_child(this.cancelButton);
+        window.add_child(header);
+
+        const body = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            y_expand: true,
+        });
+        this.loading = new St.BoxLayout({
+            style_class: 'himmelblau-browser-loading',
+            vertical: true,
+            width: window.width - 32 * this.unit,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this.loading.add_child(this.createSpinner());
+        const loadingLabel = new St.Label({
+            text: tr("Opening organization sign-in…"),
+            x_align: Clutter.ActorAlign.CENTER,
+        });
+        loadingLabel.clutter_text.line_wrap = true;
+        loadingLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        loadingLabel.clutter_text.line_alignment = Pango.Alignment.CENTER;
+        this.loading.add_child(loadingLabel);
         this.preview = new St.DrawingArea({
-            accessible_name: _('Organization sign-in'),
+            accessible_name: signInLabel,
             can_focus: true,
             reactive: true,
-            width: Math.floor(WIDTH * scale),
-            height: Math.floor(HEIGHT * scale),
-            x_align: Clutter.ActorAlign.CENTER,
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.FILL,
         });
         this.preview.connect('repaint', () => {
             const context = this.preview.get_context();
             const [width, height] = this.preview.get_surface_size();
             try {
                 if (this.pixels) {
-                    context.scale(width / WIDTH, height / HEIGHT);
+                    const bounds = frameBounds(width, height, this.unit);
+                    if (!bounds)
+                        return;
+                    context.translate(bounds.x, bounds.y);
+                    context.scale(bounds.scale, bounds.scale);
+                    context.rectangle(0, 0, WIDTH, HEIGHT);
+                    context.clip();
                     Gdk.cairo_set_source_pixbuf(context, this.pixels, 0, 0);
                     context.paint();
+                    if (this.loading) {
+                        this.loading.destroy();
+                        this.loading = null;
+                    }
                 }
             } finally {
                 context.$dispose();
             }
         });
         this.preview.connect('event', (_actor, event) => this.event(event));
-        this.origin = new St.Label({style_class: 'himmelblau-browser-origin', text: _('Opening organization sign-in…')});
-        this.dialog.contentLayout.add_child(this.origin);
-        this.dialog.contentLayout.add_child(this.preview);
+        body.add_child(this.preview);
+        body.add_child(this.loading);
+        window.add_child(body);
+        this.dialog.contentLayout.add_child(window);
+        const deviceCode = new St.Button({
+            style_class: 'himmelblau-browser-device-code',
+            label: tr("Sign in using another device"),
+            can_focus: true,
+            x_align: Clutter.ActorAlign.CENTER,
+        });
+        deviceCode.connect('clicked', () => this.close());
+        this.dialog.contentLayout.add_child(deviceCode);
         this.dialog.setInitialKeyFocus(this.preview);
         this.dialog.connect('destroy', () => this.close());
-        if (!this.dialog.open(global.get_current_time()))
-            this.close();
+        if (this.dialog.open(global.get_current_time()))
+            return true;
+        this.close();
+        this.dialog.destroy();
+        return false;
+    }
+
+    createSpinner() {
+        const spinner = new St.DrawingArea({
+            style_class: 'himmelblau-browser-spinner',
+            x_align: Clutter.ActorAlign.CENTER,
+        });
+        spinner.set_pivot_point(0.5, 0.5);
+        spinner.connect('repaint', () => {
+            const context = spinner.get_context();
+            try {
+                const [width, height] = spinner.get_surface_size();
+                const size = Math.min(width, height);
+                const radius = size * 0.45;
+                const turn = Math.PI * 2;
+                context.setLineWidth(size * 0.09);
+                context.setLineCap(Cairo.LineCap.ROUND);
+                context.setSourceRGBA(0.2, 0.46, 0.88, 0.18);
+                context.arc(width / 2, height / 2, radius, 0, turn);
+                context.stroke();
+                context.setSourceRGBA(0.15, 0.46, 1, 1);
+                context.arc(width / 2, height / 2, radius, -Math.PI * 0.8, 0);
+                context.stroke();
+            } finally {
+                context.$dispose();
+            }
+        });
+        const spin = new Clutter.PropertyTransition({
+            property_name: 'rotation-angle-z',
+            duration: 900,
+            repeat_count: -1,
+            progress_mode: Clutter.AnimationMode.LINEAR,
+        });
+        spin.set_from(0);
+        spin.set_to(360);
+        spinner.connect('notify::mapped', () => {
+            if (spinner.mapped)
+                spinner.add_transition('spin', spin);
+            else
+                spinner.remove_transition('spin');
+        });
+        return spinner;
+    }
+
+    updateOrigin(origin) {
+        const uri = GLib.Uri.parse(origin, GLib.UriFlags.NONE);
+        const scheme = uri.get_scheme();
+        const host = uri.get_host();
+        if (!host || (scheme !== 'https' && scheme !== 'http') || uri.get_userinfo() ||
+            (uri.get_path() && uri.get_path() !== '/') || uri.get_query() !== null ||
+            uri.get_fragment() !== null)
+            throw new Error('Invalid greeter browser origin');
+
+        const authority = origin.slice(scheme.length + 3).replace(/\/$/, '');
+        this.origin.text = scheme === 'https' ? authority : `${scheme}://${authority}`;
+        this.lock.visible = scheme === 'https';
     }
 
     read(size, done) {
@@ -134,7 +298,7 @@ class BrowserDialog {
             const length = new DataView(header.buffer).getUint32(0);
             if (length > 0x80000000 && length <= 0x80000200) {
                 this.read(length - 0x80000000, bytes => {
-                    this.origin.text = String.fromCharCode(...bytes);
+                    this.updateOrigin(String.fromCharCode(...bytes));
                     this.readFrame();
                 });
                 return;
@@ -144,6 +308,10 @@ class BrowserDialog {
                 return;
             }
             this.read(FRAME_SIZE, frame => {
+                if (!this.pixels && !hasContent(frame)) {
+                    this.readFrame();
+                    return;
+                }
                 this.pixels = GdkPixbuf.Pixbuf.new_from_bytes(
                     new GLib.Bytes(frame), GdkPixbuf.Colorspace.RGB, false, 8,
                     WIDTH, HEIGHT, WIDTH * 3);
@@ -155,6 +323,8 @@ class BrowserDialog {
 
     event(event) {
         const type = event.type();
+        if (this.loading)
+            return Clutter.EVENT_PROPAGATE;
         if (type === Clutter.EventType.KEY_PRESS || type === Clutter.EventType.KEY_RELEASE) {
             const symbol = event.get_key_symbol();
             // Ctrl+O opens a local file picker in Chromium. Reserve Shell's
@@ -162,26 +332,39 @@ class BrowserDialog {
             if ((event.get_state() & Clutter.ModifierType.CONTROL_MASK) &&
                 (symbol === Clutter.KEY_o || symbol === Clutter.KEY_O))
                 return Clutter.EVENT_STOP;
-            if (symbol === Clutter.KEY_Escape && !this.pixels)
-                return Clutter.EVENT_PROPAGATE;
+            // Switch to the native controls without taking Tab away from the page.
+            if (symbol === Clutter.KEY_F6) {
+                if (type === Clutter.EventType.KEY_PRESS)
+                    this.cancelButton.grab_key_focus();
+                return Clutter.EVENT_STOP;
+            }
             this.send(2, Number(type === Clutter.EventType.KEY_PRESS), 0, symbol);
             return Clutter.EVENT_STOP;
         }
 
         const [sx, sy] = event.get_coords();
         const [ok, x, y] = this.preview.transform_stage_point(sx, sy);
-        if (!ok)
+        const bounds = frameBounds(this.preview.width, this.preview.height, this.unit);
+        if (!ok || !bounds)
             return Clutter.EVENT_PROPAGATE;
-        const cx = Math.min(WIDTH - 1, Math.max(0, Math.floor(x * WIDTH / this.preview.width)));
-        const cy = Math.min(HEIGHT - 1, Math.max(0, Math.floor(y * HEIGHT / this.preview.height)));
+        const px = Math.floor((x - bounds.x) / bounds.scale);
+        const py = Math.floor((y - bounds.y) / bounds.scale);
+        const button = type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE
+            ? event.get_button() : 0;
+        const release = type === Clutter.EventType.BUTTON_RELEASE && this.pressedButtons.delete(button);
+        if (!release && (px < 0 || py < 0 || px >= WIDTH || py >= HEIGHT))
+            return Clutter.EVENT_PROPAGATE;
+        const cx = Math.min(WIDTH - 1, Math.max(0, px));
+        const cy = Math.min(HEIGHT - 1, Math.max(0, py));
         if (type === Clutter.EventType.MOTION) {
             this.send(1, 0, cx, cy);
         } else if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) {
-            const button = event.get_button();
-            if (button >= 1 && button <= 3) {
-                if (type === Clutter.EventType.BUTTON_PRESS)
-                    this.preview.grab_key_focus();
-                this.send(1, button + (type === Clutter.EventType.BUTTON_RELEASE ? 8 : 0), cx, cy);
+            if (release)
+                this.send(1, button + 8, cx, cy);
+            else if (type === Clutter.EventType.BUTTON_PRESS && button >= 1 && button <= 3) {
+                this.pressedButtons.add(button);
+                this.preview.grab_key_focus();
+                this.send(1, button, cx, cy);
             }
         } else if (type === Clutter.EventType.SCROLL) {
             const directions = {

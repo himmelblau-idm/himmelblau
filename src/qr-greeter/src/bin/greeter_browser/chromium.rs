@@ -17,6 +17,11 @@ pub struct Browser {
     devtools: DevTools,
 }
 
+pub enum BrowserEvent {
+    Origin(String),
+    FirstPaint,
+}
+
 impl Browser {
     pub fn launch(home: &Path) -> io::Result<Self> {
         let executable = CHROMIUM_EXECUTABLES
@@ -80,7 +85,7 @@ impl Browser {
     pub fn wait_for_callback(
         &mut self,
         start: Challenge,
-        mut origin: impl FnMut(String),
+        mut report: impl FnMut(BrowserEvent),
     ) -> io::Result<Callback> {
         let endpoint = redirect_endpoint(&start.redirect_uri).ok_or_else(protocol_error)?;
         let authorize = redirect_endpoint_without_query(&start.authorize_url)?;
@@ -104,6 +109,11 @@ impl Browser {
             .ok_or_else(protocol_error)?;
         self.devtools
             .call(Some(session), "Page.enable", json!({}))?;
+        self.devtools.call(
+            Some(session),
+            "Page.setLifecycleEventsEnabled",
+            json!({ "enabled": true }),
+        )?;
         self.devtools
             .call(Some(session), "Inspector.enable", json!({}))?;
         self.devtools.call(
@@ -126,6 +136,8 @@ impl Browser {
         self.devtools
             .send(Some(session), "Page.navigate", json!({ "url": authorize }))?;
 
+        let mut loader = None;
+        let mut painted = false;
         loop {
             let event = self.devtools.receive()?;
             if event["method"] == "Inspector.detached"
@@ -137,11 +149,24 @@ impl Browser {
             if event["sessionId"] == session && event["method"] == "Page.frameNavigated" {
                 let frame = &event["params"]["frame"];
                 if frame["id"] == top_frame {
-                    if let Some(url) = frame["url"].as_str().and_then(greeter_browser::parse_url) {
-                        if url.scheme() == "https" {
-                            origin(url.origin().ascii_serialization());
-                        }
+                    let url = frame["url"].as_str().and_then(greeter_browser::parse_url);
+                    if let Some(url) = url.filter(|url| url.scheme() == "https") {
+                        loader = frame["loaderId"].as_str().map(str::to_owned);
+                        report(BrowserEvent::Origin(url.origin().ascii_serialization()));
+                    } else if frame["unreachableUrl"].is_string() {
+                        loader = frame["loaderId"].as_str().map(str::to_owned);
                     }
+                }
+            }
+            if !painted && event["sessionId"] == session && event["method"] == "Page.lifecycleEvent"
+            {
+                let params = &event["params"];
+                if params["frameId"] == top_frame
+                    && loader.as_deref().is_some_and(|id| params["loaderId"] == id)
+                    && params["name"] == "firstContentfulPaint"
+                {
+                    painted = true;
+                    report(BrowserEvent::FirstPaint);
                 }
             }
             if event["method"] != "Fetch.requestPaused" || event["sessionId"] != session {
