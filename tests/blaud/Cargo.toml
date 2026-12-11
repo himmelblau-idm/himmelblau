@@ -23,7 +23,7 @@ url = "2"
 
 # Same published client version as the production workspace. Protocol edge cases that
 # have no PAM interaction (PKCE/device/refresh) run in a separate executable.
-libhimmelblau = { version = "0.8.48", default-features = false, features = ["broker", "mfa_method_selection", "changepassword", "optional_mfa", "on_behalf_of", "redirect_uri", "pop_support", "intune_portal_vers_selection", "set_timeout"] }
+libhimmelblau = { version = "0.8.50", default-features = false, features = ["broker", "mfa_method_selection", "changepassword", "optional_mfa", "on_behalf_of", "redirect_uri", "pop_support", "intune_portal_vers_selection", "set_timeout"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 reqwest = { version = "0.13", features = ["json", "form", "query"] }
 kanidm-hsm-crypto = "0.4"
