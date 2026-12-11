@@ -67,35 +67,37 @@ def nss():
     # Unauthenticated Entra lookups are LookupOnly: neither the user nor its
     # synthetic group is cached. Group lookup requires an authenticated fixture.
 
+def main_services():
+    config = Path("/etc/himmelblau/himmelblau.conf")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\ncn_name_mapping = false\n")
+    command("systemctl", "daemon-reload")
+    command("systemctl", "start", *SERVICES, timeout=120)
+    healthy()
+    nss()
+    invocation = properties(SERVICES[0])["InvocationID"]
+    command("systemctl", "restart", *SERVICES, timeout=120)
+    healthy()
+    if properties(SERVICES[0])["InvocationID"] == invocation:
+        raise RuntimeError("Restart did not create a new invocation")
+    command("systemctl", "stop", *SERVICES, timeout=120)
+    if any(command("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0 for unit in SERVICES):
+        raise RuntimeError("Service failed to stop")
+    command("systemctl", "start", *SERVICES, timeout=120)
+    healthy()
+    nss()
+
+
 def main():
     if sys.argv[1] == "boot":
         if Path("/proc/1/comm").read_text().strip() != "systemd":
             raise RuntimeError("PID 1 is not systemd")
         wait_for(lambda: command("systemctl", "is-system-running", check=False).stdout.strip() in ("running", "degraded"))
     elif sys.argv[1] == "services":
-        config = Path("/etc/himmelblau/himmelblau.conf")
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\ncn_name_mapping = false\n")
-        command("systemctl", "daemon-reload")
-        command("systemctl", "start", *SERVICES, timeout=120)
-        healthy()
-        nss()
-        invocation = properties(SERVICES[0])["InvocationID"]
-        command("systemctl", "restart", *SERVICES, timeout=120)
-        healthy()
-        if properties(SERVICES[0])["InvocationID"] == invocation:
-            raise RuntimeError("Restart did not create a new invocation")
-        command("systemctl", "stop", *SERVICES, timeout=120)
-        if any(command("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0 for unit in SERVICES):
-            raise RuntimeError("Service failed to stop")
-        command("systemctl", "start", *SERVICES, timeout=120)
-        healthy()
-        nss()
+        main_services()
     else:
         raise ValueError("Unknown probe")
 
 
 if __name__ == "__main__":
     main()
-
-

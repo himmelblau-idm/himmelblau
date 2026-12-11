@@ -40,7 +40,8 @@ def generate(root, version):
 def read_unit(path):
     unit = configparser.ConfigParser(strict=False, interpolation=None)
     unit.optionxform = str
-    unit.read(path)
+    if not unit.read(path):
+        raise FileNotFoundError(f"Generated systemd unit is missing: {path}")
     return unit
 
 
@@ -73,6 +74,13 @@ class GeneratorTests(unittest.TestCase):
                 self.assertEqual(service.get("FileDescriptorStoreMax"), "1" if version >= 234 else None)
                 expected_preserve = "yes" if version >= 257 else "restart" if version >= 254 else None
                 self.assertEqual(service.get("FileDescriptorStorePreserve"), expected_preserve)
+                if version >= 254:
+                    socket_dir = (Path(tmp) / "units" if (Path(tmp) / "units/himmelblaud.socket").exists()
+                                  else Path(tmp) / "platform/systemd")
+                    for suffix in (".socket", "-tasks.socket", "-broker.socket"):
+                        socket_unit = read_unit(socket_dir / ("himmelblaud" + suffix))
+                        self.assertEqual(socket_unit['Unit']['PartOf'], 'himmelblaud.service')
+                        self.assertIn('FileDescriptorName', socket_unit['Socket'])
 
 
 @unittest.skipUnless(os.getenv("HIMMELBLAU_SYSTEMD_TESTS") == "1", "opt-in user systemd integration tests")
@@ -134,7 +142,7 @@ class LifecycleTests(unittest.TestCase):
         if sockets:
             for name in self.sockets:
                 source = name.replace(self.name, "himmelblaud")
-                unit = read_unit(self.root / "platform/systemd" / source)
+                unit = read_unit(self.units / source)
                 # Preserve the socket/service ordering and lifetime relationships.
                 relationships = "\n".join(
                     f"{key}={unit['Unit'][key].replace('himmelblaud', self.name)}"

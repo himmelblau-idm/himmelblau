@@ -974,7 +974,7 @@ allow himmelblau_var_lib_t tmpfs_t:filesystem associate;
 
 require {
 	type init_t;
-	class dir { add_name create getattr mounton open read remove_name reparent rmdir search setattr };
+	class dir { add_name create getattr mounton open read remove_name rename reparent rmdir search setattr };
 	class file { create getattr lock map open read setattr unlink write };
 	class lnk_file read;
 	class sock_file write;
@@ -991,9 +991,19 @@ allow init_t himmelblau_var_cache_t:file { create getattr lock open read setattr
 allow init_t himmelblau_server_conf_t:file { create getattr lock open read setattr unlink write };
 type_transition init_t himmelblau_var_cache_t:file himmelblau_server_conf_t "himmelblau.conf";
 allow init_t himmelblau_var_cache_t:lnk_file read;
-allow init_t himmelblau_var_lib_t:dir { add_name getattr open read setattr };
+# StateDirectory= may move the PIN initializer directory into /var/lib/private.
+allow init_t himmelblau_var_lib_t:dir { add_name create getattr mounton open read remove_name rename reparent rmdir search setattr write };
 allow init_t himmelblau_var_lib_t:file { create getattr open read setattr write };
-allow init_t himmelblau_var_lib_t:lnk_file read;
+# The root PIN initializer and DynamicUser daemon share StateDirectory=.
+# systemd must replace the public compatibility symlink when switching between
+# their directory layouts. Label new links precisely instead of granting init_t
+# unlink access to arbitrary var_lib_t links.
+require {
+    type var_lib_t;
+    class lnk_file { create getattr read setattr unlink };
+}
+type_transition init_t var_lib_t:lnk_file himmelblau_var_lib_t "himmelblaud";
+allow init_t himmelblau_var_lib_t:lnk_file { create getattr read setattr unlink };
 allow init_t himmelblau_var_run_t:dir { add_name create getattr mounton open read remove_name rmdir search setattr write };
 allow init_t himmelblau_var_run_t:sock_file { create getattr setattr write unlink };
 

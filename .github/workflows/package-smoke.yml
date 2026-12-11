@@ -2,7 +2,15 @@ name: Package smoke
 
 on:
   pull_request:
-    branches: [stable-2.x, stable-3.x, stable-4.x]
+    branches: [main, stable-2.x, stable-3.x, stable-4.x]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'man/**'
+      - 'po/**'
+  workflow_dispatch:
+  schedule:
+    - cron: "0 7 * * 1"
 
 permissions:
   contents: read
@@ -12,8 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  smoke:
-    name: Package smoke (${{ matrix.target }})
+  build:
+    name: Build packages (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
@@ -27,7 +35,32 @@ jobs:
       - name: Test smoke tooling
         run: python3 .github/scripts/test_package_smoke.py
       - name: Build candidate packages
-        run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}'
+        run: python3 .github/scripts/package_smoke.py build '${{ matrix.target }}' --with-policy
+      - name: Upload candidate packages for integration jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: integration-packages-${{ matrix.target }}
+          path: smoke-artifacts/
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    name: Package smoke (${{ matrix.target }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ubuntu26.04, fedora44]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: integration-packages-${{ matrix.target }}
+          path: smoke-artifacts/
       - name: Install Podman
         run: |
           sudo apt-get update
@@ -51,3 +84,75 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+
+  upgrade:
+    name: Package upgrade (${{ matrix.target }})
+    needs: build
+    # Same-repository PRs are trusted to receive repository secrets. Fork and
+    # Dependabot PRs still run fresh-install and VM checks without credentials.
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && github.actor != 'dependabot[bot]'
+      && contains(fromJSON('["main", "stable-4.x"]'), github.base_ref || github.ref_name)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ubuntu26.04, fedora44]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: integration-packages-${{ matrix.target }}
+          path: smoke-artifacts/
+      - name: Fetch previous signed stable packages
+        env:
+          CLOUDSMITH_ENTITLEMENT_TOKEN: ${{ secrets.CLOUDSMITH_ENTITLEMENT_TOKEN }}
+        run: python3 .github/scripts/package_smoke.py fetch-previous '${{ matrix.target }}'
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Test active and disabled service upgrades
+        run: sudo python3 .github/scripts/package_smoke.py upgrade '${{ matrix.target }}'
+      - name: Upload upgrade diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-upgrade-${{ matrix.target }}
+          path: smoke-diagnostics/
+          retention-days: 7
+
+  vm:
+    name: Policy and TPM VM (${{ matrix.target }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ubuntu26.04, fedora44]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: integration-packages-${{ matrix.target }}
+          path: smoke-artifacts/
+      - name: Install VM dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils swtpm openssh-client
+      - name: Test enforcement, TPM state and reboot
+        run: sudo python3 .github/scripts/package_vm.py '${{ matrix.target }}'
+      - name: Upload VM diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-vm-${{ matrix.target }}
+          path: vm-diagnostics/
+          retention-days: 7

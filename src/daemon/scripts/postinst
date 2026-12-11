@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
+. /usr/lib/himmelblau/service-state.sh
+
 # Detect if running on a Live system where service start should be skipped
 is_live_system() {
     # Check common Live system indicators
@@ -8,8 +10,6 @@ is_live_system() {
     grep -q 'rd.live' /proc/cmdline 2>/dev/null && return 0
     [ -d /run/live ] && return 0
     [ -f /.live-installer ] && return 0
-    # Check if running in a container (dracut/systemd-nspawn)
-    systemd-detect-virt -c -q 2>/dev/null && return 0
     return 1
 }
 
@@ -43,9 +43,38 @@ hsm_pin_initializer_supported() {
     command -v systemd-creds >/dev/null 2>&1
 }
 
+# systemctl is-active exits 0 only when the unit is active. Inactive, failed,
+# and not-installed (exit 4) are all "not active". A missing systemctl is the
+# same. The if-command is required because this script runs under set -e.
+unit_is_active() {
+    if systemctl is-active --quiet "$1" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+# Record units whose start was deferred until himmelblau-selinux loads the
+# policy. The policy package reads this and does not infer the set from
+# enablement. /run is discarded on reboot.
+record_selinux_deferred_start() {
+    hb_deferred=/run/himmelblau-selinux-deferred-start
+    if [ "$#" -eq 0 ]; then
+        rm -f "$hb_deferred"
+        return 0
+    fi
+    if ! printf '%s\n' "$@" > "$hb_deferred"; then
+        echo "Warning: could not record units to start after SELinux policy load" >&2
+        rm -f "$hb_deferred"
+    fi
+}
+
 skip_start=0
 if ! selinux_policy_loaded; then
     skip_start=1
+elif [ -z "${DPKG_ROOT:-}" ]; then
+    # A previous deferred transaction must not authorize a future policy
+    # reinstall to start units the administrator has since stopped.
+    record_selinux_deferred_start
 fi
 
 # Ensure cache directory is created with correct permissions
@@ -115,10 +144,42 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-helper update-state himmelblaud.service himmelblaud-tasks.service himmelblau-hsm-pin-init.service >/dev/null || true
     fi
 
-    if [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ] && ! is_live_system; then
+    if [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ] && ! is_live_system \
+        && { [ -n "${2:-}" ] || ! systemd-detect-virt -c -q 2>/dev/null; }; then
         deb-systemd-invoke daemon-reload --system >/dev/null || true
         if [ "$skip_start" -eq 1 ]; then
             echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
+            # $2 is the previously configured version. A fresh install would
+            # have started both units. An upgrade would have restarted only
+            # units that are already active.
+            hb_previous_version="${2:-}"
+            set --
+            if [ -n "$hb_previous_version" ]; then
+                for unit in himmelblaud.service himmelblaud-tasks.service; do
+                    if unit_is_active "$unit"; then
+                        set -- "$@" "$unit"
+                    fi
+                done
+            else
+                set -- himmelblaud.service himmelblaud-tasks.service
+            fi
+            record_selinux_deferred_start "$@"
+        elif [ -n "${2:-}" ]; then
+            # $2 is the previously configured version. Restart only units that
+            # are already active so an upgrade does not start a stopped one.
+            # $1 remains "configure"; the unit list replaces the positional
+            # parameters only after that check.
+            set --
+            for unit in himmelblaud.service himmelblaud-tasks.service; do
+                if unit_is_active "$unit"; then
+                    set -- "$@" "$unit"
+                fi
+            done
+            if [ "$#" -gt 0 ]; then
+                restart_preserving_inactive_units restart "$@"
+            else
+                clear_runtime_daemon_override
+            fi
         else
             deb-systemd-invoke restart himmelblaud.service himmelblaud-tasks.service >/dev/null || true
         fi
@@ -145,38 +206,71 @@ elif command -v systemctl >/dev/null 2>&1; then
         systemctl disable himmelblau-hsm-pin-init.service 2>/dev/null || true
     fi
 
-    # Enable and start Himmelblau daemons if systemd is available
-    # On Live systems, skip service start - the HSM PIN will be generated at first boot
-    # via the himmelblau-hsm-pin-init.service oneshot when deployed to real hardware.
-    if is_live_system; then
-        echo "Live system detected - skipping service start (HSM PIN will be initialized at first boot)"
-        # Only enable services so they start on first real boot
-        systemctl enable himmelblaud.service himmelblaud-tasks.service 2>/dev/null || true
+    # RPM %post receives 1 for installation and >1 for an upgrade. Never
+    # re-enable an administrator-disabled daemon during an upgrade. Snapshot
+    # running units before any restart: the old package's %preun may still stop
+    # them after this script has completed.
+    upgrade=0
+    case "${1:-1}" in
+        *[!0-9]*) ;;
+        *) if [ "${1:-1}" -gt 1 ]; then upgrade=1; fi ;;
+    esac
+    set --
+    if [ "$upgrade" -eq 1 ]; then
+        rm -f /run/himmelblau-rpm-upgrade-restart
+        for unit in himmelblaud.service himmelblaud-tasks.service; do
+            if systemctl is-active --quiet "$unit"; then
+                set -- "$@" "$unit"
+            fi
+        done
     else
-        echo "Enabling and starting Himmelblau services..."
         systemctl enable himmelblaud.service himmelblaud-tasks.service 2>/dev/null || true
-        if [ "$skip_start" -eq 1 ]; then
-            echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
-        else
-            # Old listening sockets must not hold the daemon's paths when its
-            # generated unit uses direct binding on systemd before v240.
+        # Containers used to assemble images must not initialize machine keys.
+        # An upgrade of already-running daemons in a booted container is a real
+        # runtime transaction, so it uses the snapshot above instead.
+        if ! systemd-detect-virt -c -q 2>/dev/null; then
+            set -- himmelblaud.service himmelblaud-tasks.service
+        fi
+    fi
+
+    if is_live_system || [ ! -d /run/systemd/system ]; then
+        echo "Image build detected - skipping service start"
+    elif [ "$skip_start" -eq 1 ]; then
+        echo "SELinux enabled but himmelblaud policy not loaded yet; deferring service start"
+        # "$@" is the set this transaction would have started: both units on a
+        # fresh non-container install, or the pre-upgrade active units.
+        record_selinux_deferred_start "$@"
+    elif [ "$#" -gt 0 ]; then
+        # An upgrade must not stop sockets or restart units when policy-rc.d
+        # vetoes the action. The veto is checked again inside the helper.
+        restart_blocked=0
+        if [ "$upgrade" -eq 1 ]; then
+            for unit in "$@"; do
+                if policy_forbids_action "$unit" restart; then
+                    echo "policy-rc.d forbids restart of $unit; leaving Himmelblau unit state unchanged" >&2
+                    restart_blocked=1
+                    break
+                fi
+            done
+        fi
+        if [ "$restart_blocked" -eq 0 ]; then
+            # Sockets left listening by a socket-activated build would deadlock
+            # a unit that no longer uses them (#1930).
             if ! grep -q '^Sockets=' /usr/lib/systemd/system/himmelblaud.service 2>/dev/null; then
                 systemctl stop himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket 2>/dev/null || true
                 systemctl reset-failed himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket 2>/dev/null || true
             fi
-            # RPM passes a count greater than one to %post during an upgrade.
-            # The old package's unmodified %preun may stop these services after
-            # this script, so leave a transaction-scoped recovery marker.
-            case "$1" in
-                ''|*[!0-9]*) ;;
-                *)
-                    if [ "$1" -gt 1 ]; then
-                        : > /run/himmelblau-rpm-upgrade-restart
-                    fi
-                    ;;
-            esac
-            systemctl restart himmelblaud.service himmelblaud-tasks.service 2>/dev/null || true
+            if [ "$upgrade" -eq 1 ]; then
+                printf '%s\n' "$@" > /run/himmelblau-rpm-upgrade-restart
+                restart_preserving_inactive_units restart "$@"
+            else
+                systemctl restart "$@" 2>/dev/null || true
+            fi
         fi
+    elif [ "$upgrade" -eq 1 ]; then
+        # Nothing is being started, so drop a stale Upholds= suppression from
+        # an earlier upgrade in this boot.
+        clear_runtime_daemon_override
     fi
 
     # Globally enable user timer for compliance checks (does not start existing sessions)
