@@ -3,6 +3,7 @@
 use crate::{
     chromium::{Browser, BrowserEvent},
     display::Display,
+    xlib::XConnection,
 };
 use greeter_browser::transport::{
     peer_uid, read_message, receive_greeter, send_message, BrowserResult, Start,
@@ -69,7 +70,7 @@ fn drive(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("private browser home is missing"))?;
-    let mut display = Display::open()?;
+    let display = XConnection::open()?;
     let mut browser = Browser::launch(&home)?;
     let (callback_tx, callback_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
@@ -81,15 +82,10 @@ fn drive(
         let _ = callback_tx.send(result);
     });
 
-    let mut input = greeter.try_clone()?;
-    let (input_tx, input_rx) = mpsc::sync_channel(128);
+    let input = greeter.try_clone()?;
+    let (input_tx, input_rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut message = [0; 8];
-        while input.read_exact(&mut message).is_ok() {
-            if input_tx.send(message).is_err() {
-                break;
-            }
-        }
+        let _ = input_tx.send(replay_input(input));
     });
     greeter.set_write_timeout(Some(Duration::from_secs(2)))?;
     let frame_interval = Duration::from_millis(67);
@@ -127,14 +123,24 @@ fn drive(
                     previous = frame;
                 }
             }
-            next_frame = now + frame_interval;
+            next_frame = Instant::now() + frame_interval;
         }
         match input_rx.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
-            Ok(message) => display.input(message)?,
+            Ok(result) => return result.map(|()| BrowserResult::Unavailable),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(BrowserResult::Unavailable),
         }
     }
+}
+
+fn replay_input(mut greeter: UnixStream) -> io::Result<()> {
+    // A slow capture or frame write must not hold a key down on the X server.
+    let mut display = Display::open()?;
+    let mut message = [0; 8];
+    while greeter.read_exact(&mut message).is_ok() {
+        display.input(message)?;
+    }
+    Ok(())
 }
 
 fn closed(stream: &UnixStream) -> io::Result<bool> {

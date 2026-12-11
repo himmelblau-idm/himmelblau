@@ -8,6 +8,7 @@ use libloading::Library;
 use std::io;
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::OnceLock;
 
 type DisplayHandle = c_void;
 type Window = c_ulong;
@@ -65,6 +66,7 @@ macro_rules! functions {
 
 functions! {
     x11, xtest;
+    init_threads: x11::XInitThreads => () -> c_int,
     open_display: x11::XOpenDisplay => (*const c_char) -> *mut DisplayHandle,
     close_display: x11::XCloseDisplay => (*mut DisplayHandle) -> c_int,
     root_window: x11::XDefaultRootWindow => (*mut DisplayHandle) -> Window,
@@ -92,7 +94,12 @@ pub struct XConnection {
 
 impl XConnection {
     pub fn open() -> io::Result<Self> {
+        static THREADS_INITIALIZED: OnceLock<bool> = OnceLock::new();
         let lib = Xlib::load()?;
+        // SAFETY: This is the first Xlib call, and every connection waits for it.
+        if !*THREADS_INITIALIZED.get_or_init(|| unsafe { (lib.init_threads)() != 0 }) {
+            return Err(io::Error::other("could not initialize Xlib threads"));
+        }
         // SAFETY: NULL selects the private display set by xvfb-run. The two
         // libraries stay loaded until after this connection is closed.
         let display = NonNull::new(unsafe { (lib.open_display)(ptr::null()) })

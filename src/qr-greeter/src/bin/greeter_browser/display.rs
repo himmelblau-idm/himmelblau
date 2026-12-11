@@ -44,10 +44,6 @@ impl Display {
         })
     }
 
-    pub fn pixels(&self) -> io::Result<Vec<u8>> {
-        self.x.pixels()
-    }
-
     pub fn input(&mut self, message: [u8; 8]) -> io::Result<()> {
         let [kind, detail, x0, x1, y0, y1, y2, y3] = message;
         let x = u16::from_be_bytes([x0, x1]);
