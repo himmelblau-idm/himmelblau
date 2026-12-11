@@ -44,8 +44,10 @@ use crate::idprovider::interface::{
     UserToken,
     UserTokenState,
 };
+use crate::reserved_ids::is_systemd_dynamic_id;
 use crate::unix_config::{HomeAttr, UidAttr};
 use crate::unix_proto::{HomeDirectoryInfo, NssGroup, NssUser, PamAuthRequest, PamAuthResponse};
+use crate::user_map::UserMap;
 
 use kanidm_hsm_crypto::{
     provider::BoxedDynTpm, structures::HmacS256Key as HmacKey, structures::StorageKey as MachineKey,
@@ -82,6 +84,19 @@ enum CacheUpdateResult {
     Superseded,
     IdentityChanged,
     UidConflict,
+    PrimaryGidConflict,
+}
+
+#[derive(Debug)]
+enum CacheUserTokenError {
+    Cache(CacheError),
+    PrimaryGidConflict,
+}
+
+impl From<CacheError> for CacheUserTokenError {
+    fn from(error: CacheError) -> Self {
+        Self::Cache(error)
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -132,6 +147,14 @@ fn refresh_due(state: &CacheState) -> bool {
     }
 }
 
+#[derive(Clone, Default)]
+struct LocalIdentitySnapshot {
+    identities: HashSet<Id>,
+    groups: HashSet<Id>,
+    // Only the configured UPN may use this local account's UID/primary GID.
+    mapped_primary_ids: HashMap<String, (u32, u32)>,
+}
+
 pub struct Resolver<I>
 where
     I: IdProvider + Sync,
@@ -153,7 +176,8 @@ where
     gid_attr_map: UidAttr,
     initgroups_mode: InitgroupsMode,
     allow_id_overrides: HashSet<Id>,
-    nxset: Mutex<(HashSet<Id>, HashSet<Id>)>,
+    user_map: UserMap,
+    nxset: Mutex<LocalIdentitySnapshot>,
     nxcache: Mutex<LruCache<Id, SystemTime>>,
     password_generation: AtomicU64,
     // Keep committed identity observations and password invalidations while older sessions exist.
@@ -193,7 +217,7 @@ impl Display for Id {
 
 #[cfg(test)]
 mod tests {
-    use super::{AuthSession, CacheUpdateResult, OnExpiry, Resolver};
+    use super::{AuthSession, CacheUpdateResult, CacheUserTokenError, OnExpiry, Resolver};
     use crate::config::InitgroupsMode;
     use crate::db::{Cache, CacheTxn, Db, KeyStoreTxn};
     use crate::idprovider::interface::{
@@ -202,6 +226,7 @@ mod tests {
     };
     use crate::unix_config::{HomeAttr, UidAttr};
     use crate::unix_proto::{PamAuthRequest, PamAuthResponse};
+    use crate::user_map::UserMap;
     use async_trait::async_trait;
     use himmelblau::UserToken as UnixUserToken;
     use kanidm_hsm_crypto::{provider::BoxedDynTpm, provider::SoftTpm, provider::Tpm, AuthValue};
@@ -250,10 +275,273 @@ mod tests {
         assert!(resolver.check_nxset(None, Some(2200)).await);
         let nxset = resolver.nxset.lock().await;
         assert!(Resolver::<OfflineFallbackProvider>::excluded(
-            &nxset.1,
+            &nxset.groups,
+            None,
+            Some(1003)
+        ));
+        assert!(Resolver::<OfflineFallbackProvider>::excluded(
+            &nxset.groups,
             Some("local-user"),
             None
         ));
+    }
+
+    #[tokio::test]
+    async fn primary_gid_policy_blocks_local_and_reserved_cache_entries() {
+        let resolver = setup_resolver().await;
+        resolver.client.set_cache_state(CacheState::Offline);
+        resolver
+            .reload_nxset(
+                std::iter::empty(),
+                [("local-group".to_string(), 2200)].into_iter(),
+            )
+            .await;
+
+        for primary_gid in [2200, crate::reserved_ids::SYSTEMD_DYNAMIC_ID_MIN] {
+            let mut token = test_token();
+            token.real_gidnumber = Some(primary_gid);
+            assert!(resolver
+                .set_cache_usertoken(&mut token, false)
+                .await
+                .is_err());
+
+            // Seed the database directly to represent a mapping cached by an
+            // older version before this policy was enforced on writes.
+            let expiry = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 3600;
+            let mut dbtxn = resolver.db.write().await;
+            dbtxn.update_account(&token, expiry).unwrap();
+            dbtxn.commit().unwrap();
+
+            assert!(resolver
+                .lookup_cached_usertoken(&Id::Name(token.name.clone()))
+                .await
+                .unwrap()
+                .1
+                .is_none());
+            assert!(resolver
+                .get_nssaccount_name(&token.name, OnExpiry::Refresh)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(resolver
+                .pam_account_beginsession(&token.name)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(resolver
+                .get_unexpired_nssaccounts()
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn primary_gid_policy_preserves_shared_remote_groups() {
+        let resolver = setup_resolver().await;
+        resolver
+            .reload_nxset(
+                std::iter::empty(),
+                [("local-group".to_string(), 2200)].into_iter(),
+            )
+            .await;
+
+        let primary_group = GroupToken {
+            name: "remote-primary-group".to_string(),
+            spn: "remote-primary-group".to_string(),
+            uuid: uuid::uuid!("48d69d70-b372-44b3-809c-f4892436639d"),
+            gidnumber: 2300,
+        };
+        let mut first = test_token();
+        first.gidnumber = 3000;
+        first.real_gidnumber = Some(primary_group.gidnumber);
+        first.groups.push(primary_group.clone());
+        let mut second = first.clone();
+        second.name = "second-user".to_string();
+        second.spn = "second-user@example.com".to_string();
+        second.uuid = uuid::uuid!("74957638-e270-458c-b2b6-b8c14ce58e9f");
+        second.gidnumber = 3001;
+
+        resolver
+            .set_cache_usertoken(&mut first, false)
+            .await
+            .unwrap();
+        resolver
+            .set_cache_usertoken(&mut second, false)
+            .await
+            .unwrap();
+
+        let users = resolver.get_unexpired_nssaccounts().await.unwrap();
+        assert_eq!(users.len(), 2);
+        assert!(users.iter().all(|user| user.gid == primary_group.gidnumber));
+        assert!(resolver
+            .get_nssgroup_gid(primary_group.gidnumber)
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn primary_gid_policy_preserves_explicit_local_user_mapping() {
+        for group_name in ["shared-primary", "local-user"] {
+            let resolver = setup_mapped_resolver().await;
+            resolver.client.set_cache_state(CacheState::Offline);
+            resolver
+                .reload_nxset(
+                    [("local-user".to_string(), 2000, 2200)].into_iter(),
+                    [(group_name.to_string(), 2200)].into_iter(),
+                )
+                .await;
+
+            let mut token = test_token();
+            token.name = token.spn.clone();
+            token.real_gidnumber = Some(2200);
+            resolver
+                .set_cache_usertoken(&mut token, false)
+                .await
+                .unwrap();
+
+            let user = resolver
+                .get_nssaccount_name(&token.spn, OnExpiry::Refresh)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((user.uid, user.gid), (2000, 2200));
+            let session = resolver
+                .pam_account_beginsession(&token.spn)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((session.uid, session.gid), (2000, 2200));
+            let users = resolver.get_unexpired_nssaccounts().await.unwrap();
+            assert_eq!(users.len(), 1);
+            assert_eq!((users[0].uid, users[0].gid), (2000, 2200));
+
+            // A mapped private group remains excluded for every other UPN,
+            // even when its /etc/group name is itself an allowed local name.
+            let mut unrelated = token.clone();
+            unrelated.spn = "unmapped@example.com".to_string();
+            unrelated.name = unrelated.spn.clone();
+            assert!(matches!(
+                resolver.set_cache_usertoken(&mut unrelated, false).await,
+                Err(CacheUserTokenError::PrimaryGidConflict)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn primary_gid_mapping_exception_requires_matching_local_ids() {
+        let resolver = setup_mapped_resolver().await;
+        resolver
+            .reload_nxset(
+                [("local-user".to_string(), 2000, 2200)].into_iter(),
+                [
+                    ("shared-primary".to_string(), 2200),
+                    // A mapped username can also name a different local group.
+                    ("local-user".to_string(), 2300),
+                    ("another-local-group".to_string(), 2400),
+                ]
+                .into_iter(),
+            )
+            .await;
+
+        for (uid, gid) in [(2001, 2200), (2000, 2300), (2000, 2400)] {
+            let mut token = test_token();
+            token.gidnumber = uid;
+            token.real_gidnumber = Some(gid);
+            assert!(matches!(
+                resolver.set_cache_usertoken(&mut token, false).await,
+                Err(CacheUserTokenError::PrimaryGidConflict)
+            ));
+        }
+
+        let mut unrelated = test_token();
+        unrelated.spn = "unmapped@example.com".to_string();
+        unrelated.name = unrelated.spn.clone();
+        unrelated.gidnumber = 3000;
+        unrelated.real_gidnumber = Some(2300);
+        assert!(matches!(
+            resolver.set_cache_usertoken(&mut unrelated, false).await,
+            Err(CacheUserTokenError::PrimaryGidConflict)
+        ));
+
+        // Initial provider placeholders use generated IDs before the local
+        // mapping is resolved during authentication. Preserve that flow.
+        let mut provisional = test_token();
+        provisional.gidnumber = 3000;
+        provisional.real_gidnumber = Some(3000);
+        assert!(!resolver.check_primary_gid(&provisional).await);
+
+        let reserved = crate::reserved_ids::SYSTEMD_DYNAMIC_ID_MIN;
+        resolver
+            .reload_nxset(
+                [("local-user".to_string(), 2000, reserved)].into_iter(),
+                std::iter::empty(),
+            )
+            .await;
+        let mut token = test_token();
+        token.real_gidnumber = Some(reserved);
+        assert!(matches!(
+            resolver.set_cache_usertoken(&mut token, false).await,
+            Err(CacheUserTokenError::PrimaryGidConflict)
+        ));
+    }
+
+    #[tokio::test]
+    async fn primary_gid_mapping_refresh_rechecks_cached_users() {
+        let resolver = setup_mapped_resolver().await;
+        resolver.client.set_cache_state(CacheState::Offline);
+        resolver
+            .reload_nxset(
+                [("local-user".to_string(), 2000, 2200)].into_iter(),
+                [("shared-primary".to_string(), 2200)].into_iter(),
+            )
+            .await;
+        let mut token = test_token();
+        token.name = token.spn.clone();
+        token.real_gidnumber = Some(2200);
+        resolver
+            .set_cache_usertoken(&mut token, false)
+            .await
+            .unwrap();
+
+        // A changed UID, changed primary GID, or removed local account must
+        // revoke the old mapping exception without requiring a cache purge.
+        for local_ids in [Some((2001, 2200)), Some((2000, 2300)), None] {
+            resolver
+                .reload_nxset(
+                    local_ids
+                        .into_iter()
+                        .map(|(uid, gid)| ("local-user".to_string(), uid, gid)),
+                    [("shared-primary".to_string(), 2200)].into_iter(),
+                )
+                .await;
+            assert!(resolver
+                .lookup_cached_usertoken(&Id::Name(token.spn.clone()))
+                .await
+                .unwrap()
+                .1
+                .is_none());
+            assert!(resolver
+                .get_nssaccount_name(&token.spn, OnExpiry::Refresh)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(resolver
+                .pam_account_beginsession(&token.spn)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(resolver
+                .get_unexpired_nssaccounts()
+                .await
+                .unwrap()
+                .is_empty());
+        }
     }
 
     struct OfflineFallbackProvider {
@@ -663,7 +951,26 @@ mod tests {
         expiry: u64,
         initgroups_mode: InitgroupsMode,
         extra_groups: Vec<GroupToken>,
+        token: UserToken,
+    ) -> Resolver<OfflineFallbackProvider> {
+        setup_resolver_with_db_and_user_map(
+            db,
+            expiry,
+            initgroups_mode,
+            extra_groups,
+            token,
+            UserMap::default(),
+        )
+        .await
+    }
+
+    async fn setup_resolver_with_db_and_user_map(
+        db: Db,
+        expiry: u64,
+        initgroups_mode: InitgroupsMode,
+        extra_groups: Vec<GroupToken>,
         mut token: UserToken,
+        user_map: UserMap,
     ) -> Resolver<OfflineFallbackProvider> {
         let mut dbtxn = db.write().await;
         dbtxn.migrate().expect("failed to migrate test db");
@@ -701,10 +1008,27 @@ mod tests {
             UidAttr::Name,
             UidAttr::Name,
             initgroups_mode,
-            Vec::new(),
+            user_map,
         )
         .await
         .expect("failed to create resolver")
+    }
+
+    async fn setup_mapped_resolver() -> Resolver<OfflineFallbackProvider> {
+        let path =
+            std::env::temp_dir().join(format!("himmelblau-user-map-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "local-user:testuser@example.com\n").unwrap();
+        let user_map = UserMap::new(path.to_str().unwrap());
+        std::fs::remove_file(path).unwrap();
+        setup_resolver_with_db_and_user_map(
+            Db::new("").unwrap(),
+            0,
+            InitgroupsMode::Named,
+            Vec::new(),
+            test_token(),
+            user_map,
+        )
+        .await
     }
 
     async fn setup_resolver() -> Resolver<OfflineFallbackProvider> {
@@ -2962,7 +3286,7 @@ where
         uid_attr_map: UidAttr,
         gid_attr_map: UidAttr,
         initgroups_mode: InitgroupsMode,
-        allow_id_overrides: Vec<String>,
+        user_map: UserMap,
     ) -> ResolverResult<Self> {
         let hsm = Mutex::new(hsm);
         let mut hsm_lock = hsm.lock().await;
@@ -3037,8 +3361,13 @@ where
             uid_attr_map,
             gid_attr_map,
             initgroups_mode,
-            allow_id_overrides: allow_id_overrides.into_iter().map(Id::Name).collect(),
-            nxset: Mutex::new((HashSet::new(), HashSet::new())),
+            allow_id_overrides: user_map
+                .get_id_overrides()
+                .into_iter()
+                .map(Id::Name)
+                .collect(),
+            user_map,
+            nxset: Mutex::new(LocalIdentitySnapshot::default()),
             nxcache: Mutex::new(LruCache::new(NXCACHE_SIZE)),
             password_generation: AtomicU64::new(0),
             password_cache_generations: Mutex::new(HashMap::new()),
@@ -3253,26 +3582,42 @@ where
         groups: impl Iterator<Item = (String, u32)>,
     ) {
         let mut nxset = self.nxset.lock().await;
-        nxset.0.clear();
-        nxset.1.clear();
+        nxset.identities.clear();
+        nxset.groups.clear();
+        nxset.mapped_primary_ids.clear();
         for (name, number, primary_gid) in users {
+            if let Some(upn) = self.user_map.get_upn_from_local(&name) {
+                nxset.mapped_primary_ids.insert(upn, (number, primary_gid));
+            }
+            // A mapped local username authorizes only that account's configured
+            // UPN. Keep its primary GID reserved for every other remote user,
+            // including when /etc/group has no corresponding row.
+            nxset.groups.insert(Id::Gid(primary_gid));
             // Keep the existing shared name protection, but do not treat a
             // local UID as a local GID when filtering cloud groups.
             if !self.allow_id_overrides.contains(&Id::Name(name.clone()))
                 && !self.allow_id_overrides.contains(&Id::Gid(number))
             {
-                nxset.1.insert(Id::Name(name.clone()));
-                // Preserve the old protection for private primary GIDs even
-                // if /etc/group has no corresponding group entry.
-                if number == primary_gid {
-                    nxset.1.insert(Id::Gid(number));
-                }
+                nxset.groups.insert(Id::Name(name.clone()));
             }
-            Self::insert_exclusion(&mut nxset.0, &self.allow_id_overrides, name, number);
+            Self::insert_exclusion(
+                &mut nxset.identities,
+                &self.allow_id_overrides,
+                name,
+                number,
+            );
         }
         for (name, number) in groups {
-            Self::insert_exclusion(&mut nxset.0, &self.allow_id_overrides, name.clone(), number);
-            Self::insert_exclusion(&mut nxset.1, &self.allow_id_overrides, name, number);
+            // A name override authorizes a user mapping, not every group
+            // sharing that name. Keep every local numeric GID protected.
+            nxset.groups.insert(Id::Gid(number));
+            Self::insert_exclusion(
+                &mut nxset.identities,
+                &self.allow_id_overrides,
+                name.clone(),
+                number,
+            );
+            Self::insert_exclusion(&mut nxset.groups, &self.allow_id_overrides, name, number);
         }
     }
 
@@ -3292,7 +3637,25 @@ where
 
     async fn check_nxset(&self, name: Option<&str>, idnumber: Option<u32>) -> bool {
         let nxset = self.nxset.lock().await;
-        Self::excluded(&nxset.0, name, idnumber)
+        Self::excluded(&nxset.identities, name, idnumber)
+    }
+
+    fn primary_gid_is_excluded(local: &LocalIdentitySnapshot, token: &UserToken) -> bool {
+        let primary_gid = token.real_gidnumber.unwrap_or(token.gidnumber);
+        if is_systemd_dynamic_id(primary_gid) {
+            return true;
+        }
+        // The exception is derived from the host's user-map and passwd snapshot,
+        // never from a directory-selected UID or GID alone. Noncolliding
+        // provisional identities retain their existing admission behavior.
+        let explicitly_mapped =
+            local.mapped_primary_ids.get(&token.spn) == Some(&(token.gidnumber, primary_gid));
+        local.groups.contains(&Id::Gid(primary_gid)) && !explicitly_mapped
+    }
+
+    async fn check_primary_gid(&self, token: &UserToken) -> bool {
+        let nxset = self.nxset.lock().await;
+        Self::primary_gid_is_excluded(&nxset, token)
     }
 
     fn excluded(entries: &HashSet<Id>, name: Option<&str>, idnumber: Option<u32>) -> bool {
@@ -3343,6 +3706,17 @@ where
     ) -> ResolverResult<(bool, Option<UserToken>)> {
         match r {
             Some((ut, ex)) => {
+                // Old cache rows predate this policy, so enforce it again at
+                // the read boundary before NSS, PAM, or provisioning can use
+                // the directory-controlled primary GID.
+                if self.check_primary_gid(&ut).await {
+                    warn!(
+                        user = %ut.spn,
+                        gid = ut.real_gidnumber.unwrap_or(ut.gidnumber),
+                        "Ignoring cached user with a local or reserved primary GID"
+                    );
+                    return Ok((true, None));
+                }
                 // Are we expired?
                 let offset = Duration::from_secs(ex);
                 let ex_time = SystemTime::UNIX_EPOCH + offset;
@@ -3435,6 +3809,9 @@ where
         generation: u64,
         password: Option<&str>,
     ) -> ResolverResult<CacheUpdateResult> {
+        if self.check_primary_gid(token).await {
+            return Ok(CacheUpdateResult::PrimaryGidConflict);
+        }
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
             PasswordCacheKey::Name(token.name.clone()),
@@ -3496,8 +3873,13 @@ where
         }
         match self.set_cache_usertoken(token, password.is_some()).await {
             Ok(()) => {}
-            Err(CacheError::UidConflict) => return Ok(CacheUpdateResult::UidConflict),
-            Err(_) => return Err(ResolverError),
+            Err(CacheUserTokenError::Cache(CacheError::UidConflict)) => {
+                return Ok(CacheUpdateResult::UidConflict)
+            }
+            Err(CacheUserTokenError::PrimaryGidConflict) => {
+                return Ok(CacheUpdateResult::PrimaryGidConflict)
+            }
+            Err(CacheUserTokenError::Cache(_)) => return Err(ResolverError),
         }
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
@@ -3536,7 +3918,7 @@ where
         &self,
         token: &mut UserToken,
         clear_password: bool,
-    ) -> Result<(), CacheError> {
+    ) -> Result<(), CacheUserTokenError> {
         // Set an expiry
         let ex_time = SystemTime::now() + Duration::from_secs(self.timeout_seconds);
         let offset = ex_time
@@ -3572,9 +3954,12 @@ where
         // Filter out groups that are in the nxset
         {
             let nxset_txn = self.nxset.lock().await;
+            if Self::primary_gid_is_excluded(&nxset_txn, token) {
+                return Err(CacheUserTokenError::PrimaryGidConflict);
+            }
             token.groups.retain(|g| {
-                !(nxset_txn.1.contains(&Id::Gid(g.gidnumber))
-                    || nxset_txn.1.contains(&Id::Name(g.name.clone())))
+                !(nxset_txn.groups.contains(&Id::Gid(g.gidnumber))
+                    || nxset_txn.groups.contains(&Id::Name(g.name.clone())))
             });
         }
 
@@ -3604,6 +3989,7 @@ where
                 }
             })
             .and_then(|_| dbtxn.commit())
+            .map_err(CacheUserTokenError::Cache)
     }
 
     async fn set_cache_grouptoken(&self, token: &GroupToken) -> ResolverResult<()> {
@@ -3706,7 +4092,9 @@ where
                     .await?
                 {
                     CacheUpdateResult::Updated => Ok(Some((n_tok, true))),
-                    CacheUpdateResult::UidConflict => Ok(None),
+                    CacheUpdateResult::UidConflict | CacheUpdateResult::PrimaryGidConflict => {
+                        Ok(None)
+                    }
                     CacheUpdateResult::Superseded | CacheUpdateResult::IdentityChanged => {
                         // A newer observation won. Never return the stale token
                         // as authenticated/cacheable after discarding its write.
@@ -3717,7 +4105,8 @@ where
                 }
             }
             Ok(UserTokenState::LookupOnly(n_tok) | UserTokenState::Provisional(n_tok)) => {
-                Ok((!lookup_uid_conflicts).then_some((n_tok, false)))
+                let primary_gid_conflicts = self.check_primary_gid(&n_tok).await;
+                Ok((!lookup_uid_conflicts && !primary_gid_conflicts).then_some((n_tok, false)))
             }
             Ok(UserTokenState::NotFound) => {
                 // It previously existed, so now purge it.
@@ -3760,7 +4149,7 @@ where
         match group_get_result {
             Ok(n_tok) => {
                 if Self::excluded(
-                    &self.nxset.lock().await.1,
+                    &self.nxset.lock().await.groups,
                     Some(&n_tok.name),
                     Some(n_tok.gidnumber),
                 ) {
@@ -4242,11 +4631,13 @@ where
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|_| ResolverError)?
             .as_secs();
+        let local = self.nxset.lock().await.clone();
         let mut dbtxn = self.db.read().await;
         dbtxn
             .get_unexpired_accounts(now)
             .map(|l| {
                 l.into_iter()
+                    .filter(|tok| !Self::primary_gid_is_excluded(&local, tok))
                     .map(|tok| self.nss_user_from_token(tok, true))
                     .collect()
             })
@@ -4895,6 +5286,9 @@ where
                     let denial = match result {
                         CacheUpdateResult::UidConflict => {
                             Some("Account UID belongs to another identity.")
+                        }
+                        CacheUpdateResult::PrimaryGidConflict => {
+                            Some("Account primary GID belongs to a local or reserved group.")
                         }
                         // Success(name) would let the old session sign in as the
                         // replacement identity even if no cache write occurred.

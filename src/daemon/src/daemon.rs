@@ -2352,7 +2352,7 @@ async fn main() -> ExitCode {
                 UidAttr::Name,
                 UidAttr::Name,
                 cfg.get_initgroups_mode(),
-                user_map.get_id_overrides(),
+                user_map,
             )
             .await
             {
