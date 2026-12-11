@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const START_PAGE_TITLE: &str = "Himmelblau greeter browser";
-const START_PAGE: &str = "data:text/html,%3Ctitle%3EHimmelblau%20greeter%20browser%3C/title%3E";
+const START_PAGE: &str = "about:blank";
 
 pub struct Browser {
     child: Child,
@@ -122,6 +122,17 @@ impl Browser {
         let session = attached["sessionId"].as_str().ok_or_else(protocol_error)?;
         self.devtools
             .call(Some(session), "Page.bringToFront", json!({}))?;
+        let title = self.devtools.call(
+            Some(session),
+            "Runtime.evaluate",
+            json!({
+                "expression": format!("location.href === 'about:blank' && (document.title = '{START_PAGE_TITLE}')"),
+                "returnByValue": true
+            }),
+        )?;
+        if title["result"]["value"] != START_PAGE_TITLE {
+            return Err(protocol_error());
+        }
         let capture_window = wait_for_window()?;
         let tree = self
             .devtools
@@ -149,6 +160,7 @@ impl Browser {
             json!({
                 "patterns": [
                     { "urlPattern": "*", "resourceType": "Document" },
+                    { "urlPattern": "http:*" },
                     { "urlPattern": "file:*" }
                 ]
             }),
@@ -157,6 +169,18 @@ impl Browser {
             None,
             "Target.setDiscoverTargets",
             json!({ "discover": true, "filter": [{ "type": "page" }] }),
+        )?;
+        // Pause secondary pages before their renderer runs. Discovery also
+        // reports page targets that Chromium creates without auto-attaching.
+        self.devtools.call(
+            None,
+            "Target.setAutoAttach",
+            json!({
+                "autoAttach": true,
+                "waitForDebuggerOnStart": true,
+                "flatten": true,
+                "filter": [{ "type": "page" }]
+            }),
         )?;
         let targets = self.devtools.call(None, "Target.getTargets", json!({}))?;
         let pages = targets["targetInfos"]
@@ -177,19 +201,41 @@ impl Browser {
         let mut painted = false;
         loop {
             let event = self.devtools.receive()?;
-            if event["method"] == "Inspector.detached"
-                || event["method"] == "Inspector.targetCrashed"
-                || event["method"] == "Target.detachedFromTarget"
-            {
-                return Err(protocol_error());
-            }
-            if event["method"] == "Target.targetCreated" {
-                let page = &event["params"]["targetInfo"];
-                if page["type"] == "page" && page["targetId"] != target {
-                    return Err(io::Error::other("Chromium opened another page"));
+            let params = &event["params"];
+            let this_session = event["sessionId"] == session;
+            match event["method"].as_str() {
+                Some("Inspector.detached" | "Inspector.targetCrashed") if this_session => {
+                    return Err(protocol_error());
                 }
+                Some("Target.detachedFromTarget") if params["sessionId"] == session => {
+                    return Err(protocol_error());
+                }
+                Some("Target.targetDestroyed" | "Target.targetCrashed")
+                    if params["targetId"] == target =>
+                {
+                    return Err(protocol_error());
+                }
+                Some("Target.attachedToTarget" | "Target.targetCreated") => {
+                    let page = &params["targetInfo"];
+                    if page["type"] == "page" && page["targetId"] != target {
+                        let id = page["targetId"].as_str().ok_or_else(protocol_error)?;
+                        self.devtools.send(
+                            None,
+                            "Target.closeTarget",
+                            json!({ "targetId": id }),
+                        )?;
+                    } else if params["waitingForDebugger"] == true && page["targetId"] == target {
+                        let attached = params["sessionId"].as_str().ok_or_else(protocol_error)?;
+                        self.devtools.send(
+                            Some(attached),
+                            "Runtime.runIfWaitingForDebugger",
+                            json!({}),
+                        )?;
+                    }
+                }
+                _ => (),
             }
-            if event["sessionId"] == session && event["method"] == "Page.frameNavigated" {
+            if this_session && event["method"] == "Page.frameNavigated" {
                 let frame = &event["params"]["frame"];
                 if frame["id"] == top_frame {
                     let url = frame["url"].as_str().and_then(greeter_browser::parse_url);
@@ -203,9 +249,7 @@ impl Browser {
                     }
                 }
             }
-            if !painted && event["sessionId"] == session && event["method"] == "Page.lifecycleEvent"
-            {
-                let params = &event["params"];
+            if !painted && this_session && event["method"] == "Page.lifecycleEvent" {
                 if params["frameId"] == top_frame
                     && loader.as_deref().is_some_and(|id| params["loaderId"] == id)
                     && params["name"] == "firstContentfulPaint"
@@ -214,10 +258,9 @@ impl Browser {
                     report(BrowserEvent::FirstPaint(capture_window));
                 }
             }
-            if event["method"] != "Fetch.requestPaused" || event["sessionId"] != session {
+            if event["method"] != "Fetch.requestPaused" || !this_session {
                 continue;
             }
-            let params = &event["params"];
             let id = params["requestId"].as_str().ok_or_else(protocol_error)?;
             let raw_url = params["request"]["url"]
                 .as_str()

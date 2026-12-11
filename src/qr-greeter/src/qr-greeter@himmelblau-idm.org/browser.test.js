@@ -13,7 +13,10 @@ const events = {
 };
 const Clutter = {
     EventType: events, EVENT_STOP: true, EVENT_PROPAGATE: false,
-    ModifierType: {CONTROL_MASK: 4}, KEY_Escape: 0xff1b, KEY_F6: 0xffc3,
+    ModifierType: {SHIFT_MASK: 1, CONTROL_MASK: 4, MOD1_MASK: 8, MOD5_MASK: 128},
+    KEY_Escape: 0xff1b, KEY_F1: 0xffbe, KEY_F6: 0xffc3, KEY_F12: 0xffc9, KEY_F35: 0xffe0,
+    KEY_a: 0x61, KEY_C: 0x43, KEY_t: 0x74, KEY_V: 0x56, KEY_Delete: 0xffff,
+    KEY_Left: 0xff51, KEY_Return: 0xff0d, KEY_Tab: 0xff09,
 };
 const {BrowserDialog, frameBounds, size} = runInNewContext(
     source + '\n;({BrowserDialog, frameBounds, size: FRAME_SIZE});',
@@ -85,15 +88,17 @@ test('scaled browser input respects the painted bounds and releases a drag in th
     };
     dialog.send = (...message) => sent.push(message);
     const {x, y, scale} = frameBounds(dialog.preview.width, dialog.preview.height, dialog.unit);
-    const pointer = (type, cx, cy) => ({
+    const pointer = (type, cx, cy, button = 1) => ({
         type: () => type,
         get_coords: () => [cx + 30, cy + 80],
-        get_button: () => 1,
+        get_button: () => button,
     });
     assert.equal(dialog.event(pointer(events.BUTTON_PRESS, x - 1, y)), false);
     assert.equal(dialog.event(pointer(events.MOTION, x + 400.5 * scale, y + 280.5 * scale)), true);
     assert.equal(dialog.event(pointer(events.BUTTON_PRESS, x + scale / 2, y + scale / 2)), true);
     assert.equal(dialog.event(pointer(events.BUTTON_RELEASE, x - 1, y - 1)), true);
+    assert.equal(dialog.event(pointer(events.BUTTON_PRESS, x + 1, y + 1, 3)), true);
+    assert.equal(dialog.event(pointer(events.BUTTON_RELEASE, x + 1, y + 1, 3)), true);
     assert.deepEqual(sent, [[1, 0, 400, 280], [1, 1, 0, 0], [1, 9, 0, 0]]);
 });
 
@@ -101,8 +106,10 @@ test('Escape cancels through the native dialog while opening and goes to Chromiu
     const dialog = Object.create(BrowserDialog.prototype);
     const sent = [];
     dialog.send = (...message) => sent.push(message);
+    dialog.pressedKeys = new Map();
     const escape = {
         type: () => events.KEY_PRESS,
+        get_key_code: () => 9,
         get_key_symbol: () => Clutter.KEY_Escape,
         get_state: () => 0,
     };
@@ -112,4 +119,42 @@ test('Escape cancels through the native dialog while opening and goes to Chromiu
     dialog.loading = null;
     assert.equal(dialog.event(escape), true);
     assert.deepEqual(sent, [[2, 1, 0, Clutter.KEY_Escape]]);
+});
+
+test('browser shortcuts are blocked while text editing and security-key controls work', () => {
+    const dialog = Object.create(BrowserDialog.prototype);
+    const sent = [];
+    dialog.send = (...message) => sent.push(message);
+    dialog.pressedKeys = new Map();
+    dialog.cancel = {is_cancelled: () => false};
+    const input = (type, symbol, state, code) => dialog.event({
+        type: () => type,
+        get_key_symbol: () => symbol,
+        get_state: () => state,
+        get_key_code: () => code,
+    });
+    const {CONTROL_MASK, SHIFT_MASK, MOD1_MASK, MOD5_MASK} = Clutter.ModifierType;
+    for (const [symbol, modifier] of [
+        [Clutter.KEY_t, CONTROL_MASK], [Clutter.KEY_Left, MOD1_MASK], [Clutter.KEY_F12, 0],
+        [Clutter.KEY_C, CONTROL_MASK | SHIFT_MASK], [Clutter.KEY_Delete, CONTROL_MASK | SHIFT_MASK],
+    ]) {
+        input(events.KEY_PRESS, symbol, modifier, 10);
+        input(events.KEY_RELEASE, symbol, modifier, 10);
+    }
+    assert.deepEqual(sent, []);
+    const euro = 0x010020ac;
+    for (const [symbol, modifier, release] of [
+        [Clutter.KEY_a, CONTROL_MASK, Clutter.KEY_a],
+        [Clutter.KEY_V, CONTROL_MASK | SHIFT_MASK, Clutter.KEY_V],
+        [euro, MOD5_MASK, 0x35],
+        [Clutter.KEY_Return, 0, Clutter.KEY_Return],
+        [Clutter.KEY_Tab, 0, Clutter.KEY_Tab],
+    ]) {
+        input(events.KEY_PRESS, symbol, modifier, 10);
+        input(events.KEY_RELEASE, release, 0, 10);
+    }
+    input(events.KEY_PRESS, Clutter.KEY_Escape, 0, 9);
+    dialog.releaseKeys();
+    const allowed = [Clutter.KEY_a, Clutter.KEY_V, euro, Clutter.KEY_Return, Clutter.KEY_Tab, Clutter.KEY_Escape];
+    assert.deepEqual(sent, allowed.flatMap(key => [[2, 1, 0, key], [2, 0, 0, key]]));
 });

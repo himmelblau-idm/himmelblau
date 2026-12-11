@@ -17,6 +17,43 @@ const FRAME_SIZE = WIDTH * HEIGHT * 3;
 const PRIORITY = GLib.PRIORITY_DEFAULT;
 const SOCKET_PATH = /^\/run\/himmelblau-greeter\/session-[A-Za-z0-9]{24}\/ui$/;
 const tr = message => GLib.dgettext('himmelblau', message);
+const EDITING_MODIFIERS_AND_NAVIGATION = [
+    Clutter.KEY_Control_L, Clutter.KEY_Control_R,
+    Clutter.KEY_Shift_L, Clutter.KEY_Shift_R,
+    Clutter.KEY_Left, Clutter.KEY_Right, Clutter.KEY_Up, Clutter.KEY_Down,
+    Clutter.KEY_Home, Clutter.KEY_End,
+];
+const CONTROL_KEYS = new Set([
+    ...EDITING_MODIFIERS_AND_NAVIGATION,
+    Clutter.KEY_a, Clutter.KEY_A, Clutter.KEY_c, Clutter.KEY_C,
+    Clutter.KEY_v, Clutter.KEY_V, Clutter.KEY_x, Clutter.KEY_X,
+    Clutter.KEY_y, Clutter.KEY_Y, Clutter.KEY_z, Clutter.KEY_Z,
+    Clutter.KEY_BackSpace, Clutter.KEY_Delete, Clutter.KEY_Insert,
+]);
+const CONTROL_SHIFT_KEYS = new Set([
+    ...EDITING_MODIFIERS_AND_NAVIGATION,
+    Clutter.KEY_v, Clutter.KEY_V, Clutter.KEY_z, Clutter.KEY_Z,
+]);
+const BROWSER_MODIFIERS = Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.MOD4_MASK |
+    Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.HYPER_MASK | Clutter.ModifierType.META_MASK;
+const BROWSER_KEYS = new Set([
+    Clutter.KEY_Alt_L, Clutter.KEY_Alt_R, Clutter.KEY_Super_L, Clutter.KEY_Super_R,
+    Clutter.KEY_Meta_L, Clutter.KEY_Meta_R, Clutter.KEY_Hyper_L, Clutter.KEY_Hyper_R,
+    Clutter.KEY_Menu, Clutter.KEY_Print, Clutter.KEY_Sys_Req,
+]);
+
+function browserKeyAllowed(symbol, state) {
+    // Keep editing shortcuts, normal text (including AltGr), and the keys
+    // needed to interact with Chromium's security-key prompts.
+    if (state & BROWSER_MODIFIERS || BROWSER_KEYS.has(symbol) ||
+        (symbol >= Clutter.KEY_F1 && symbol <= Clutter.KEY_F35) ||
+        symbol >= 0x1008ff00)
+        return false;
+    if (!(state & Clutter.ModifierType.CONTROL_MASK))
+        return true;
+    const allowed = state & Clutter.ModifierType.SHIFT_MASK ? CONTROL_SHIFT_KEYS : CONTROL_KEYS;
+    return allowed.has(symbol);
+}
 
 function frameBounds(width, height, unit) {
     const bottom = Math.min(56 * unit, height / 6);
@@ -65,6 +102,7 @@ class BrowserDialog {
         this.pending = [];
         this.writing = false;
         this.pressedButtons = new Set();
+        this.pressedKeys = new Map();
     }
 
     connectGreeter() {
@@ -192,6 +230,7 @@ class BrowserDialog {
             }
         });
         this.preview.connect('event', (_actor, event) => this.event(event));
+        this.preview.connect('key-focus-out', () => this.releaseKeys());
         body.add_child(this.preview);
         body.add_child(this.loading);
         window.add_child(body);
@@ -333,19 +372,24 @@ class BrowserDialog {
         if (this.loading)
             return Clutter.EVENT_PROPAGATE;
         if (type === Clutter.EventType.KEY_PRESS || type === Clutter.EventType.KEY_RELEASE) {
-            const symbol = event.get_key_symbol();
-            // Ctrl+O opens a local file picker in Chromium. Reserve Shell's
-            // cancel binding while letting FIDO prompts receive normal keys.
-            if ((event.get_state() & Clutter.ModifierType.CONTROL_MASK) &&
-                (symbol === Clutter.KEY_o || symbol === Clutter.KEY_O))
-                return Clutter.EVENT_STOP;
-            // Switch to the native controls without taking Tab away from the page.
-            if (symbol === Clutter.KEY_F6) {
-                if (type === Clutter.EventType.KEY_PRESS)
-                    this.cancelButton.grab_key_focus();
+            const code = event.get_key_code();
+            if (type === Clutter.EventType.KEY_RELEASE) {
+                const press = this.pressedKeys.get(code);
+                if (this.pressedKeys.delete(code))
+                    this.send(2, 0, 0, press);
                 return Clutter.EVENT_STOP;
             }
-            this.send(2, Number(type === Clutter.EventType.KEY_PRESS), 0, symbol);
+            const symbol = event.get_key_symbol();
+            // Switch to the native controls without taking Tab away from the page.
+            if (symbol === Clutter.KEY_F6) {
+                this.cancelButton.grab_key_focus();
+                return Clutter.EVENT_STOP;
+            }
+            if (browserKeyAllowed(symbol, event.get_state())) {
+                const press = this.pressedKeys.get(code) ?? symbol;
+                this.pressedKeys.set(code, press);
+                this.send(2, 1, 0, press);
+            }
             return Clutter.EVENT_STOP;
         }
 
@@ -368,7 +412,8 @@ class BrowserDialog {
         } else if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) {
             if (release)
                 this.send(1, button + 8, cx, cy);
-            else if (type === Clutter.EventType.BUTTON_PRESS && button >= 1 && button <= 3) {
+            else if (type === Clutter.EventType.BUTTON_PRESS && button === 1) {
+                // Secondary buttons can open Chromium menus or new tabs.
                 this.pressedButtons.add(button);
                 this.preview.grab_key_focus();
                 this.send(1, button, cx, cy);
@@ -392,6 +437,15 @@ class BrowserDialog {
             return Clutter.EVENT_PROPAGATE;
         }
         return Clutter.EVENT_STOP;
+    }
+
+    releaseKeys() {
+        const pressed = [...this.pressedKeys.values()];
+        this.pressedKeys.clear();
+        if (this.cancel.is_cancelled())
+            return;
+        for (const symbol of pressed)
+            this.send(2, 0, 0, symbol);
     }
 
     send(kind, detail, x, value) {

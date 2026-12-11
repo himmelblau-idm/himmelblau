@@ -1,13 +1,18 @@
 {
   "AllowFileSelectionDialogs": false,
+  "BrowserAddProfileEnabled": false,
+  "BrowserGuestModeEnabled": false,
   "BrowserSignin": 0,
   "DefaultPopupsSetting": 2,
   "DownloadRestrictions": 3,
   "HomepageIsNewTabPage": false,
   "HomepageLocation": "about:blank",
+  "IncognitoModeAvailability": 1,
   "NewTabPageLocation": "about:blank",
   "PasswordManagerEnabled": false,
-  "URLBlocklist": ["file://*"],
+  "PrintingEnabled": false,
+  "URLAllowlist": ["https://*", "http://.localhost", "http://127.0.0.1", "http://[::1]"],
+  "URLBlocklist": ["*"],
   "WebUsbBlockedForUrls": ["*"],
   "WebHidBlockedForUrls": ["*"]
 }
