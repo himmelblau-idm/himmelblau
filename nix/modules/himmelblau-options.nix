@@ -109,12 +109,13 @@ in
       type = types.nullOr (types.str);
       default = "http://localhost:8765/callback";
       description = ''
-        Redirect URI supplied to OIDC authorization-code requests in the GDM browser
-        and to native OIDC Interaction Code requests. Register this
+        Redirect URI supplied to generic OIDC authorization-code requests in the GDM
+        browser and to native OIDC Interaction Code requests. Register this
         exact URI on the public OIDC application identified by app_id, or configure
         the URI already registered there. For the GDM browser use an HTTPS URI or an
-        HTTP loopback URI such as the default. The browser captures the redirect
-        locally. Use a URI with neither a query nor a fragment.
+        HTTP URI with localhost, 127.0.0.1, or [::1] as the host. The browser captures
+        the redirect locally. Use a URI without embedded credentials, a query, or a
+        fragment.
         
         Native PAM flows do not open a callback listener. Policies requiring a browser
         redirect or external callback must offer another supported native method;

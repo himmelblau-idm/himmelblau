@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 use zeroize::Zeroize;
 
@@ -26,6 +26,54 @@ pub const HEIGHT: u16 = 560;
 pub struct Challenge {
     pub authorize_url: String,
     pub redirect_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_ms: Option<u64>,
+}
+
+impl Challenge {
+    pub fn new(authorize_url: String, redirect_uri: String) -> (Self, Instant) {
+        let expires = Instant::now() + TIMEOUT;
+        #[cfg(target_os = "linux")]
+        let expires_ms = monotonic_time()
+            .ok()
+            .map(|now| (now + TIMEOUT).as_millis() as u64);
+        #[cfg(not(target_os = "linux"))]
+        let expires_ms = None;
+        let challenge = Self {
+            authorize_url,
+            redirect_uri,
+            expires_ms,
+        };
+        (challenge, expires)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn start_budget_if_missing(&mut self) -> std::io::Result<()> {
+        if self.expires_ms.is_none() {
+            self.expires_ms = Some((monotonic_time()? + TIMEOUT).as_millis() as u64);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn time_left(&self) -> std::io::Result<Duration> {
+        match self.expires_ms {
+            Some(expires) => Ok(Duration::from_millis(expires).saturating_sub(monotonic_time()?)),
+            None => Ok(TIMEOUT),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn monotonic_time() -> std::io::Result<Duration> {
+    let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: clock_gettime writes a timespec to the provided pointer on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, value.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: clock_gettime succeeded and initialized the value.
+    let value = unsafe { value.assume_init() };
+    Ok(Duration::new(value.tv_sec as u64, value.tv_nsec as u32))
 }
 
 impl fmt::Debug for Challenge {
@@ -95,6 +143,27 @@ pub fn authorization_code(callback: &str, endpoint: &str, expected_state: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_expired_presentation_budget_is_not_restarted_in_pam() {
+        let challenge = Challenge {
+            authorize_url: "https://example.test/authorize".into(),
+            redirect_uri: "http://localhost:8765/callback".into(),
+            expires_ms: Some(0),
+        };
+        let wire = serde_json::to_vec(&challenge).unwrap();
+        let mut expired: Challenge = serde_json::from_slice(&wire).unwrap();
+        expired.start_budget_if_missing().unwrap();
+        assert!(expired.time_left().unwrap().is_zero());
+
+        let mut legacy: Challenge = serde_json::from_str(
+            r#"{"authorize_url":"https://example.test/authorize","redirect_uri":"http://localhost:8765/callback"}"#,
+        )
+        .unwrap();
+        legacy.start_budget_if_missing().unwrap();
+        assert!(legacy.time_left().unwrap() > Duration::from_secs(290));
+    }
 
     #[test]
     fn requires_exact_callback_and_single_code_and_state() {

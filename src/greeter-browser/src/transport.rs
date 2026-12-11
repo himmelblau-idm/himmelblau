@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{Callback, Challenge, CHROMIUM_EXECUTABLES, TIMEOUT};
+use crate::{Callback, Challenge, CHROMIUM_EXECUTABLES};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, Permissions};
@@ -71,8 +71,12 @@ pub fn available() -> bool {
             .is_ok_and(|m| m.uid() == 0 && m.file_type().is_socket() && m.mode() & 0o077 == 0)
 }
 
-pub fn open(challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<BrowserResult> {
+pub fn open(mut challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<BrowserResult> {
     if !available() {
+        return Ok(BrowserResult::Unavailable);
+    }
+    challenge.start_budget_if_missing()?;
+    if challenge.time_left()?.is_zero() {
         return Ok(BrowserResult::Unavailable);
     }
     let mut control = UnixStream::connect(SOCKET)?;
@@ -101,7 +105,7 @@ pub fn open(challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<Brows
         .to_str()
         .ok_or_else(|| io::Error::other("invalid browser socket path"))?;
     prompt(path);
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let deadline = Instant::now() + CONNECT_TIMEOUT.min(challenge.time_left()?);
     let (greeter, greeter_uid) = loop {
         if Instant::now() >= deadline {
             return Ok(BrowserResult::Unavailable);
@@ -123,17 +127,23 @@ pub fn open(challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<Brows
     drop(listener);
     dir.close()?;
 
-    control.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+    let remaining = challenge.time_left()?;
+    if remaining.is_zero() {
+        return Ok(BrowserResult::Unavailable);
+    }
+    control.set_write_timeout(Some(CONNECT_TIMEOUT.min(remaining)))?;
     send_fd(&control, &greeter)?;
     drop(greeter);
-    send_message(
-        &mut control,
-        &Start {
-            challenge,
-            greeter_uid,
-        },
-    )?;
-    control.set_read_timeout(Some(TIMEOUT))?;
+    let start = Start {
+        challenge,
+        greeter_uid,
+    };
+    send_message(&mut control, &start)?;
+    let remaining = start.challenge.time_left()?;
+    if remaining.is_zero() {
+        return Ok(BrowserResult::Unavailable);
+    }
+    control.set_read_timeout(Some(remaining))?;
     read_message(&mut control)
 }
 

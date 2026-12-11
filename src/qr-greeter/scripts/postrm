@@ -3,6 +3,10 @@ set -e
 
 case "${1:-}" in
     remove|purge|0)
+        if [ "${1:-}" = 0 ]; then
+            rm -f /var/lib/himmelblau-qr-greeter/browser-socket-initialized
+            rmdir /var/lib/himmelblau-qr-greeter 2>/dev/null || true
+        fi
         if [ "${1:-}" != remove ] && command -v deb-systemd-helper >/dev/null 2>&1; then
             deb-systemd-helper purge himmelblau-greeter-browser.socket >/dev/null || true
         fi

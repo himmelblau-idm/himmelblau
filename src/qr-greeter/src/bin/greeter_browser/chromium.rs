@@ -24,6 +24,7 @@ pub struct Browser {
 }
 
 pub enum BrowserEvent {
+    Navigating,
     Origin(String),
     FirstPaint(Window),
 }
@@ -51,6 +52,7 @@ impl Browser {
                 "--disable-component-update",
                 "--disable-sync",
                 "--disable-extensions",
+                "--disable-back-forward-cache",
                 "--disable-gpu",
                 "--password-store=basic",
                 "--ozone-platform=x11",
@@ -91,7 +93,7 @@ impl Browser {
     pub fn wait_for_callback(
         &mut self,
         start: Challenge,
-        mut report: impl FnMut(BrowserEvent),
+        mut report: impl FnMut(BrowserEvent) -> io::Result<()>,
     ) -> io::Result<Callback> {
         let endpoint = redirect_endpoint(&start.redirect_uri).ok_or_else(protocol_error)?;
         let authorize = redirect_endpoint_without_query(&start.authorize_url)?;
@@ -142,6 +144,8 @@ impl Browser {
             .ok_or_else(protocol_error)?;
         self.devtools
             .call(Some(session), "Page.enable", json!({}))?;
+        self.devtools
+            .call(Some(session), "Network.enable", json!({}))?;
         self.devtools.call(
             Some(session),
             "Page.setLifecycleEventsEnabled",
@@ -194,15 +198,24 @@ impl Browser {
         }
         // Page.navigate replies after navigation starts, which can require an
         // answer to Fetch.requestPaused first.
-        self.devtools
-            .send(Some(session), "Page.navigate", json!({ "url": authorize }))?;
+        let navigate =
+            self.devtools
+                .send(Some(session), "Page.navigate", json!({ "url": authorize }))?;
 
         let mut loader = None;
         let mut painted = false;
+        let mut navigating = true;
         loop {
             let event = self.devtools.receive()?;
             let params = &event["params"];
             let this_session = event["sessionId"] == session;
+            if event["id"] == navigate
+                && (event.get("error").is_some()
+                    || event["result"]["errorText"].is_string()
+                    || event["result"]["isDownload"] == true)
+            {
+                return Err(io::Error::other("The browser navigation did not start"));
+            }
             match event["method"].as_str() {
                 Some("Inspector.detached" | "Inspector.targetCrashed") if this_session => {
                     return Err(protocol_error());
@@ -214,6 +227,16 @@ impl Browser {
                     if params["targetId"] == target =>
                 {
                     return Err(protocol_error());
+                }
+                Some("Network.responseReceived")
+                    if this_session
+                        && params["frameId"] == top_frame
+                        && params["type"] == "Document"
+                        && matches!(params["response"]["status"].as_u64(), Some(204 | 205)) =>
+                {
+                    return Err(io::Error::other(
+                        "The browser navigation returned no document",
+                    ));
                 }
                 Some("Target.attachedToTarget" | "Target.targetCreated") => {
                     let page = &params["targetInfo"];
@@ -235,15 +258,42 @@ impl Browser {
                 }
                 _ => (),
             }
+            if this_session
+                && event["method"] == "Page.frameStartedNavigating"
+                && params["frameId"] == top_frame
+                && !matches!(
+                    params["navigationType"].as_str(),
+                    Some("sameDocument" | "historySameDocument")
+                )
+                && !navigating
+            {
+                report(BrowserEvent::Navigating)?;
+                navigating = true;
+                loader = None;
+                painted = false;
+            }
             if this_session && event["method"] == "Page.frameNavigated" {
                 let frame = &event["params"]["frame"];
                 if frame["id"] == top_frame {
+                    if frame["unreachableUrl"]
+                        .as_str()
+                        .is_some_and(|url| !url.is_empty())
+                    {
+                        return Err(io::Error::other("The sign-in page could not be reached"));
+                    }
                     let url = frame["url"].as_str().and_then(greeter_browser::parse_url);
                     if let Some(url) = url.filter(|url| url.scheme() == "https") {
-                        loader = frame["loaderId"].as_str().map(str::to_owned);
-                        report(BrowserEvent::Origin(url.origin().ascii_serialization()));
-                    } else if frame["unreachableUrl"].is_string() {
-                        loader = frame["loaderId"].as_str().map(str::to_owned);
+                        let next_loader = frame["loaderId"].as_str().ok_or_else(protocol_error)?;
+                        if loader.as_deref() == Some(next_loader) {
+                            continue;
+                        }
+                        if !navigating {
+                            return Err(io::Error::other("Unexpected browser navigation"));
+                        }
+                        navigating = false;
+                        painted = false;
+                        loader = Some(next_loader.to_owned());
+                        report(BrowserEvent::Origin(url.origin().ascii_serialization()))?;
                     } else if frame["url"] != START_PAGE || loader.is_some() {
                         return Err(io::Error::other("Chromium left the sign-in page"));
                     }
@@ -257,7 +307,7 @@ impl Browser {
                 && params["name"] == "firstContentfulPaint"
             {
                 painted = true;
-                report(BrowserEvent::FirstPaint(capture_window));
+                report(BrowserEvent::FirstPaint(capture_window))?;
             }
             if event["method"] != "Fetch.requestPaused" || !this_session {
                 continue;
@@ -275,6 +325,16 @@ impl Browser {
                 return Ok(Callback(raw_url.to_string()));
             }
             if !is_redirect && parsed.is_some_and(|url| url.scheme() == "https") {
+                if params["frameId"] == top_frame
+                    && params["resourceType"] == "Document"
+                    && !navigating
+                {
+                    // Pause capture before Chromium can paint a different document.
+                    report(BrowserEvent::Navigating)?;
+                    navigating = true;
+                    loader = None;
+                    painted = false;
+                }
                 self.devtools.send(
                     Some(session),
                     "Fetch.continueRequest",

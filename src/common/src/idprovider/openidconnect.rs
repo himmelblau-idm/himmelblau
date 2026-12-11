@@ -2125,16 +2125,14 @@ impl OidcApplication {
         if url.scheme() != "https" {
             return None;
         }
-        let request = greeter_browser::Challenge {
-            authorize_url: url.into(),
-            redirect_uri: redirect.as_str().into(),
-        };
+        let (request, expires) =
+            greeter_browser::Challenge::new(url.into(), redirect.as_str().into());
         let handler = OidcBrowserFlow {
             redirect,
             csrf,
             pkce,
             nonce,
-            expires: Instant::now() + greeter_browser::TIMEOUT,
+            expires,
         };
         Some((
             AuthRequest::BrowserSignIn(request),

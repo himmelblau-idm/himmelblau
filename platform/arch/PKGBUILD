@@ -228,6 +228,10 @@ package_himmelblau() {
     "$pkgdir/usr/lib/systemd/system/himmelblau-greeter-browser.socket"
   install -Dm644 src/qr-greeter/system/himmelblau-greeter-browser@.service \
     "$pkgdir/usr/lib/systemd/system/himmelblau-greeter-browser@.service"
+  install -Dm644 src/qr-greeter/system/himmelblau-greeter-worker-.service.d/10-browser.conf \
+    "$pkgdir/usr/lib/systemd/system/himmelblau-greeter-worker-.service.d/10-browser.conf"
+  install -Dm755 src/qr-greeter/system/himmelblau-greeter-dispatch \
+    "$pkgdir/usr/libexec/himmelblau-greeter-dispatch"
   install -Dm644 src/qr-greeter/system/himmelblau-greeter.conf \
     "$pkgdir/usr/lib/sysusers.d/himmelblau-greeter.conf"
   install -Dm644 src/qr-greeter/system/73-himmelblau-greeter-fido.rules \

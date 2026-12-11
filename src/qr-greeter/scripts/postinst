@@ -9,8 +9,10 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-helper enable himmelblau-greeter-browser.socket >/dev/null || true
     fi
     deb-systemd-helper update-state himmelblau-greeter-browser.socket >/dev/null || true
-elif [ "${1:-}" = 1 ]; then
+elif [ "${1:-0}" -ge 1 ] 2>/dev/null && [ ! -e /var/lib/himmelblau-qr-greeter/browser-socket-initialized ]; then
     systemctl enable himmelblau-greeter-browser.socket >/dev/null 2>&1 || true
+    install -d -m 0755 /var/lib/himmelblau-qr-greeter
+    touch /var/lib/himmelblau-qr-greeter/browser-socket-initialized
 fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true

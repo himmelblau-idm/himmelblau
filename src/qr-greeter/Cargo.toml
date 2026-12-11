@@ -28,12 +28,13 @@ libloading = "0.8.7"
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
 # A versioned Chromium dependency excludes Ubuntu's unversioned Snap wrapper provide.
-depends = ["gnome-shell", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6", "chromium (>= 1) | google-chrome-stable"]
-recommends = ["dconf-cli"]
+depends = ["gnome-shell", "gdm3", "dconf-cli", "systemd", "udev", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6", "chromium (>= 1) | google-chrome-stable"]
 assets = [
   ["target/release/himmelblau-greeter-browser", "usr/libexec/himmelblau-greeter-browser", "755"],
+  ["../../src/qr-greeter/system/himmelblau-greeter-dispatch", "usr/libexec/himmelblau-greeter-dispatch", "755"],
   ["../../src/qr-greeter/system/himmelblau-greeter-browser.socket", "usr/lib/systemd/system/himmelblau-greeter-browser.socket", "644"],
   ["../../src/qr-greeter/system/himmelblau-greeter-browser@.service", "usr/lib/systemd/system/himmelblau-greeter-browser@.service", "644"],
+  ["../../src/qr-greeter/system/himmelblau-greeter-worker-.service.d/10-browser.conf", "usr/lib/systemd/system/himmelblau-greeter-worker-.service.d/10-browser.conf", "644"],
   ["../../src/qr-greeter/system/himmelblau-greeter.conf", "usr/lib/sysusers.d/himmelblau-greeter.conf", "644"],
   ["../../src/qr-greeter/system/73-himmelblau-greeter-fido.rules", "usr/lib/udev/rules.d/73-himmelblau-greeter-fido.rules", "644"],
   ["../../src/qr-greeter/system/policy.json", "usr/share/himmelblau/greeter-browser/policy.json", "644"],
@@ -54,8 +55,10 @@ maintainer-scripts = "scripts"
 name = "himmelblau-qr-greeter"
 assets = [
   { source = "target/release/himmelblau-greeter-browser", dest = "/usr/libexec/himmelblau-greeter-browser", mode = "755" },
+  { source = "../../src/qr-greeter/system/himmelblau-greeter-dispatch", dest = "/usr/libexec/himmelblau-greeter-dispatch", mode = "755" },
   { source = "../../src/qr-greeter/system/himmelblau-greeter-browser.socket", dest = "/usr/lib/systemd/system/himmelblau-greeter-browser.socket", mode = "644" },
   { source = "../../src/qr-greeter/system/himmelblau-greeter-browser@.service", dest = "/usr/lib/systemd/system/himmelblau-greeter-browser@.service", mode = "644" },
+  { source = "../../src/qr-greeter/system/himmelblau-greeter-worker-.service.d/10-browser.conf", dest = "/usr/lib/systemd/system/himmelblau-greeter-worker-.service.d/10-browser.conf", mode = "644" },
   { source = "../../src/qr-greeter/system/himmelblau-greeter.conf", dest = "/usr/lib/sysusers.d/himmelblau-greeter.conf", mode = "644" },
   { source = "../../src/qr-greeter/system/73-himmelblau-greeter-fido.rules", dest = "/usr/lib/udev/rules.d/73-himmelblau-greeter-fido.rules", mode = "644" },
   { source = "../../src/qr-greeter/system/policy.json", dest = "/usr/share/himmelblau/greeter-browser/policy.json", mode = "644" },
@@ -70,18 +73,22 @@ assets = [
   { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/security-key.svg", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/security-key.svg", mode = "644" },
   { source = "target/release/qr-greeter-build/qr-greeter@himmelblau-idm.org/security-key-touch.svg", dest = "/usr/share/gnome-shell/extensions/qr-greeter@himmelblau-idm.org/security-key-touch.svg", mode = "644" },
 ]
+pre_install_script = "scripts/rpm-preinst"
 post_install_script = "scripts/postinst"
 pre_uninstall_script = "scripts/prerm"
 post_uninstall_script = "scripts/postrm"
 
 [package.metadata.generate-rpm.requires]
 gnome-shell = "*"
+gdm = "*"
+systemd = "*"
+"/usr/bin/udevadm" = "*"
+"/usr/bin/xauth" = "*"
+"/usr/bin/dconf" = "*"
 himmelblau = "*"
 acl = "*"
 xorg-x11-server-Xvfb = "*"
+"/usr/bin/xvfb-run" = "*"
 "libX11.so.6()(64bit)" = "*"
 "libXtst.so.6()(64bit)" = "*"
 "(chromium or chromium-freeworld or google-chrome-stable)" = ""
-
-[package.metadata.generate-rpm.recommends]
-dconf = "*"

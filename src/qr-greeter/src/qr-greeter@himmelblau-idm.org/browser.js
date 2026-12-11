@@ -8,15 +8,20 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 
 const WIDTH = 800;
 const HEIGHT = 560;
 const FRAME_SIZE = WIDTH * HEIGHT * 3;
+const NAVIGATING = 0x80000000;
 const PRIORITY = GLib.PRIORITY_DEFAULT;
 const SOCKET_PATH = /^\/run\/himmelblau-greeter\/session-[A-Za-z0-9]{24}\/ui$/;
 const tr = message => GLib.dgettext('himmelblau', message);
+const verticalLayout = Number.parseInt(Config.PACKAGE_VERSION, 10) >= 48
+    ? {orientation: Clutter.Orientation.VERTICAL}
+    : {vertical: true};
 const EDITING_MODIFIERS_AND_NAVIGATION = [
     Clutter.KEY_Control_L, Clutter.KEY_Control_R,
     Clutter.KEY_Shift_L, Clutter.KEY_Shift_R,
@@ -153,7 +158,7 @@ class BrowserDialog {
         this.dialog.accessible_name = signInLabel;
         const window = new St.BoxLayout({
             style_class: 'himmelblau-browser-window',
-            vertical: true,
+            ...verticalLayout,
             width: Math.min(552 * this.unit, area.width - 32 * this.unit),
             height: Math.min(535 * this.unit, area.height - 104 * this.unit),
         });
@@ -170,7 +175,7 @@ class BrowserDialog {
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this.origin.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this.origin.clutter_text.ellipsize = Pango.EllipsizeMode.START;
         this.cancelButton = new St.Button({
             style_class: 'himmelblau-browser-cancel',
             label: _('Cancel'),
@@ -198,7 +203,7 @@ class BrowserDialog {
         });
         this.loading = new St.BoxLayout({
             style_class: 'himmelblau-browser-loading',
-            vertical: true,
+            ...verticalLayout,
             width: window.width - 32 * this.unit,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
@@ -235,10 +240,7 @@ class BrowserDialog {
                     context.clip();
                     Gdk.cairo_set_source_pixbuf(context, this.pixels, 0, 0);
                     context.paint();
-                    if (this.loading) {
-                        this.loading.destroy();
-                        this.loading = null;
-                    }
+                    this.loading.hide();
                 }
             } finally {
                 context.$dispose();
@@ -330,6 +332,18 @@ class BrowserDialog {
         this.lock.visible = scheme === 'https';
     }
 
+    beginNavigation() {
+        this.preview.opacity = 0;
+        this.pixels = null;
+        this.origin.text = this.dialog.accessible_name;
+        this.lock.visible = false;
+        this.loading.show();
+        this.releaseKeys();
+        for (const button of this.pressedButtons)
+            this.send(1, button + 8, this.pointerX ?? 0, this.pointerY ?? 0);
+        this.pressedButtons.clear();
+    }
+
     read(size, done) {
         const stream = this.connection.get_input_stream();
         const output = new Uint8Array(size);
@@ -357,8 +371,13 @@ class BrowserDialog {
     readFrame() {
         this.read(4, header => {
             const length = new DataView(header.buffer).getUint32(0);
-            if (length > 0x80000000 && length <= 0x80000200) {
-                this.read(length - 0x80000000, bytes => {
+            if (length === NAVIGATING) {
+                this.beginNavigation();
+                this.readFrame();
+                return;
+            }
+            if (length > NAVIGATING && length <= NAVIGATING + 512) {
+                this.read(length - NAVIGATING, bytes => {
                     this.updateOrigin(String.fromCharCode(...bytes));
                     this.readFrame();
                 });
@@ -377,6 +396,7 @@ class BrowserDialog {
                     new GLib.Bytes(frame), GdkPixbuf.Colorspace.RGB, false, 8,
                     WIDTH, HEIGHT, WIDTH * 3);
                 this.preview.queue_repaint();
+                this.preview.opacity = 255;
                 this.readFrame();
             });
         });
@@ -384,7 +404,7 @@ class BrowserDialog {
 
     event(event) {
         const type = event.type();
-        if (this.loading)
+        if (this.loading?.visible)
             return Clutter.EVENT_PROPAGATE;
         if (type === Clutter.EventType.KEY_PRESS || type === Clutter.EventType.KEY_RELEASE) {
             const code = event.get_key_code();
@@ -423,6 +443,8 @@ class BrowserDialog {
             return Clutter.EVENT_PROPAGATE;
         const cx = Math.min(WIDTH - 1, Math.max(0, px));
         const cy = Math.min(HEIGHT - 1, Math.max(0, py));
+        this.pointerX = cx;
+        this.pointerY = cy;
         if (type === Clutter.EventType.MOTION) {
             this.send(1, 0, cx, cy);
         } else if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) {

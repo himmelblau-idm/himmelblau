@@ -23,6 +23,7 @@ const {BrowserDialog, frameBounds, size} = runInNewContext(
     source + '\n;({BrowserDialog, frameBounds, size: FRAME_SIZE});',
     {
         Clutter,
+        Config: {PACKAGE_VERSION: '46'},
         GLib: {
             Bytes: class { constructor(frame) { this.frame = frame; } },
             UriFlags: {NONE: 0},
@@ -40,6 +41,19 @@ const {BrowserDialog, frameBounds, size} = runInNewContext(
         },
         GdkPixbuf: {Colorspace: {RGB: 0}, Pixbuf: {new_from_bytes: bytes => bytes.frame}},
     });
+
+test('vertical layout uses the supported property on legacy and current Shell', () => {
+    const vertical = Symbol('vertical');
+    const evaluate = version => runInNewContext(source + '\n;verticalLayout;', {
+        Clutter: {...Clutter, Orientation: {VERTICAL: vertical}},
+        Config: {PACKAGE_VERSION: version},
+        GLib: {},
+    });
+    assert.equal(evaluate('46').vertical, true);
+    assert.equal(evaluate('48.1').orientation, vertical);
+    assert.equal(evaluate('51').orientation, vertical);
+    assert.equal(Object.hasOwn(evaluate('51'), 'vertical'), false);
+});
 
 test('the origin and blank frames do not reveal the browser', () => {
     const dialog = Object.create(BrowserDialog.prototype);
@@ -103,6 +117,32 @@ test('scaled browser input respects the painted bounds and releases a drag in th
     assert.deepEqual(sent, [[1, 0, 400, 280], [1, 1, 0, 0], [1, 9, 0, 0]]);
 });
 
+test('a navigation hides old pixels and releases held inputs before updating the origin', () => {
+    const dialog = Object.create(BrowserDialog.prototype);
+    const sent = [];
+    dialog.preview = {opacity: 255};
+    dialog.pixels = {};
+    dialog.dialog = {accessible_name: 'Organization sign-in'};
+    dialog.origin = {text: 'login.example'};
+    dialog.lock = {visible: true};
+    dialog.loading = {show() { this.visible = true; }};
+    dialog.pressedKeys = new Map([[38, Clutter.KEY_a]]);
+    dialog.pressedButtons = new Set([1]);
+    dialog.cancel = {is_cancelled: () => false};
+    dialog.send = (...args) => sent.push(args);
+    dialog.beginNavigation();
+    assert.equal(dialog.preview.opacity, 0);
+    assert.equal(dialog.pixels, null);
+    assert.equal(dialog.origin.text, 'Organization sign-in');
+    assert.equal(dialog.lock.visible, false);
+    assert.equal(dialog.loading.visible, true);
+    assert.deepEqual(sent, [[2, 0, 0, Clutter.KEY_a], [1, 9, 0, 0]]);
+
+    dialog.updateOrigin('https://other.example');
+    assert.equal(dialog.origin.text, 'other.example');
+    assert.equal(dialog.preview.opacity, 0);
+});
+
 test('Escape cancels through the native dialog while opening and goes to Chromium once ready', () => {
     const dialog = Object.create(BrowserDialog.prototype);
     const sent = [];
@@ -114,10 +154,10 @@ test('Escape cancels through the native dialog while opening and goes to Chromiu
         get_key_symbol: () => Clutter.KEY_Escape,
         get_state: () => 0,
     };
-    dialog.loading = {};
+    dialog.loading = {visible: true};
     assert.equal(dialog.event(escape), false);
     assert.deepEqual(sent, []);
-    dialog.loading = null;
+    dialog.loading.visible = false;
     assert.equal(dialog.event(escape), true);
     assert.deepEqual(sent, [[2, 1, 0, Clutter.KEY_Escape]]);
 });

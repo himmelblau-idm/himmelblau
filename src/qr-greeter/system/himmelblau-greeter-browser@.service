@@ -1,49 +1,17 @@
 [Unit]
-Description=Himmelblau GDM browser sign-in session
+Description=Dispatch a Himmelblau GDM browser sign-in session
 ConditionFileIsExecutable=/usr/bin/Xvfb
 
 [Service]
-# Replay GNOME's keyboard repeat events without running a second repeat timer in Xvfb.
-ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset -r" /usr/libexec/himmelblau-greeter-browser
+ExecStart=/usr/libexec/himmelblau-greeter-dispatch
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
-# Use a name in Himmelblau NSS's local-only GDM namespace.
-DynamicUser=yes
-User=gdm-greeter-%i
-SupplementaryGroups=himmelblau-greeter
-RuntimeDirectory=himmelblau-greeter-%i
-RuntimeDirectoryMode=0700
-Environment=HOME=/run/himmelblau-greeter-%i XDG_RUNTIME_DIR=/run/himmelblau-greeter-%i
-Environment=GIO_USE_VFS=local GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 DBUS_SESSION_BUS_ADDRESS=disabled:
 UMask=0077
-LimitCORE=0
 NoNewPrivileges=yes
+CapabilityBoundingSet=
 ProtectHome=yes
 ProtectSystem=strict
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
-ProtectClock=yes
-ProtectHostname=yes
-ProtectProc=invisible
-CapabilityBoundingSet=
-LockPersonality=yes
-SystemCallArchitectures=native
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_BLUETOOTH
-PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX
 PrivateTmp=yes
-TemporaryFileSystem=/etc:ro /var:ro /srv:ro /mnt:ro /media:ro
-BindReadOnlyPaths=-/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/host.conf -/etc/alternatives -/etc/localtime -/etc/machine-id -/etc/passwd -/etc/group
-BindReadOnlyPaths=-/etc/ssl/certs -/etc/pki -/etc/ca-certificates -/etc/fonts -/var/lib/ca-certificates
-# The managed HTTP loopback exceptions let Fetch intercept configured OAuth redirects.
-BindReadOnlyPaths=/usr/share/himmelblau/greeter-browser/policy.json:/etc/chromium/policies/managed/himmelblau-greeter.json
-BindReadOnlyPaths=/usr/share/himmelblau/greeter-browser/policy.json:/etc/opt/chrome/policies/managed/himmelblau-greeter.json
-InaccessiblePaths=-/run/user -/run/credentials -/run/secrets -/run/himmelblau
-MemoryMax=1G
-TasksMax=256
-RuntimeMaxSec=330
-TimeoutStopSec=2
+RuntimeMaxSec=335

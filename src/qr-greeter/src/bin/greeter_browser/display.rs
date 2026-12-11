@@ -5,6 +5,13 @@ use greeter_browser::{HEIGHT, WIDTH};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 
+const SHIFT_L: u32 = 0xffe1;
+const SHIFT_R: u32 = 0xffe2;
+const CONTROL_L: u32 = 0xffe3;
+const CONTROL_R: u32 = 0xffe4;
+const CAPS_LOCK: u32 = 0xffe5;
+const SHIFT_LOCK: u32 = 0xffe6;
+
 pub struct Display {
     x: XConnection,
     spare_keys: VecDeque<u8>,
@@ -70,8 +77,10 @@ impl Display {
     }
 
     fn key(&mut self, symbol: u32, down: bool) -> io::Result<()> {
-        const SHIFT_L: u32 = 0xffe1;
-        const SHIFT_R: u32 = 0xffe2;
+        // GDM has already applied its lock state to the selected keysym.
+        if matches!(symbol, CAPS_LOCK | SHIFT_LOCK) {
+            return Ok(());
+        }
 
         if down {
             let (key, shifted) = if let Some(&mapped) = self.keys.get(&symbol) {
@@ -94,16 +103,29 @@ impl Display {
                 self.x.bind_key(key, symbol);
                 (key, false)
             };
-            let synthetic_shift = self.keys.get(&SHIFT_L).map(|&(code, _)| code).filter(|_| {
-                shifted
-                    && !self.pressed.contains_key(&SHIFT_L)
-                    && !self.pressed.contains_key(&SHIFT_R)
-            });
+            let held_shifts = [SHIFT_L, SHIFT_R].map(|shift| self.pressed.get(&shift).copied());
+            let synthetic_shift = self
+                .keys
+                .get(&SHIFT_L)
+                .map(|&(code, _)| code)
+                .filter(|_| shifted && held_shifts.iter().all(Option::is_none));
+            // The source layout may use Shift for a symbol that the Xvfb map
+            // types without Shift, such as an AZERTY digit. Editing shortcuts
+            // and navigation still use the physical modifiers.
+            let control_held = [CONTROL_L, CONTROL_R]
+                .iter()
+                .any(|control| self.pressed.contains_key(control));
+            let released_shifts = if !shifted && is_text_keysym(symbol) && !control_held {
+                held_shifts
+            } else {
+                [None; 2]
+            };
             replay_press(
                 &mut self.pressed,
                 symbol,
                 key,
                 synthetic_shift,
+                released_shifts,
                 |key, down| self.x.key(key, down),
             )?;
         } else if let Some(key) = self.pressed.remove(&symbol) {
@@ -113,17 +135,25 @@ impl Display {
     }
 }
 
+fn is_text_keysym(symbol: u32) -> bool {
+    matches!(symbol, 0x20..=0x7e | 0xa0..=0xff | 0x0100_0100..=0x0110_ffff)
+}
+
 fn replay_press(
     pressed: &mut HashMap<u32, u8>,
     symbol: u32,
     key: u8,
     synthetic_shift: Option<u8>,
+    released_shifts: [Option<u8>; 2],
     mut send: impl FnMut(u8, bool) -> io::Result<()>,
 ) -> io::Result<()> {
     // Xvfb's repeat timer is disabled. Each repeat from GDM must generate
     // a fresh press while leaving the key held until GDM sends its release.
     if let Some(&held) = pressed.get(&symbol) {
         send(held, false)?;
+    }
+    for shift in released_shifts.into_iter().flatten() {
+        send(shift, false)?;
     }
     if let Some(shift) = synthetic_shift {
         send(shift, true)?;
@@ -132,6 +162,9 @@ fn replay_press(
     send(key, true)?;
     if let Some(shift) = synthetic_shift {
         send(shift, false)?;
+    }
+    for shift in released_shifts.into_iter().flatten() {
+        send(shift, true)?;
     }
     Ok(())
 }
@@ -148,7 +181,7 @@ mod tests {
         let mut events = Vec::new();
 
         for _ in 0..2 {
-            replay_press(&mut pressed, symbol, key, None, |key, down| {
+            replay_press(&mut pressed, symbol, key, None, [None; 2], |key, down| {
                 events.push((key, down));
                 Ok(())
             })
@@ -157,5 +190,34 @@ mod tests {
 
         assert_eq!(events, [(key, true), (key, false), (key, true)]);
         assert_eq!(pressed.get(&symbol), Some(&key));
+    }
+
+    #[test]
+    fn an_unshifted_symbol_temporarily_releases_both_held_shifts() {
+        let symbol = u32::from('1');
+        let mut pressed = HashMap::from([(SHIFT_L, 50), (SHIFT_R, 62)]);
+        let mut events = Vec::new();
+
+        replay_press(
+            &mut pressed,
+            symbol,
+            10,
+            None,
+            [Some(50), Some(62)],
+            |key, down| {
+                events.push((key, down));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            events,
+            [(50, false), (62, false), (10, true), (50, true), (62, true)]
+        );
+        assert_eq!(
+            pressed,
+            HashMap::from([(SHIFT_L, 50), (SHIFT_R, 62), (symbol, 10)])
+        );
     }
 }

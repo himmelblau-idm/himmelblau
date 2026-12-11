@@ -411,14 +411,13 @@ impl HimmelblauProvider {
         if force_mfa {
             url.query_pairs_mut().append_pair("amr_values", "ngcmfa");
         }
+        let (challenge, expires) =
+            greeter_browser::Challenge::new(url.into(), flow.redirect_uri().to_string());
         Some((
-            AuthRequest::BrowserSignIn(greeter_browser::Challenge {
-                authorize_url: url.into(),
-                redirect_uri: flow.redirect_uri().to_string(),
-            }),
+            AuthRequest::BrowserSignIn(challenge),
             AuthCredHandler::EntraBrowser(Box::new(EntraBrowserFlow {
                 flow,
-                expires: Instant::now() + greeter_browser::TIMEOUT,
+                expires,
                 force_mfa,
                 reauth_hello_pin,
             })),
@@ -499,9 +498,35 @@ impl HimmelblauProvider {
         self.refresh_cache.import_broker_prts(data).await
     }
 
-    async fn domains_are_aliases(&self, domain1: &str, domain2: &str) -> bool {
+    async fn token_matches_account(
+        &self,
+        account_id: &str,
+        token: &UnixUserToken,
+    ) -> Result<bool, IdpError> {
+        let spn = token.spn().map_err(|e| {
+            error!("Failed fetching user spn: {:?}", e);
+            IdpError::BadRequest
+        })?;
+        if account_id.to_lowercase() == spn.to_lowercase() {
+            return Ok(true);
+        }
+        // Alias domains may return a different UPN for the same user. A
+        // different local part must still be denied, even in the same tenant.
+        let (requested, requested_domain) = split_username(account_id).ok_or_else(|| {
+            error!("Failed splitting account_id username");
+            IdpError::BadRequest
+        })?;
+        let (authenticated, authenticated_domain) = split_username(&spn).ok_or_else(|| {
+            error!("Failed splitting spn username");
+            IdpError::BadRequest
+        })?;
+        if requested.to_lowercase() != authenticated.to_lowercase() {
+            return Ok(false);
+        }
         let mut cfg = self.config.lock().await;
-        cfg.domains_are_aliases(domain1, domain2).await
+        Ok(cfg
+            .domains_are_aliases(requested_domain, authenticated_domain)
+            .await)
     }
 
     /// Initiate MFA flow with automatic fallback if the requested method is unavailable.
@@ -3307,9 +3332,10 @@ impl IdProvider for HimmelblauProvider {
                         if let Ok(token) = result {
                             if !token.refresh_token.is_empty()
                                 && (!browser.force_mfa || token.amr_mfa().unwrap_or(false))
-                                && token
-                                    .spn()
-                                    .is_ok_and(|spn| spn.eq_ignore_ascii_case(account_id))
+                                && self
+                                    .token_matches_account(account_id, &token)
+                                    .await
+                                    .unwrap_or(false)
                             {
                                 let password: Option<String> = None;
                                 let reauth_hello_pin = browser.reauth_hello_pin;
@@ -4638,38 +4664,13 @@ impl HimmelblauProvider {
             .unwrap_or_else(|_| "unknown".to_string());
         match &token.access_token {
             Some(_) => {
-                /* Fixes bug#37: MFA can respond with different user than requested.
-                 * Azure resource names are case insensitive.
-                 */
-                let spn = token.spn().map_err(|e| {
-                    error!("Failed fetching user spn: {:?}", e);
-                    IdpError::BadRequest
-                })?;
-                if account_id.to_string().to_lowercase() != spn.to_string().to_lowercase() {
-                    /* Fixes bug#801: The authenticated user might have a mis-matched
-                     * response because the domains are aliases of one another.
-                     * Both the local part AND the domains must match — otherwise a
-                     * different user authenticating in the same tenant would be
-                     * silently accepted (e.g. user2 unlocking user1's locked screen
-                     * via a passkey QR scan).
-                     */
-                    let (local1, domain1) = split_username(account_id).ok_or_else(|| {
-                        error!("Failed splitting account_id username");
-                        IdpError::BadRequest
-                    })?;
-                    let (local2, domain2) = split_username(&spn).ok_or_else(|| {
-                        error!("Failed splitting spn username");
-                        IdpError::BadRequest
-                    })?;
-                    let domains_match = self.domains_are_aliases(domain1, domain2).await;
-                    if local1.to_lowercase() != local2.to_lowercase() || !domains_match {
-                        let msg = tr_fmt(
-                            "Authenticated user {user} does not match requested user",
-                            &[("user", uuid.to_string())],
-                        );
-                        error!("{}", msg);
-                        return Ok(AuthResult::Denied(msg));
-                    }
+                if !self.token_matches_account(account_id, token).await? {
+                    let msg = tr_fmt(
+                        "Authenticated user {user} does not match requested user",
+                        &[("user", uuid.to_string())],
+                    );
+                    error!("{}", msg);
+                    return Ok(AuthResult::Denied(msg));
                 }
                 info!("Authentication successful for user '{}'", uuid);
                 // If an encrypted PRT is present, store it in the mem cache
