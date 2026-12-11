@@ -198,12 +198,12 @@ RUN --mount=type=secret,id=scc_regcode,dst=/run/secrets/scc_regcode \\
 """
 
     if config['pkg_manager'] == 'dnf':
-        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy"])
+        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy", "findutils", "setools-console"])
         dockerfile_content += f"""
 RUN dnf -y update && dnf -y install {pkgs} && dnf clean all
 """
     elif config['pkg_manager'] == 'zypper':
-        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy"])
+        pkgs = " ".join(config['selinux_pkgs'] + ["make", "m4", "checkpolicy", "findutils"])
         dockerfile_content += f"""
 RUN zypper --non-interactive refresh && zypper --non-interactive install --no-recommends {pkgs} && zypper clean --all
 """
@@ -349,6 +349,27 @@ echo ""
 echo "=== Verifying module is loaded ==="
 if semodule -l | grep -q himmelblaud; then
     echo "MODULE LOADED: himmelblaud"
+    if command -v seinfo >/dev/null 2>&1 && command -v sesearch >/dev/null 2>&1; then
+        # Check the linked policy, not just module compilation: optional blocks
+        # can otherwise disappear silently when an interface is unavailable.
+        for daemon in himmelblaud_t himmelblaud_tasks_t himmelblaud_orchestrator_t; do
+            if ! seinfo -a domain -x | grep -qw "$daemon"; then
+                echo "ERROR: $daemon is not a domain"
+                exit 1
+            fi
+        done
+        if seinfo -a nsswitch_domain -x | grep -q nsswitch_domain; then
+            if ! sesearch -A -s nsswitch_domain -t himmelblaud_t -c unix_stream_socket -p connectto -ds -dt | grep -q 'allow'; then
+                echo "ERROR: nsswitch_domain cannot connect to himmelblaud"
+                exit 1
+            fi
+        else
+            echo "SKIP: base policy has no nsswitch_domain attribute"
+        fi
+        echo "Linked daemon attributes and available NSS rule verified"
+    else
+        echo "SKIP: setools unavailable; linked attributes and NSS rule not verified"
+    fi
     echo ""
     echo "=== Installation successful! ==="
     # Show some info about the installed module
@@ -378,7 +399,7 @@ fi
     combined = f"{stdout}\n{stderr}"
 
     # Check if the module was actually loaded (the definitive test)
-    if "MODULE LOADED: himmelblaud" in stdout:
+    if rc == 0 and "MODULE LOADED: himmelblaud" in stdout:
         return True, combined
 
     return False, combined
