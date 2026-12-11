@@ -441,13 +441,15 @@ mod tests {
                 [("local-user".to_string(), 2000, 2200)].into_iter(),
                 [
                     ("shared-primary".to_string(), 2200),
-                    ("another-local-group".to_string(), 2300),
+                    // A mapped username can also name a different local group.
+                    ("local-user".to_string(), 2300),
+                    ("another-local-group".to_string(), 2400),
                 ]
                 .into_iter(),
             )
             .await;
 
-        for (uid, gid) in [(2001, 2200), (2000, 2300)] {
+        for (uid, gid) in [(2001, 2200), (2000, 2300), (2000, 2400)] {
             let mut token = test_token();
             token.gidnumber = uid;
             token.real_gidnumber = Some(gid);
@@ -456,6 +458,16 @@ mod tests {
                 Err(CacheUserTokenError::PrimaryGidConflict)
             ));
         }
+
+        let mut unrelated = test_token();
+        unrelated.spn = "unmapped@example.com".to_string();
+        unrelated.name = unrelated.spn.clone();
+        unrelated.gidnumber = 3000;
+        unrelated.real_gidnumber = Some(2300);
+        assert!(matches!(
+            resolver.set_cache_usertoken(&mut unrelated, false).await,
+            Err(CacheUserTokenError::PrimaryGidConflict)
+        ));
 
         // Initial provider placeholders use generated IDs before the local
         // mapping is resolved during authentication. Preserve that flow.
@@ -3596,6 +3608,9 @@ where
             );
         }
         for (name, number) in groups {
+            // A name override authorizes a user mapping, not every group
+            // sharing that name. Keep every local numeric GID protected.
+            nxset.groups.insert(Id::Gid(number));
             Self::insert_exclusion(
                 &mut nxset.identities,
                 &self.allow_id_overrides,
