@@ -17,12 +17,14 @@ ifdef(`files_type',`optional {
         require { attribute file_type; }
         typeattribute himmelblaud_exec_t file_type;
        }')
-# Use init_nnp_daemon_domain if available (newer distros), fall back to
-# init_daemon_domain (older distros), domain_type, or primitive typeattribute (Rocky 8)
+# Register the daemon domain, and add NNP transition permissions when available.
 ifdef(`init_nnp_daemon_domain',
       `optional {
         # Some older policies expose the macro but miss supporting attributes
         require { attribute domain; }
+        # NNP only grants transition permissions; register the domain too.
+        ifdef(`init_daemon_domain', `init_daemon_domain(himmelblaud_t, himmelblaud_exec_t)',
+              `ifdef(`domain_type', `domain_type(himmelblaud_t)', `typeattribute himmelblaud_t domain;')')
         init_nnp_daemon_domain(himmelblaud_t, himmelblaud_exec_t)
        }',
       `ifdef(`init_daemon_domain',
@@ -57,12 +59,14 @@ ifdef(`files_type',`optional {
         require { attribute file_type; }
         typeattribute himmelblaud_tasks_exec_t file_type;
        }')
-# Use init_nnp_daemon_domain if available (newer distros), fall back to
-# init_daemon_domain (older distros), domain_type, or primitive typeattribute (Rocky 8)
+# Register the daemon domain, and add NNP transition permissions when available.
 ifdef(`init_nnp_daemon_domain',
       `optional {
         # Some older policies expose the macro but miss supporting attributes
         require { attribute domain; }
+        # NNP only grants transition permissions; register the domain too.
+        ifdef(`init_daemon_domain', `init_daemon_domain(himmelblaud_tasks_t, himmelblaud_tasks_exec_t)',
+              `ifdef(`domain_type', `domain_type(himmelblaud_tasks_t)', `typeattribute himmelblaud_tasks_t domain;')')
         init_nnp_daemon_domain(himmelblaud_tasks_t, himmelblaud_tasks_exec_t)
        }',
       `ifdef(`init_daemon_domain',
@@ -97,12 +101,14 @@ ifdef(`files_type',`optional {
         require { attribute file_type; }
         typeattribute himmelblaud_orchestrator_exec_t file_type;
        }')
-# Use init_nnp_daemon_domain if available (newer distros), fall back to
-# init_daemon_domain (older distros), domain_type, or primitive typeattribute (Rocky 8)
+# Register the daemon domain, and add NNP transition permissions when available.
 ifdef(`init_nnp_daemon_domain',
       `optional {
         # Some older policies expose the macro but miss supporting attributes
         require { attribute domain; }
+        # NNP only grants transition permissions; register the domain too.
+        ifdef(`init_daemon_domain', `init_daemon_domain(himmelblaud_orchestrator_t, himmelblaud_orchestrator_exec_t)',
+              `ifdef(`domain_type', `domain_type(himmelblaud_orchestrator_t)', `typeattribute himmelblaud_orchestrator_t domain;')')
         init_nnp_daemon_domain(himmelblaud_orchestrator_t, himmelblaud_orchestrator_exec_t)
        }',
       `ifdef(`init_daemon_domain',
@@ -1142,6 +1148,24 @@ optional {
 }
 
 ############################
+# Confined NSS clients need configuration and socket access. These rules do
+# not grant access to the daemon's private database.
+optional {
+    require {
+        attribute nsswitch_domain;
+    }
+    allow nsswitch_domain himmelblau_etc_t:dir { getattr open read search };
+    allow nsswitch_domain himmelblau_etc_t:file { getattr open read };
+    allow nsswitch_domain himmelblau_etc_t:lnk_file { getattr read };
+    allow nsswitch_domain himmelblau_var_cache_t:dir { getattr search };
+    allow nsswitch_domain himmelblau_var_cache_t:lnk_file read;
+    allow nsswitch_domain himmelblau_server_conf_t:file { getattr open read };
+    allow nsswitch_domain himmelblau_var_run_t:dir search;
+    allow nsswitch_domain himmelblau_var_run_t:sock_file write;
+    allow nsswitch_domain himmelblaud_t:unix_stream_socket connectto;
+}
+
+############################
 # Optional rules for external types
 # These are wrapped in optional blocks for cross-distro compatibility
 # (types may not exist on all distributions)
@@ -1626,6 +1650,12 @@ optional {
 
 	allow auditd_t himmelblau_server_conf_t:file { getattr open read };
 	allow auditd_t himmelblau_nss_cache_t:file { create getattr lock open read setattr unlink write };
+}
+
+# Helpers spawned by the tasks daemon inspect the systemd-userdb socket.
+optional {
+    require { type systemd_userdbd_runtime_t; }
+    allow himmelblaud_tasks_t systemd_userdbd_runtime_t:sock_file { getattr read };
 }
 
 #============= systemd_userdbd_runtime_t ==============
