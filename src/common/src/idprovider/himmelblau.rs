@@ -192,8 +192,56 @@ fn passwordless_mfa_response(
     )
 }
 
+fn reauth_mfa_response(
+    flow: MFAAuthContinue,
+    pin: Zeroizing<String>,
+) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
+    // Preserve the existing preference for a complete FIDO challenge.
+    if let (Some(fido_challenge), Some(fido_allow_list)) =
+        (flow.fido_challenge.clone(), flow.fido_allow_list.clone())
+    {
+        let request = AuthRequest::Fido {
+            fido_challenge,
+            fido_allow_list,
+            has_physical_security_key: flow.has_physical_security_key,
+            has_cross_device: flow.has_cross_device_passkey,
+        };
+        return Ok((
+            request,
+            AuthCredHandler::MFA {
+                flow: Box::new(flow),
+                password: None,
+                extra_data: None,
+                reauth_hello_pin: Some(pin),
+            },
+        ));
+    }
+    let (request, mut handler) = passwordless_mfa_response(flow)?;
+    if let AuthCredHandler::MFA {
+        ref mut reauth_hello_pin,
+        ..
+    } = handler
+    {
+        *reauth_hello_pin = Some(pin);
+    }
+    Ok((request, handler))
+}
+
+fn fido_unavailable_handler(pin: Option<Zeroizing<String>>) -> AuthCredHandler {
+    match pin {
+        Some(reauth_hello_pin) => AuthCredHandler::ReauthPassword { reauth_hello_pin },
+        None => AuthCredHandler::None,
+    }
+}
+
 fn is_device_removed_error(error_codes: &[u32]) -> bool {
     error_codes.contains(&(135011_u32)) || error_codes.contains(&DEVICE_AUTH_FAIL)
+}
+
+const SIGN_IN_FREQUENCY_EXPIRED: u32 = 70043;
+
+fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
+    error_codes.contains(&SIGN_IN_FREQUENCY_EXPIRED) && !is_device_removed_error(error_codes)
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +271,19 @@ fn enrollment_error_to_user_message(e: &MsalError) -> String {
         }
     }
     tr("Failed to join domain. Please contact your administrator.")
+}
+
+fn password_change_handler(
+    old_cred: String,
+    reauth_hello_pin: Option<Zeroizing<String>>,
+) -> AuthCredHandler {
+    match reauth_hello_pin {
+        Some(reauth_hello_pin) => AuthCredHandler::ReauthChangePassword {
+            old_cred,
+            reauth_hello_pin,
+        },
+        None => AuthCredHandler::ChangePassword { old_cred },
+    }
 }
 
 fn password_change_required(
@@ -2082,50 +2143,10 @@ impl IdProvider for HimmelblauProvider {
                         }
                     };
 
-                    // Check if Azure provided FIDO credentials
-                    if let (Some(fido_challenge), Some(fido_allow_list)) =
-                        (flow.fido_challenge.clone(), flow.fido_allow_list.clone())
-                    {
-                        let has_physical_security_key = flow.has_physical_security_key;
-                        let has_cross_device = flow.has_cross_device_passkey;
-                        *cred_handler = AuthCredHandler::MFA {
-                            flow: Box::new(flow),
-                            password: None,
-                            extra_data: None,
-                            reauth_hello_pin: Some(reauth_pin_value.clone()),
-                        };
-                        debug!("Session expired, initiating FIDO re-authentication with existing Hello key.");
-                        return Ok((
-                            AuthResult::Next(AuthRequest::Fido {
-                                fido_challenge,
-                                fido_allow_list,
-                                has_physical_security_key,
-                                has_cross_device,
-                            }),
-                            AuthCacheAction::None,
-                        ));
-                    }
-
-                    let msg = flow.msg.clone();
-                    let polling_interval = flow.polling_interval.unwrap_or(5000);
-                    let show_push_hint = mfa_flow_uses_push_hint(&flow);
-                    *cred_handler = AuthCredHandler::MFA {
-                        flow: Box::new(flow),
-                        password: None,
-                        extra_data: None,
-                        reauth_hello_pin: Some(reauth_pin_value.clone()),
-                    };
+                    let (request, handler) = reauth_mfa_response(flow, reauth_pin_value)?;
+                    *cred_handler = handler;
                     debug!("Session expired, initiating MFA re-authentication with existing Hello key.");
-                    return Ok((
-                        AuthResult::Next(AuthRequest::MFAPoll {enrollment: None,
-                            msg,
-                            // Kanidm pam expects a polling_interval in
-                            // seconds, not milliseconds.
-                            polling_interval: polling_interval / 1000,
-                            show_push_hint,
-                        }),
-                        AuthCacheAction::None,
-                    ));
+                    return Ok((AuthResult::Next(request), AuthCacheAction::None));
                 } else {
                     // DAG fallback: works in all configurations but requires
                     // the user to authenticate via browser on another device.
@@ -2302,6 +2323,14 @@ impl IdProvider for HimmelblauProvider {
                         )
                         .await;
                     let exchange_result = match exchange_result {
+                        // Once Entra requires reauthentication, do not retry an
+                        // alternate app and accidentally treat a network failure
+                        // from that retry as permission for offline Hello.
+                        Err(MsalError::AcquireTokenFailed(e))
+                            if is_sign_in_frequency_expired(&e.error_codes) =>
+                        {
+                            Err(MsalError::AcquireTokenFailed(e))
+                        }
                         Err(MsalError::AcquireTokenFailed(e))
                             if e.error_codes.contains(&CONSENT_REQUIRED) =>
                         {
@@ -2360,7 +2389,9 @@ impl IdProvider for HimmelblauProvider {
                             }
                             Some(token)
                         }
-                        Err(e) if $hello_key_was_just_provisioned => {
+                        Err(e) if $hello_key_was_just_provisioned
+                            && !matches!(&e, MsalError::AcquireTokenFailed(response)
+                                if is_sign_in_frequency_expired(&response.error_codes)) => {
                             debug!(?e, "Post-enrollment PRT reuse failed; using Hello fallback");
                             None
                         }
@@ -2440,7 +2471,8 @@ impl IdProvider for HimmelblauProvider {
                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                     token
                 } else if $keytype == KeyType::Hello {
-                    match self
+                    // Release the client lock before reauthentication can lock it again.
+                    let hello_result = self
                         .client
                         .lock()
                         .await
@@ -2453,8 +2485,8 @@ impl IdProvider for HimmelblauProvider {
                             tpm,
                             machine_key,
                         )
-                        .await
-                    {
+                        .await;
+                    match hello_result {
                         Ok(token) => {
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                             token
@@ -2506,14 +2538,17 @@ impl IdProvider for HimmelblauProvider {
                             ));
                         }
                         Err(MsalError::AcquireTokenFailed(e)) => {
-                            if e.error_codes.contains(&CONSENT_REQUIRED) {
+                            if is_sign_in_frequency_expired(&e.error_codes) {
+                                self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                request_reauth!($cred.clone());
+                            } else if e.error_codes.contains(&CONSENT_REQUIRED) {
                                 /* Consent has not been granted for the application
                                  * to access the Graph API. Retry without Graph API
                                  * scopes - authentication can still proceed but group
                                  * names will not be resolved. */
                                 warn!("Consent not granted for Graph API access. \
                                        Retrying authentication without Graph API scopes.");
-                                match self
+                                let retry_result = self
                                     .client
                                     .lock()
                                     .await
@@ -2526,12 +2561,16 @@ impl IdProvider for HimmelblauProvider {
                                         tpm,
                                         machine_key,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match retry_result {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
                                     }
+                                    Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
+                                        self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                        request_reauth!($cred.clone());
+                                     }
                                     Err(e) => {
                                         error!("Failed to authenticate with hello key (retry): {:?}", e);
                                         let err_msg = msal_error_to_user_message(&e);
@@ -2555,7 +2594,7 @@ impl IdProvider for HimmelblauProvider {
                                      Retrying with default app ID.",
                                     e.error_description
                                 );
-                                match self
+                                let retry_result = self
                                     .client
                                     .lock()
                                     .await
@@ -2568,12 +2607,16 @@ impl IdProvider for HimmelblauProvider {
                                         tpm,
                                         machine_key,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match retry_result {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
                                     }
+                                    Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
+                                        self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                        request_reauth!($cred.clone());
+                                     }
                                     Err(e) => {
                                         error!("Failed to authenticate with hello key (fallback): {:?}", e);
                                         let err_msg = msal_error_to_user_message(&e);
@@ -2601,7 +2644,7 @@ impl IdProvider for HimmelblauProvider {
                                 "AADSTS error with Edge Browser app. \
                                  Retrying with default app ID."
                             );
-                            match self
+                            let retry_result = self
                                 .client
                                 .lock()
                                 .await
@@ -2614,12 +2657,16 @@ impl IdProvider for HimmelblauProvider {
                                     tpm,
                                     machine_key,
                                 )
-                                .await
-                            {
+                                .await;
+                            match retry_result {
                                 Ok(token) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                     token
                                 }
+                                Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
+                                    self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                    request_reauth!($cred.clone());
+                                 }
                                 Err(e) => {
                                     error!("Failed to authenticate with hello key (AADSTS fallback): {:?}", e);
                                     let err_msg = msal_error_to_user_message(&e);
@@ -2805,7 +2852,15 @@ impl IdProvider for HimmelblauProvider {
                                     ));
                                 }
                                 Err(MsalError::AcquireTokenFailed(e)) => {
-                                    if e.error_codes.contains(&CONSENT_REQUIRED) {
+                                    if is_sign_in_frequency_expired(&e.error_codes) {
+                                        keystore.delete_tagged_hsm_key(&hello_prt_tag).map_err(|err| {
+                                            error!("Failed to delete expired hello PRT: {:?}", err);
+                                            IdpError::Tpm
+                                        })?;
+                                        self.refresh_cache.remove_prt(account_id).await;
+                                        self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                        request_reauth!($cred.clone());
+                                    } else if e.error_codes.contains(&CONSENT_REQUIRED) {
                                         /* Consent has not been granted for the application
                                          * to access the Graph API. Retry without Graph API
                                          * scopes - authentication can still proceed but group
@@ -2828,6 +2883,15 @@ impl IdProvider for HimmelblauProvider {
                                             ).await;
                                         match retry_result {
                                                 Ok(token) => token,
+                                                Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
+                                                    keystore.delete_tagged_hsm_key(&hello_prt_tag).map_err(|err| {
+                                                        error!("Failed to delete expired hello PRT: {:?}", err);
+                                                        IdpError::Tpm
+                                                    })?;
+                                                    self.refresh_cache.remove_prt(account_id).await;
+                                                    self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                                    request_reauth!($cred.clone());
+                                                }
                                                 Err(e) => {
                                                     error!("Failed to exchange PRT (retry): {:?}", e);
                                                     let err_msg = msal_error_to_user_message(&e);
@@ -3562,24 +3626,35 @@ impl IdProvider for HimmelblauProvider {
                 let mut reauth_hello_pin: Option<Zeroizing<String>> = None;
                 if let AuthCredHandler::ReauthPassword {
                     reauth_hello_pin: pin,
+                }
+                | AuthCredHandler::ReauthChangePassword {
+                    reauth_hello_pin: pin,
+                    ..
                 } = change_password
                 {
                     reauth_hello_pin = Some(pin.clone());
                 }
 
-                if let AuthCredHandler::ChangePassword { old_cred } = change_password {
+                let old_cred = match change_password {
+                    AuthCredHandler::ChangePassword { old_cred }
+                    | AuthCredHandler::ReauthChangePassword { old_cred, .. } => {
+                        Some(old_cred.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(old_cred) = old_cred {
                     // If the password change fails, show the provider error and
                     // prompt for another new password while keeping the old password.
                     let _ = net_down_check!(
                         self.client
                             .lock()
                             .await
-                            .handle_password_change(account_id, old_cred, &cred)
+                            .handle_password_change(account_id, &old_cred, &cred)
                             .await,
                         Ok(_) => {},
                         Err(e) => {
                             error!("Failed to change user password: {:?}", e);
-                            *cred_handler = AuthCredHandler::ChangePassword { old_cred: old_cred.to_string() };
+                            *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                             // The provider's own reason (the tenant's password policy, for one), not the generic refusal.
                             let reason = match &e {
                                 MsalError::GeneralFailure(msg) => msg.to_string(),
@@ -3666,6 +3741,15 @@ impl IdProvider for HimmelblauProvider {
                 let resp = net_down_check!(mresp,
                     Ok(resp) => resp,
                     Err(e) => {
+                        if matches!(e, MsalError::ChangePassword) && reauth_hello_pin.is_some() {
+                            *cred_handler = password_change_handler(cred, reauth_hello_pin.clone());
+                            return Ok((
+                                AuthResult::Next(AuthRequest::ChangePassword {
+                                    msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
+                                }),
+                                AuthCacheAction::None,
+                            ));
+                        }
                         // If SFA is disabled, we need to skip the SFA fallback.
                         let mtoken = if sfa_enabled {
                             // If we got an AADSTSError, then we don't want to
@@ -3786,9 +3870,7 @@ impl IdProvider for HimmelblauProvider {
                         if let MsalError::ChangePassword = e {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -3883,9 +3965,7 @@ impl IdProvider for HimmelblauProvider {
                         MsalError::ChangePassword => {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -3982,9 +4062,15 @@ impl IdProvider for HimmelblauProvider {
                     Err(e) => Err(e),
                 }
             }
-            (AuthCredHandler::MFA { .. }, PamAuthRequest::FidoUnavailable) => {
+            (
+                AuthCredHandler::MFA {
+                    ref reauth_hello_pin,
+                    ..
+                },
+                PamAuthRequest::FidoUnavailable,
+            ) => {
                 debug!("FIDO hardware unavailable on client, falling back to password");
-                *cred_handler = AuthCredHandler::None;
+                *cred_handler = fido_unavailable_handler(reauth_hello_pin.clone());
                 Ok((
                     AuthResult::Next(AuthRequest::Password {
                         prompt: None,
@@ -4014,9 +4100,7 @@ impl IdProvider for HimmelblauProvider {
                         if let MsalError::ChangePassword = e {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -5463,6 +5547,18 @@ impl HimmelblauProvider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sign_in_frequency_expiration_is_narrowly_classified() {
+        assert!(super::is_sign_in_frequency_expired(&[70043]));
+        assert!(super::is_sign_in_frequency_expired(&[
+            70043,
+            super::CONSENT_REQUIRED
+        ]));
+        assert!(!super::is_sign_in_frequency_expired(&[]));
+        assert!(!super::is_sign_in_frequency_expired(&[70044]));
+        assert!(!super::is_sign_in_frequency_expired(&[70043, 135011]));
+    }
+
     use super::{cloud_tgt_is_fresh, kerberos_credentials_end_secs, ticket_remaining_validity};
     use super::{
         enrollment_error_to_user_message, is_device_removed_error, is_mfa_required_for_enrollment,
@@ -5687,6 +5783,77 @@ mod tests {
                 _ => panic!("passwordless response must retain its MFA handler"),
             }
         }
+    }
+
+    #[test]
+    fn reauth_mfa_dispatches_and_retains_pin() {
+        for method in [
+            "AccessPass",
+            "PhoneAppOTP",
+            "PhoneAppNotification",
+            "FidoKey",
+        ] {
+            let mut flow = mfa_flow_with_method(method);
+            flow.msg = "enter code".to_string();
+            if method == "FidoKey" {
+                flow.fido_challenge = Some("challenge".to_string());
+                flow.fido_allow_list = Some(vec!["credential".to_string()]);
+            }
+            let (request, handler) =
+                super::reauth_mfa_response(flow, Zeroizing::new("123456".to_string())).unwrap();
+            match method {
+                "AccessPass" | "PhoneAppOTP" => {
+                    assert!(matches!(request, AuthRequest::Input { .. }))
+                }
+                "PhoneAppNotification" => assert!(matches!(request, AuthRequest::MFAPoll { .. })),
+                "FidoKey" => assert!(matches!(request, AuthRequest::Fido { .. })),
+                _ => unreachable!(),
+            }
+            match handler {
+                AuthCredHandler::MFA {
+                    reauth_hello_pin: Some(pin),
+                    ..
+                } => assert_eq!(pin.as_str(), "123456"),
+                _ => panic!("reauthentication PIN not retained"),
+            }
+        }
+    }
+
+    #[test]
+    fn password_change_retains_hello_pin_when_reauthenticating() {
+        let handler = super::password_change_handler(
+            "old-password".to_string(),
+            Some(Zeroizing::new("123456".to_string())),
+        );
+        match handler {
+            AuthCredHandler::ReauthChangePassword {
+                old_cred,
+                reauth_hello_pin,
+            } => {
+                assert_eq!(old_cred, "old-password");
+                assert_eq!(reauth_hello_pin.as_str(), "123456");
+            }
+            _ => panic!("reauthentication PIN not retained"),
+        }
+        assert!(matches!(
+            super::password_change_handler("old".to_string(), None),
+            AuthCredHandler::ChangePassword { .. }
+        ));
+    }
+
+    #[test]
+    fn fido_unavailable_keeps_reauth_pin_for_password_fallback() {
+        let handler = super::fido_unavailable_handler(Some(Zeroizing::new("123456".to_string())));
+        match handler {
+            AuthCredHandler::ReauthPassword { reauth_hello_pin } => {
+                assert_eq!(reauth_hello_pin.as_str(), "123456")
+            }
+            _ => panic!("reauthentication PIN not retained"),
+        }
+        assert!(matches!(
+            super::fido_unavailable_handler(None),
+            AuthCredHandler::None
+        ));
     }
 
     #[test]
