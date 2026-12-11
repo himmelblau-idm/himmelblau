@@ -156,8 +156,7 @@ struct ClientConnectionPermit {
 impl Drop for ClientConnectionPermit {
     fn drop(&mut self) {
         let mut per_uid = self.admission.per_uid_counts();
-        if let std::collections::hash_map::Entry::Occupied(mut count) =
-            per_uid.entry(self.peer_uid)
+        if let std::collections::hash_map::Entry::Occupied(mut count) = per_uid.entry(self.peer_uid)
         {
             if *count.get() == 1 {
                 count.remove();
@@ -982,10 +981,7 @@ async fn handle_client(
                     // PAM opens a fresh connection for session setup. Trust the
                     // privileged PAM caller to select the account for provisioning.
                     if !peer_may_begin_pam_session(peer_uid) {
-                        warn!(
-                            peer_uid,
-                            "Only root may provision a PAM session"
-                        );
+                        warn!(peer_uid, "Only root may provision a PAM session");
                         return ClientResponse::Error;
                     }
 
@@ -1134,8 +1130,7 @@ async fn handle_client(
                         error!(
                             "Refusing Hello PIN change for {}: uid {} is neither root \
                              nor the owner of that account",
-                            account_id,
-                            peer_uid
+                            account_id, peer_uid
                         );
                         return ClientResponse::Error;
                     }
