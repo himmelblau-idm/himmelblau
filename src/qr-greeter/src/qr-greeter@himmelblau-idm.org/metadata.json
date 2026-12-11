@@ -1,9 +1,0 @@
-{
-  "uuid": "qr-greeter@himmelblau-idm.org",
-  "name": "Himmelblau QR Greeter",
-  "description": "Shows organization browser sign-in and device authorization QR codes in GNOME.",
-  "version": 1,
-  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
-  "session-modes": ["gdm", "unlock-dialog"],
-  "donations": { "opencollective" : "himmelblau" }
-}

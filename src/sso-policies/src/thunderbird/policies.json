@@ -1,9 +1,0 @@
-{
-  "policies": {
-    "Extensions": {
-      "Install": [
-        "https://github.com/siemens/linux-entra-sso/releases/download/v1.13.0/linux_entra_sso-1.13.0.thunderbird.xpi"
-      ]
-    }
-  }
-}
