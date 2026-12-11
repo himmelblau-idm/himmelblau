@@ -1,8 +1,8 @@
 {
   "crate": "libhimmelblau",
-  "version": "0.8.48",
+  "version": "0.8.50",
   "modules": {
-    "auth": "cb1e69d192aded34ad75385b5fc1528950257840ce32c1d38a43f84159aadf61",
+    "auth": "ccbffbc6eff161d5a784e8a9e2cd0816fac8939f56d5b77ddf0caff7289e6573",
     "discovery": "82fa3b3c33b9fd96224a5cc436971e2b94cd3a61de594e30b195dd3bd05a11aa",
     "graph": "6b5a6d8e3d57560df8111e558dee48dcd13b4c777c8dff1ac0536ef1168d1420",
     "intune": "dc169d388bb6e230d26c00f68731d31c268298333647eccb5c9dd32fec8659bc",
@@ -12,155 +12,155 @@
   "requests": [
     {
       "id": "auth::acquire_token_by_username_password:POST:1",
-      "line": 2373
+      "line": 2437
     },
     {
       "id": "auth::acquire_token_by_refresh_token:POST:1",
-      "line": 2416
+      "line": 2480
     },
     {
       "id": "auth::acquire_token_by_authorization_code_pkce_flow:POST:1",
-      "line": 2803
+      "line": 2867
     },
     {
       "id": "auth::initiate_device_flow:POST:1",
-      "line": 2865
+      "line": 2929
     },
     {
       "id": "auth::initiate_personal_device_flow:POST:1",
-      "line": 2900
+      "line": 2964
     },
     {
       "id": "auth::acquire_token_by_device_flow:POST:1",
-      "line": 2946
+      "line": 3010
     },
     {
       "id": "auth::acquire_token_by_personal_device_flow:POST:1",
-      "line": 2982
+      "line": 3046
     },
     {
       "id": "auth::handle_password_change:POST:1",
-      "line": 3181
+      "line": 3245
     },
     {
       "id": "auth::handle_password_change:POST:2",
-      "line": 3221
+      "line": 3285
     },
     {
       "id": "auth::handle_password_change:POST:3",
-      "line": 3266
+      "line": 3330
     },
     {
       "id": "auth::handle_auth_config_fido_get:POST:1",
-      "line": 3381
+      "line": 3445
     },
     {
       "id": "auth::handle_auth_config_req_internal:POST:1",
-      "line": 3433
+      "line": 3497
     },
     {
       "id": "auth::request_adfs_form_internal:POST:1",
-      "line": 3544
+      "line": 3608
     },
     {
       "id": "auth::request_adfs_form_internal:GET:1",
-      "line": 3556
+      "line": 3620
     },
     {
       "id": "auth::submit_ws_fed_form_internal:POST:1",
-      "line": 3623
+      "line": 3687
     },
     {
       "id": "auth::get_one_time_code:POST:1",
-      "line": 4494
+      "line": 4558
     },
     {
       "id": "auth::get_cred_type:POST:1",
-      "line": 4554
+      "line": 4618
     },
     {
       "id": "auth::request_auth_config_internal:GET:1",
-      "line": 4632
+      "line": 4696
     },
     {
       "id": "auth::mfa_begin_auth_internal:POST:1",
-      "line": 4670
+      "line": 4734
     },
     {
       "id": "auth::await_working:POST:1",
-      "line": 4760
+      "line": 4824
     },
     {
       "id": "auth::auth_code_intercept_internal:POST:1",
-      "line": 4787
+      "line": 4851
     },
     {
       "id": "auth::request_authorization_passwordless_internal:POST:1",
-      "line": 4900
+      "line": 4964
     },
     {
       "id": "auth::exchange_authorization_code_for_access_token_internal:POST:1",
-      "line": 5004
+      "line": 5068
     },
     {
       "id": "auth::exchange_fido_assertion_for_auth_code_internal:POST:1",
-      "line": 5090
+      "line": 5154
     },
     {
       "id": "auth::acquire_token_by_mfa_flow:POST:1",
-      "line": 5421
+      "line": 5485
     },
     {
       "id": "auth::acquire_token_by_mfa_flow:GET:1",
-      "line": 5506
+      "line": 5570
     },
     {
       "id": "auth::acquire_token_by_mfa_flow:POST:2",
-      "line": 5523
+      "line": 5587
     },
     {
       "id": "auth::request_nonce_from_endpoint:POST:1",
-      "line": 6636
+      "line": 6757
     },
     {
       "id": "auth::post_p2p_certificate_request:POST:1",
-      "line": 7032
+      "line": 7154
     },
     {
       "id": "auth::acquire_user_prt_jwt:POST:1",
-      "line": 7346
+      "line": 7468
     },
     {
       "id": "auth::acquire_ssh_certificate_with_refresh_token:POST:1",
-      "line": 7435
+      "line": 7557
     },
     {
       "id": "auth::exchange_prt_for_refresh_token_jwt_bearer:POST:1",
-      "line": 7692
+      "line": 7814
     },
     {
       "id": "auth::exchange_prt_for_access_token_v3:POST:1",
-      "line": 7853
+      "line": 7975
     },
     {
       "id": "auth::exchange_prt_for_access_token_jwt_bearer:POST:1",
-      "line": 7973
+      "line": 8095
     },
     {
       "id": "auth::exchange_prt_for_prt:POST:1",
-      "line": 8075
+      "line": 8197
     },
     {
       "id": "auth::exchange_prt_for_auth_code_internal:GET:1",
-      "line": 8654
+      "line": 8776
     },
     {
       "id": "auth::exchange_auth_code_for_access_token_internal:POST:1",
-      "line": 9041
+      "line": 9163
     },
     {
-      "id": "auth::resolve_nametosid:GET:1",
-      "line": 9774
+      "id": "auth::request_sidtoname:GET:1",
+      "line": 9954
     },
     {
       "id": "discovery::new_with_discovery_url:GET:1",

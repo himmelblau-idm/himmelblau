@@ -65,6 +65,14 @@ pub enum CacheError {
     UidConflict,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UidReservation {
+    pub(crate) uid: u32,
+    pub(crate) uuid: Uuid,
+    pub(crate) spn: String,
+    pub(crate) tenant_id: Uuid,
+}
+
 pub trait CacheTxn {
     fn migrate(&mut self) -> Result<(), CacheError>;
 
@@ -275,6 +283,69 @@ impl fmt::Debug for Db {
 }
 
 impl<'a> DbTxn<'a> {
+    pub(crate) fn conflicting_uid_reservation(
+        &self,
+        account: &UserToken,
+    ) -> Result<Option<UidReservation>, CacheError> {
+        let Some(tenant_id) = account.tenant_id else {
+            return Ok(None);
+        };
+        let reservation: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT uuid, spn FROM account_uid_t WHERE uid = ?1 AND tenant_id = ?2
+                 AND spn = ?3 COLLATE NOCASE AND uuid != ?4",
+                params![
+                    account.gidnumber,
+                    tenant_id.to_string(),
+                    &account.spn,
+                    account.uuid.to_string()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| self.sqlite_error("read conflicting account UID reservation", &e))?;
+        Ok(reservation.and_then(|(uuid, spn)| {
+            Uuid::parse_str(&uuid).ok().map(|uuid| UidReservation {
+                uid: account.gidnumber,
+                uuid,
+                spn,
+                tenant_id,
+            })
+        }))
+    }
+
+    pub(crate) fn remove_stale_uid_reservation(
+        &mut self,
+        account: &UserToken,
+        verified: &UidReservation,
+    ) -> Result<(), CacheError> {
+        if self.conflicting_uid_reservation(account)?.as_ref() != Some(verified) {
+            // A concurrent login may already have installed this identity.
+            return if self.uid_conflicts(account, false)? {
+                Err(CacheError::UidConflict)
+            } else {
+                Ok(())
+            };
+        }
+
+        self.conn
+            .execute("DELETE FROM account_uid_t WHERE uid = ?1", [verified.uid])
+            .map_err(|e| self.sqlite_error("delete stale account UID reservation", &e))?;
+        let cached_at_uid = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM account_t WHERE uuid = ?1 AND gidnumber = ?2)",
+                params![verified.uuid.to_string(), verified.uid],
+                |row| row.get(0),
+            )
+            .map_err(|e| self.sqlite_error("find stale cached account", &e))?;
+        if cached_at_uid {
+            self.delete_account(verified.uuid)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn uid_conflicts(
         &self,
         account: &UserToken,
@@ -1302,6 +1373,13 @@ impl<'a> Drop for DbTxn<'a> {
 }
 
 impl DbReadTxn<'_> {
+    pub(crate) fn conflicting_uid_reservation(
+        &self,
+        account: &UserToken,
+    ) -> Result<Option<UidReservation>, CacheError> {
+        self.txn.conflicting_uid_reservation(account)
+    }
+
     pub(crate) fn uid_conflicts(&self, account: &UserToken) -> Result<bool, CacheError> {
         self.txn.uid_conflicts(account, false)
     }
@@ -1496,6 +1574,43 @@ mod tests {
         }
         dbtxn.update_account(&owner, 300).unwrap();
         dbtxn.commit().unwrap();
+    }
+
+    #[tokio::test]
+    async fn verified_uid_repair_preserves_a_changed_reservation() {
+        let file = TestDbFile::new();
+        let db = setup_file_db(&file).await;
+        let mut account = test_account();
+        account.uuid = uuid::Uuid::new_v4();
+        let verified = db
+            .read()
+            .await
+            .conflicting_uid_reservation(&account)
+            .unwrap()
+            .unwrap();
+
+        let replacement = uuid::Uuid::new_v4();
+        let txn = db.write().await;
+        txn.conn
+            .execute(
+                "UPDATE account_uid_t SET uuid = ?1 WHERE uid = ?2",
+                params![replacement.to_string(), account.gidnumber],
+            )
+            .unwrap();
+        txn.commit().unwrap();
+
+        let mut txn = db.write().await;
+        assert!(matches!(
+            txn.remove_stale_uid_reservation(&account, &verified),
+            Err(CacheError::UidConflict)
+        ));
+        assert_eq!(
+            txn.conflicting_uid_reservation(&account)
+                .unwrap()
+                .unwrap()
+                .uuid,
+            replacement
+        );
     }
 
     #[tokio::test]

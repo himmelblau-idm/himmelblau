@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::config::InitgroupsMode;
 use crate::constants::SERVER_CONFIG_PATH;
-use crate::db::{Cache, CacheError, CacheTxn, Db};
+use crate::db::{Cache, CacheError, CacheTxn, Db, UidReservation};
 use crate::idprovider::interface::{
     AuthCacheAction,
     AuthCredHandler,
@@ -240,7 +240,7 @@ mod tests {
         private.gidnumber = 2201;
         token.groups.push(private);
         resolver
-            .set_cache_usertoken(&mut token, false)
+            .set_cache_usertoken(&mut token, false, None)
             .await
             .unwrap();
         assert!(resolver.get_nssgroup_gid(1000).await.unwrap().is_some());
@@ -274,6 +274,8 @@ mod tests {
         user_get_release: Notify,
         user_get_goes_offline: AtomicBool,
         auth_token: RwLock<UserToken>,
+        stale_uid_owner: AtomicBool,
+        stale_uid_owner_calls: AtomicUsize,
     }
 
     impl OfflineFallbackProvider {
@@ -296,6 +298,8 @@ mod tests {
                 user_get_release: Notify::new(),
                 user_get_goes_offline: AtomicBool::new(false),
                 auth_token: RwLock::new(test_token()),
+                stale_uid_owner: AtomicBool::new(false),
+                stale_uid_owner_calls: AtomicUsize::new(0),
             }
         }
 
@@ -313,6 +317,21 @@ mod tests {
 
     #[async_trait]
     impl IdProvider for OfflineFallbackProvider {
+        async fn is_stale_uid_owner(
+            &self,
+            upn: &str,
+            reserved_uuid: uuid::Uuid,
+            authenticated_uuid: uuid::Uuid,
+            _tpm: &mut tpm::provider::BoxedDynTpm,
+            _machine_key: &tpm::structures::StorageKey,
+        ) -> bool {
+            self.stale_uid_owner_calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(upn, test_token().spn);
+            assert_eq!(reserved_uuid, test_token().uuid);
+            assert_eq!(authenticated_uuid, self.auth_token().uuid);
+            self.stale_uid_owner.load(Ordering::Relaxed)
+        }
+
         async fn check_online(
             &self,
             _tpm: &mut tpm::provider::BoxedDynTpm,
@@ -441,7 +460,10 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
             _shutdown_rx: &broadcast::Receiver<()>,
         ) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
-            if matches!(self.user_get_error.load(Ordering::Acquire), 3..=5 | 7 | 9) {
+            if matches!(
+                self.user_get_error.load(Ordering::Acquire),
+                3..=5 | 7 | 9 | 10
+            ) {
                 return Ok((
                     AuthRequest::Password {
                         prompt: None,
@@ -469,12 +491,17 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
             _shutdown_rx: &broadcast::Receiver<()>,
         ) -> Result<(AuthResult, AuthCacheAction), IdpError> {
-            if self.user_get_error.load(Ordering::Acquire) == 5 {
+            let mode = self.user_get_error.load(Ordering::Acquire);
+            if matches!(mode, 5 | 10) {
                 return Ok((
                     AuthResult::Success {
                         token: self.auth_token(),
                     },
-                    AuthCacheAction::None,
+                    if mode == 10 {
+                        AuthCacheAction::CachedIdentity
+                    } else {
+                        AuthCacheAction::None
+                    },
                 ));
             }
             if self.user_get_error.load(Ordering::Acquire) == 3 {
@@ -721,6 +748,105 @@ mod tests {
         let resolver =
             setup_resolver_with_db(db, 0, InitgroupsMode::Named, Vec::new(), test_token()).await;
         (resolver, conn)
+    }
+
+    #[tokio::test]
+    async fn online_sign_in_repairs_only_verified_stale_uid_reservations() {
+        for (case, verification_calls) in [
+            ("verified", 1),
+            ("lookup declined", 1),
+            ("failed write", 1),
+            ("different tenant", 0),
+            ("missing tenant", 0),
+            ("different UPN", 0),
+            ("cached authentication", 0),
+        ] {
+            let (resolver, sql) = setup_sql_resolver().await;
+            let old = test_token();
+            sql.execute_batch(
+                "DROP TABLE account_uid_t;
+                 UPDATE db_version_t SET version = 2 WHERE id = 'main';",
+            )
+            .unwrap();
+            let mut txn = resolver.db.write().await;
+            txn.migrate().unwrap();
+            txn.commit().unwrap();
+
+            let mut authenticated = old.clone();
+            authenticated.uuid = uuid::Uuid::new_v4();
+            authenticated.spn.make_ascii_uppercase();
+            match case {
+                "different tenant" => authenticated.tenant_id = Some(uuid::Uuid::new_v4()),
+                "missing tenant" => authenticated.tenant_id = None,
+                "different UPN" => authenticated.spn = "other@example.com".to_string(),
+                "failed write" => sql
+                    .execute_batch(
+                        "CREATE TRIGGER reject_account_insert BEFORE INSERT ON account_t
+                         BEGIN SELECT RAISE(ABORT, 'test insert failure'); END;",
+                    )
+                    .unwrap(),
+                _ => {}
+            }
+            *resolver.client.auth_token.write().unwrap() = authenticated.clone();
+            resolver
+                .client
+                .stale_uid_owner
+                .store(case != "lookup declined", Ordering::Relaxed);
+            resolver.client.user_get_error.store(
+                if case == "cached authentication" {
+                    10
+                } else {
+                    5
+                },
+                Ordering::Relaxed,
+            );
+
+            let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+            let (mut session, _) = resolver
+                .pam_account_authenticate_init(&old.spn, "sshd", false, false, shutdown_rx)
+                .await
+                .unwrap();
+            let result = resolver
+                .pam_account_authenticate_step(
+                    &mut session,
+                    PamAuthRequest::Password {
+                        cred: "secret".into(),
+                    },
+                )
+                .await;
+            match case {
+                "verified" => assert!(matches!(result, Ok(PamAuthResponse::Success))),
+                "failed write" => assert!(result.is_err()),
+                _ => assert!(matches!(result, Ok(PamAuthResponse::Denied(message))
+                    if message == "Account UID belongs to another identity.")),
+            }
+            assert_eq!(
+                resolver
+                    .client
+                    .stale_uid_owner_calls
+                    .load(Ordering::Relaxed),
+                verification_calls,
+                "{case}"
+            );
+
+            let expected_uuid = if case == "verified" {
+                authenticated.uuid
+            } else {
+                old.uuid
+            };
+            let reserved_uuid: String = sql
+                .query_row(
+                    "SELECT uuid FROM account_uid_t WHERE uid = ?1",
+                    [old.gidnumber],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(reserved_uuid, expected_uuid.to_string(), "{case}");
+            let accounts = resolver.get_cached_usertokens().await.unwrap();
+            assert_eq!(accounts.len(), 1, "{case}");
+            assert_eq!(accounts[0].uuid, expected_uuid, "{case}");
+            assert_eq!(accounts[0].gidnumber, old.gidnumber, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -1740,7 +1866,7 @@ mod tests {
             .unwrap();
         let mut token = test_token();
         resolver
-            .set_cache_usertoken(&mut token, false)
+            .set_cache_usertoken(&mut token, false, None)
             .await
             .unwrap();
         assert!(resolver
@@ -1835,7 +1961,7 @@ mod tests {
             .await
             .unwrap();
         resolver
-            .set_cache_usertoken(&mut token, true)
+            .set_cache_usertoken(&mut token, true, None)
             .await
             .unwrap();
         // Another authentication can save its verifier between this login's
@@ -2296,14 +2422,14 @@ mod tests {
         newer.gidnumber += 1;
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut newer, 2, None)
+                .set_cache_usertoken_guarded(&mut newer, 2, None, None)
                 .await
                 .unwrap(),
             CacheUpdateResult::Updated
         );
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut test_token(), 1, None)
+                .set_cache_usertoken_guarded(&mut test_token(), 1, None, None)
                 .await
                 .unwrap(),
             CacheUpdateResult::IdentityChanged
@@ -2324,14 +2450,14 @@ mod tests {
         unrelated.gidnumber += 1;
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut unrelated, 2, Some("other-secret"))
+                .set_cache_usertoken_guarded(&mut unrelated, 2, Some("other-secret"), None)
                 .await
                 .unwrap(),
             CacheUpdateResult::Updated
         );
         assert_eq!(
             resolver
-                .set_cache_usertoken_guarded(&mut test_token(), 1, Some("original-secret"))
+                .set_cache_usertoken_guarded(&mut test_token(), 1, Some("original-secret"), None)
                 .await
                 .unwrap(),
             CacheUpdateResult::Updated
@@ -2403,7 +2529,7 @@ mod tests {
         fresh_token.spn = "freshuser@example.com".to_string();
         fresh_token.gidnumber += 1;
         resolver
-            .set_cache_usertoken(&mut fresh_token, false)
+            .set_cache_usertoken(&mut fresh_token, false, None)
             .await
             .unwrap();
         for users in [
@@ -2484,7 +2610,7 @@ mod tests {
                     .await;
             cached.groups.clear();
             resolver
-                .set_cache_usertoken(&mut cached, false)
+                .set_cache_usertoken(&mut cached, false, None)
                 .await
                 .unwrap();
             resolver
@@ -2523,7 +2649,7 @@ mod tests {
         let mut cached = test_token();
         cached.groups.clear();
         resolver
-            .set_cache_usertoken(&mut cached, false)
+            .set_cache_usertoken(&mut cached, false, None)
             .await
             .unwrap();
         resolver.client.user_get_error.store(6, Ordering::Release);
@@ -2610,7 +2736,7 @@ mod tests {
                             current.gidnumber += 1;
                         }
                         resolver
-                            .set_cache_usertoken(&mut current, false)
+                            .set_cache_usertoken(&mut current, false, None)
                             .await
                             .unwrap();
                     }
@@ -3434,6 +3560,7 @@ where
         token: &mut UserToken,
         generation: u64,
         password: Option<&str>,
+        stale_reservation: Option<&UidReservation>,
     ) -> ResolverResult<CacheUpdateResult> {
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
@@ -3494,7 +3621,10 @@ where
             };
             *token = current;
         }
-        match self.set_cache_usertoken(token, password.is_some()).await {
+        match self
+            .set_cache_usertoken(token, password.is_some(), stale_reservation)
+            .await
+        {
             Ok(()) => {}
             Err(CacheError::UidConflict) => return Ok(CacheUpdateResult::UidConflict),
             Err(_) => return Err(ResolverError),
@@ -3536,6 +3666,7 @@ where
         &self,
         token: &mut UserToken,
         clear_password: bool,
+        stale_reservation: Option<&UidReservation>,
     ) -> Result<(), CacheError> {
         // Set an expiry
         let ex_time = SystemTime::now() + Duration::from_secs(self.timeout_seconds);
@@ -3579,6 +3710,9 @@ where
         }
 
         let mut dbtxn = self.db.write().await;
+        if let Some(reservation) = stale_reservation {
+            dbtxn.remove_stale_uid_reservation(token, reservation)?;
+        }
         let clear_password = clear_password
             || dbtxn
                 .get_account(&Id::Name(token.uuid.hyphenated().to_string()))?
@@ -3702,7 +3836,7 @@ where
         match user_get_result {
             Ok(UserTokenState::Update(mut n_tok)) => {
                 match self
-                    .set_cache_usertoken_guarded(&mut n_tok, generation, None)
+                    .set_cache_usertoken_guarded(&mut n_tok, generation, None, None)
                     .await?
                 {
                     CacheUpdateResult::Updated => Ok(Some((n_tok, true))),
@@ -4593,6 +4727,7 @@ where
             _ => self.get_cachestate(None).await,
         };
 
+        let mut online_auth_success = false;
         let maybe_err = match (&mut *auth_session, state) {
             (
                 &mut AuthSession::InProgress {
@@ -4664,11 +4799,16 @@ where
                 ) {
                     *identity_staged = true;
                 }
+                online_auth_success = matches!(
+                    &maybe_cache_action,
+                    Ok((AuthResult::Success { .. }, action))
+                        if !matches!(action, AuthCacheAction::CachedIdentity)
+                );
                 drop(hsm_lock);
                 dbtxn.commit().map_err(|_| ())?;
 
                 match maybe_cache_action {
-                    Ok((res, AuthCacheAction::None)) => Ok(res),
+                    Ok((res, AuthCacheAction::None | AuthCacheAction::CachedIdentity)) => Ok(res),
                     Ok((
                         AuthResult::Success { token },
                         AuthCacheAction::PasswordHashUpdate { cred },
@@ -4889,9 +5029,39 @@ where
                         ),
                         _ => return Err(ResolverError),
                     };
-                    let result = self
-                        .set_cache_usertoken_guarded(&mut token, generation, pending_password)
+                    let mut result = self
+                        .set_cache_usertoken_guarded(&mut token, generation, pending_password, None)
                         .await?;
+                    if online_auth_success && matches!(result, CacheUpdateResult::UidConflict) {
+                        let reservation = self
+                            .db
+                            .read()
+                            .await
+                            .conflicting_uid_reservation(&token)
+                            .map_err(|_| ResolverError)?;
+                        if let Some(reservation) = reservation {
+                            let stale = self
+                                .client
+                                .is_stale_uid_owner(
+                                    &reservation.spn,
+                                    reservation.uuid,
+                                    token.uuid,
+                                    self.hsm.lock().await.deref_mut(),
+                                    &self.machine_key,
+                                )
+                                .await;
+                            if stale {
+                                result = self
+                                    .set_cache_usertoken_guarded(
+                                        &mut token,
+                                        generation,
+                                        pending_password,
+                                        Some(&reservation),
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
                     let denial = match result {
                         CacheUpdateResult::UidConflict => {
                             Some("Account UID belongs to another identity.")

@@ -452,8 +452,8 @@ user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
 
 [[publisher.libhimmelblau]]
-version = "0.8.48"
-when = "2026-12-02"
+version = "0.8.50"
+when = "2026-12-10"
 user-id = 247655
 user-login = "dmulder"
 user-name = "David Mulder"

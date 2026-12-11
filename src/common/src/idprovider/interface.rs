@@ -287,7 +287,11 @@ pub enum AuthResult {
 
 pub enum AuthCacheAction {
     None,
-    PasswordHashUpdate { cred: String },
+    /// The online provider step used a cached identity for local authentication.
+    CachedIdentity,
+    PasswordHashUpdate {
+        cred: String,
+    },
 }
 
 #[async_trait]
@@ -302,6 +306,17 @@ pub trait IdProvider {
     }
 
     async fn check_online(&self, _tpm: &mut tpm::provider::BoxedDynTpm, _now: SystemTime) -> bool;
+
+    async fn is_stale_uid_owner(
+        &self,
+        _upn: &str,
+        _reserved_uuid: Uuid,
+        _authenticated_uuid: Uuid,
+        _tpm: &mut tpm::provider::BoxedDynTpm,
+        _machine_key: &tpm::structures::StorageKey,
+    ) -> bool {
+        false
+    }
 
     /// Like `check_online`, but needs no HSM and re-verifies an `Online` state, which
     /// can be stale after resume. Providers without a probe report true.

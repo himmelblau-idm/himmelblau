@@ -102,6 +102,16 @@ pub struct AadSid {
     sub_auths: [u32; 15],
 }
 
+impl fmt::Display for AadSid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "S-{}-{}", self.sid_rev_num, self.id_auth)?;
+        for sub_auth in &self.sub_auths[..self.num_auths as usize] {
+            write!(f, "-{sub_auth}")?;
+        }
+        Ok(())
+    }
+}
+
 impl AadSid {
     pub fn from_sid_str(sid_str: &str) -> Result<Self, IdmapError> {
         let parts: Vec<&str> = sid_str.trim().split('-').collect();
@@ -626,6 +636,7 @@ mod tests {
             let parsed_sid = AadSid::from_sid_str(sid_str)?;
 
             assert_eq!(object_sid, parsed_sid);
+            assert_eq!(object_sid.to_string(), sid_str);
             assert_eq!(object_sid.rid()?, expected_rid);
         }
 

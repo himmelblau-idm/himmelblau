@@ -234,6 +234,24 @@ fn account_domain<'a>(id: &'a Id, old_token: Option<&'a UserToken>) -> Option<&'
 
 #[async_trait]
 impl IdProvider for IdProviderProxy {
+    async fn is_stale_uid_owner(
+        &self,
+        upn: &str,
+        reserved_uuid: uuid::Uuid,
+        authenticated_uuid: uuid::Uuid,
+        tpm: &mut tpm::provider::BoxedDynTpm,
+        machine_key: &tpm::structures::StorageKey,
+    ) -> bool {
+        match self.provider.as_ref() {
+            Providers::Himmelblau(provider) => {
+                provider
+                    .is_stale_uid_owner(upn, reserved_uuid, authenticated_uuid, tpm, machine_key)
+                    .await
+            }
+            Providers::Oidc(_) => false,
+        }
+    }
+
     async fn offline_break_glass(&self, ttl: Option<u64>) -> Result<(), IdpError> {
         match self.provider.as_ref() {
             Providers::Oidc(provider) => provider.offline_break_glass(ttl).await,
