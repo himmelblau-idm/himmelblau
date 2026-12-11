@@ -11,6 +11,7 @@
 use std::convert::TryFrom;
 use std::fmt;
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::idprovider::interface::{GroupToken, Id, UserToken};
@@ -143,13 +144,15 @@ pub struct Db {
     conn: Mutex<Connection>,
     // Lookups read committed data here rather than wait for a write transaction.
     read_conn: Option<Mutex<Connection>>,
-    crypto_policy: CryptoPolicy,
+    // Calibrated on first use. Calibration takes several seconds on some
+    // machines and should not delay daemon startup.
+    crypto_policy: Arc<LazyLock<CryptoPolicy>>,
 }
 
 pub struct DbTxn<'a> {
     conn: MutexGuard<'a, Connection>,
     committed: bool,
-    crypto_policy: &'a CryptoPolicy,
+    crypto_policy: &'a LazyLock<CryptoPolicy>,
 }
 
 pub struct DbReadTxn<'a> {
@@ -167,14 +170,32 @@ impl Db {
     fn from_connection(conn: Connection, read_conn: Option<Connection>) -> Self {
         // We only build a single thread. If we need more than one, we'll
         // need to re-do this to account for path = "" for debug.
-        let crypto_policy = CryptoPolicy::time_target(Duration::from_millis(250));
-
-        trace!("Configured {:?}", crypto_policy);
+        fn calibrate() -> CryptoPolicy {
+            let crypto_policy = CryptoPolicy::time_target(Duration::from_millis(250));
+            trace!("Configured {:?}", crypto_policy);
+            crypto_policy
+        }
+        let crypto_policy = Arc::new(LazyLock::new(calibrate as fn() -> CryptoPolicy));
 
         Db {
             conn: Mutex::new(conn),
             read_conn: read_conn.map(Mutex::new),
             crypto_policy,
+        }
+    }
+
+    /// Calibrate the password hashing policy on a background thread, so it is
+    /// usually ready before the first credential is cached, without blocking
+    /// the caller. Short-lived tools can skip this and calibrate on first use.
+    pub fn prepare_crypto_policy_in_background(&self) {
+        let crypto_policy = Arc::clone(&self.crypto_policy);
+        if let Err(e) = std::thread::Builder::new()
+            .name("crypto-policy".to_string())
+            .spawn(move || {
+                LazyLock::force(&crypto_policy);
+            })
+        {
+            warn!(err = ?e, "Unable to calibrate the crypto policy in the background");
         }
     }
 
@@ -300,7 +321,7 @@ impl<'a> DbTxn<'a> {
             .map_err(|e| self.sqlite_error("check account UID ownership", &e))
     }
 
-    fn new(conn: MutexGuard<'a, Connection>, crypto_policy: &'a CryptoPolicy) -> Self {
+    fn new(conn: MutexGuard<'a, Connection>, crypto_policy: &'a LazyLock<CryptoPolicy>) -> Self {
         // Start the transaction
         // trace!("Starting db WR txn ...");
         #[allow(clippy::expect_used)]
@@ -1065,12 +1086,16 @@ impl<'a> CacheTxn for DbTxn<'a> {
     ) -> Result<(), CacheError> {
         let tpm_ctx: &mut dyn TpmHmacS256 = &mut **tpm;
 
-        let pw = Password::new_argon2id_hsm(self.crypto_policy, cred, tpm_ctx, hmac_key).map_err(
-            |e| {
-                error!("password error -> {:?}", e);
-                CacheError::Cryptography
-            },
-        )?;
+        let pw = Password::new_argon2id_hsm(
+            LazyLock::force(self.crypto_policy),
+            cred,
+            tpm_ctx,
+            hmac_key,
+        )
+        .map_err(|e| {
+            error!("password error -> {:?}", e);
+            CacheError::Cryptography
+        })?;
 
         let dbpw = pw.to_dbpasswordv1();
         let data = serde_json::to_vec(&dbpw).map_err(|e| {

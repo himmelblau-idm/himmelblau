@@ -2141,7 +2141,10 @@ async fn main() -> ExitCode {
 
             // Create the database
             let db = match Db::new(&cfg.get_db_path()) {
-                Ok(db) => db,
+                Ok(db) => {
+                    db.prepare_crypto_policy_in_background();
+                    db
+                }
                 Err(_e) => {
                     error!("Failed to create database");
                     return ExitCode::FAILURE
