@@ -243,6 +243,8 @@ Restart=on-failure
 RestartSec=500ms
 WatchdogSec=120s
 FileDescriptorStoreMax=1
+LimitNOFILE=4096
+TasksMax=512
 {fd_store_preserve}
 
 # Implied by dynamic user.
@@ -480,7 +482,7 @@ WantedBy=timers.target
             "Himmelblau Authentication Daemon Socket",
             "/run/himmelblaud/socket",
             "himmelblaud",
-            extra="SocketMode=0666\n",
+            extra="SocketMode=0666\nBacklog=128\n",
         )
         write_socket(
             "himmelblaud-tasks.socket",
