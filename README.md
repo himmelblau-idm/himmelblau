@@ -384,8 +384,10 @@ environment. Google Chrome's Debian package is supported on Ubuntu.
 At the login screen, select or enter a cloud account. The greeter opens the
 organization's sign-in page and shows its current origin. The identity
 provider controls which authentication methods appear, including USB security
-keys and phone passkeys. If the browser is unavailable or the user chooses
-**Use a device code**, the usual device authorization flow is available.
+keys and phone passkeys. **Use a device code** opens the verification page in
+the same greeter dialog and shows the short code above it. **Use another
+device** returns to the QR code, URL, and short code. That fallback is also
+available when the browser is unavailable.
 Established Hello PINs still take priority when eligible.
 
 For generic OIDC, register `oidc_redirect_uri` on the public client identified

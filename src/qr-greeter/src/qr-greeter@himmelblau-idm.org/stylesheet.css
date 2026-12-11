@@ -48,3 +48,9 @@
 .himmelblau-browser-origin {
     padding-bottom: 8px;
 }
+
+.himmelblau-browser-code {
+    padding-bottom: 8px;
+    font-size: 14pt;
+    font-weight: bold;
+}

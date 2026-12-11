@@ -2,7 +2,7 @@
 
 use crate::{chromium::Browser, display::Display};
 use greeter_browser::transport::{
-    peer_uid, read_message, receive_greeter, send_message, BrowserResult, Start,
+    peer_uid, read_message, receive_greeter, send_message, BrowserPage, BrowserResult, Start,
 };
 use greeter_browser::TIMEOUT;
 use std::io::{self, Read, Write};
@@ -69,6 +69,19 @@ fn drive(
         .ok_or_else(|| io::Error::other("private browser home is missing"))?;
     let mut display = Display::open()?;
     let mut browser = Browser::launch(&home)?;
+    greeter.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let can_switch = match &start.challenge {
+        BrowserPage::Authorization(_) => true,
+        BrowserPage::DeviceCode(code) => {
+            if !code.validate() {
+                return Ok(BrowserResult::Unavailable);
+            }
+            let length = (code.user_code.len() as u32) | (1 << 30);
+            greeter.write_all(&length.to_be_bytes())?;
+            greeter.write_all(code.user_code.as_bytes())?;
+            false
+        }
+    };
     let (callback_tx, callback_rx) = mpsc::channel();
     let origin_update = Arc::new(Mutex::new(None));
     let latest_origin = Arc::clone(&origin_update);
@@ -92,7 +105,6 @@ fn drive(
             }
         }
     });
-    greeter.set_write_timeout(Some(Duration::from_secs(2)))?;
     let frame_interval = Duration::from_millis(67);
     let mut next_frame = Instant::now();
     let expires = next_frame + TIMEOUT;
@@ -129,6 +141,7 @@ fn drive(
             next_frame = now + frame_interval;
         }
         match input_rx.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
+            Ok([3, 0, 0, 0, 0, 0, 0, 0]) if can_switch => return Ok(BrowserResult::DeviceCode),
             Ok(message) => display.input(message)?,
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(BrowserResult::Unavailable),

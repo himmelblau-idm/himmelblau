@@ -765,6 +765,7 @@ fn auth_request_from_orchestrator_inputs(
         );
         return AuthRequest::MFAPoll {
             enrollment: None,
+            device_code: None,
             msg: input
                 .prompt
                 .clone()
@@ -777,6 +778,7 @@ fn auth_request_from_orchestrator_inputs(
     debug!("No explicit orchestrator input matched; defaulting to MFAPoll waiting prompt");
     AuthRequest::MFAPoll {
         enrollment: None,
+        device_code: None,
         msg: tr("Waiting for browser authentication to complete..."),
         polling_interval: poll_interval_secs,
         show_push_hint: false,
@@ -1482,6 +1484,7 @@ mod tests {
                 msg,
                 polling_interval,
                 show_push_hint,
+                ..
             } => {
                 assert_eq!(msg, "Approve in app");
                 assert_eq!(polling_interval, 5);
@@ -2799,6 +2802,10 @@ impl OidcProvider {
         Ok((
             AuthRequest::MFAPoll {
                 enrollment: None,
+                device_code: Some(greeter_browser::DeviceCode {
+                    verification_uri: device_flow.verification_uri().to_string(),
+                    user_code: device_flow.user_code().secret().to_string(),
+                }),
                 msg: flow.msg.clone(),
                 polling_interval: polling_interval / 1000,
                 show_push_hint: false,

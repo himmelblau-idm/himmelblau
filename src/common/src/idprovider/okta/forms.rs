@@ -689,6 +689,7 @@ impl Form {
                 self.prompt = Some(Prompt::Submit);
                 return Ok(Next::Prompt(AuthRequest::MFAPoll {
                     enrollment: None,
+                    device_code: None,
                     msg: format!(
                         "{}\n{}",
                         instructions(flow),

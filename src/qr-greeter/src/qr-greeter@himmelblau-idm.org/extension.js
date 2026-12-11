@@ -13,6 +13,8 @@ import { enrollmentQr, paintEnrollmentQr, bindEnrollmentQrLifetime } from './enr
 import { showBrowser, closeBrowser } from './browser.js';
 
 const BROWSER_PREFIX = '[GDM_BROWSER] ';
+const DEVICE_CODE_BROWSER_PREFIX = '[GDM_BROWSER_DEVICE_CODE] ';
+const CLOSE_BROWSER_MESSAGE = '[GDM_BROWSER_CLOSE]';
 const GdmAuthPrompt = AuthPromptModule.AuthPrompt;
 const shellMajorVersion = Number.parseInt(Config.PACKAGE_VERSION, 10);
 
@@ -204,6 +206,14 @@ export default class QrGreeterExtension extends Extension {
         GdmAuthPrompt.prototype.setMessage = function(message, styleClass) {
             if (message?.startsWith(BROWSER_PREFIX)) {
                 showBrowser(this, message.slice(BROWSER_PREFIX.length));
+                return;
+            }
+            if (message?.startsWith(DEVICE_CODE_BROWSER_PREFIX)) {
+                showBrowser(this, message.slice(DEVICE_CODE_BROWSER_PREFIX.length), true);
+                return;
+            }
+            if (message === CLOSE_BROWSER_MESSAGE) {
+                closeBrowser(this);
                 return;
             }
             // Messages may be batched with \n to avoid GDM per-message delay.

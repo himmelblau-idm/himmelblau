@@ -197,6 +197,7 @@ pub enum AuthRequest {
     },
     MFAPoll {
         enrollment: Option<crate::unix_proto::EnrollmentPresentation>,
+        device_code: Option<greeter_browser::DeviceCode>,
         /// Message to display to the user.
         msg: String,
         /// Interval in seconds between poll attempts.
@@ -261,11 +262,13 @@ impl Into<PamAuthResponse> for AuthRequest {
             AuthRequest::HelloTOTP { msg } => PamAuthResponse::HelloTOTP { msg },
             AuthRequest::MFAPoll {
                 enrollment,
+                device_code,
                 msg,
                 polling_interval,
                 show_push_hint,
             } => PamAuthResponse::MFAPoll {
                 enrollment,
+                device_code,
                 msg,
                 polling_interval,
                 show_push_hint,

@@ -174,6 +174,7 @@ fn passwordless_mfa_response(
             Ok((
                 AuthRequest::MFAPoll {
                     enrollment: None,
+                    device_code: None,
                     msg,
                     // Kanidm pam expects a polling_interval in
                     // seconds, not milliseconds.
@@ -438,16 +439,21 @@ impl HimmelblauProvider {
         if is_remote_service {
             auth_options.push(AuthOption::RemoteSession);
         }
-        let flow: MFAAuthContinue = self
+        let authorization = self
             .client
             .lock()
             .await
             .initiate_device_flow_for_device_enrollment(&auth_options)
-            .await?
-            .into();
+            .await?;
+        let device_code = greeter_browser::DeviceCode {
+            verification_uri: authorization.verification_uri.clone(),
+            user_code: authorization.user_code.clone(),
+        };
+        let flow: MFAAuthContinue = authorization.into();
         Ok((
             AuthRequest::MFAPoll {
                 enrollment: None,
+                device_code: Some(device_code),
                 msg: flow.msg.clone(),
                 polling_interval: flow.polling_interval.unwrap_or(5000) / 1000,
                 show_push_hint: false,
@@ -2181,6 +2187,7 @@ impl IdProvider for HimmelblauProvider {
                     debug!("Session expired, initiating MFA re-authentication with existing Hello key.");
                     return Ok((
                         AuthResult::Next(AuthRequest::MFAPoll {enrollment: None,
+                            device_code: None,
                             msg,
                             // Kanidm pam expects a polling_interval in
                             // seconds, not milliseconds.
@@ -3083,6 +3090,7 @@ impl IdProvider for HimmelblauProvider {
                         };
                         return Ok((
                             AuthResult::Next(AuthRequest::MFAPoll {enrollment: None,
+                                device_code: None,
                                 msg,
                                 // Kanidm pam expects a polling_interval in
                                 // seconds, not milliseconds.
@@ -5690,6 +5698,7 @@ mod tests {
                         msg,
                         polling_interval,
                         show_push_hint,
+                        ..
                     },
                 ) => {
                     assert!(enrollment.is_none());
