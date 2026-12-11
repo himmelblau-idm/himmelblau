@@ -13,10 +13,45 @@ from unittest.mock import patch
 from auth_smoke_matrix import SCENARIOS
 from auth_smoke_assertions import (assert_authenticator_retry_witnesses, assert_authorization_callback,
                                    assert_factor_witnesses, assert_rejection_witnesses)
-from auth_smoke_protocol import Daemon, assertion, totp_code, notification_reply
+from auth_smoke_protocol import Daemon, assertion, totp_code, notification_reply, read_request_records
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_request_snapshot_requires_complete_records_and_rejects_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'requests.jsonl'
+            self.assertEqual(read_request_records(path), [])
+            first = b'{"status":200}\n'
+            second = '{"method":"caf\u00e9"}'.encode()
+            # Exercise every possible split, including inside a UTF-8 codepoint
+            # and after the closing brace but before the commit newline.
+            for split in range(len(second) + 1):
+                with self.subTest(split=split), path.open('wb') as writer:
+                    writer.write(first + second[:split]); writer.flush()
+                    self.assertEqual(read_request_records(path), [{'status': 200}])
+                    writer.write(second[split:] + b'\n'); writer.flush()
+                    self.assertEqual(read_request_records(path),
+                                     [{'status': 200}, {'method': 'caf\u00e9'}])
+            path.write_bytes(first + b'{"malformed":}\n')
+            with self.assertRaises(json.JSONDecodeError):
+                read_request_records(path)
+            path.write_bytes(first + b'  \n')
+            with self.assertRaises(json.JSONDecodeError):
+                read_request_records(path)
+
+    def test_request_snapshot_splits_only_at_lf_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'requests.jsonl'
+            for malformed in (b'not-json\r{"status":200}\n', b'  \r\r\n'):
+                with self.subTest(malformed=malformed):
+                    path.write_bytes(malformed)
+                    with self.assertRaises(json.JSONDecodeError):
+                        read_request_records(path)
+            path.write_bytes(b'\n\r\n{"status":200}\r\nnot-json\r')
+            self.assertEqual(read_request_records(path), [{'status': 200}])
+            path.write_bytes(b'{"status":200}\nnot-json\r{"next":1}')
+            self.assertEqual(read_request_records(path), [{'status': 200}])
+
     def test_totp_independent_rfc6238_sha1_vectors(self):
         for now, expected in ((59, '287082'), (1111111109, '081804'),
                               (1111111111, '050471'), (1234567890, '005924'),

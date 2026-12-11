@@ -16,6 +16,18 @@ import struct
 import subprocess
 import time
 
+
+def read_request_records(path):
+    """Read committed JSONL records while the fake server appends a new one."""
+    if not path.exists():
+        return []
+    # Newline is the record boundary. The writer may be in the middle of a
+    # JSON token or UTF-8 character; never parse that uncommitted suffix.
+    # Malformed completed records must still fail the smoke test.
+    return [json.loads(line) for line in path.read_bytes().split(b'\n')[:-1]
+            if line not in (b'', b'\r')]
+
+
 PASSWORD = 'Smoke-test-password-42!'
 TOTP_SECRET = b'12345678901234567890'
 # unix_user_online_auth_step defaults to 180 polls when the SDK advertises

@@ -30,7 +30,7 @@ from auth_smoke_assertions import (
     assert_new_events, assert_pam_result, assert_rejection_witnesses, assert_startup_failure,
 )
 from auth_smoke_matrix import SCENARIOS, failure_diagnostic
-from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification
+from auth_smoke_protocol import PASSWORD, totp, daemon_login, acknowledge_notification, read_request_records
 
 PIN = "58294716"
 PAM_SERVICE = "himmelblau-ci"
@@ -52,7 +52,7 @@ def events():
 
 def requests():
     path = Path('/run/fake-entra/requests.jsonl')
-    return [json.loads(line) for line in path.read_text().splitlines() if line] if path.exists() else []
+    return read_request_records(path)
 
 
 def pam(responses, success=True, account=USER, rejection=None, setup_fault=None, *, action_for_delivery=None, startup_failure=False):
