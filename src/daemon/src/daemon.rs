@@ -1954,12 +1954,14 @@ async fn process_etc_passwd_group(
 
     let groups = parse_etc_group(contents.as_slice()).map_err(|_| "Invalid group content")?;
 
-    let id_iter = users
-        .iter()
-        .map(|user| (user.name.clone(), user.uid))
-        .chain(groups.iter().map(|group| (group.name.clone(), group.gid)));
-
-    cachelayer.reload_nxset(id_iter).await;
+    cachelayer
+        .reload_nxset(
+            users
+                .iter()
+                .map(|user| (user.name.clone(), user.uid, user.gid)),
+            groups.iter().map(|group| (group.name.clone(), group.gid)),
+        )
+        .await;
 
     Ok(())
 }
@@ -2344,7 +2346,7 @@ async fn main() -> ExitCode {
                 UidAttr::Name,
                 UidAttr::Name,
                 cfg.get_initgroups_mode(),
-                user_map.get_id_overrides(),
+                user_map,
             )
             .await
             {

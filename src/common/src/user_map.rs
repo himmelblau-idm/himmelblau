@@ -17,6 +17,7 @@
 */
 use std::collections::HashMap;
 
+#[derive(Default)]
 pub struct UserMap {
     forward: HashMap<String, String>,
     reverse: HashMap<String, String>,
