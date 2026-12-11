@@ -249,14 +249,15 @@ impl Browser {
                     }
                 }
             }
-            if !painted && this_session && event["method"] == "Page.lifecycleEvent" {
-                if params["frameId"] == top_frame
-                    && loader.as_deref().is_some_and(|id| params["loaderId"] == id)
-                    && params["name"] == "firstContentfulPaint"
-                {
-                    painted = true;
-                    report(BrowserEvent::FirstPaint(capture_window));
-                }
+            if !painted
+                && this_session
+                && event["method"] == "Page.lifecycleEvent"
+                && params["frameId"] == top_frame
+                && loader.as_deref().is_some_and(|id| params["loaderId"] == id)
+                && params["name"] == "firstContentfulPaint"
+            {
+                painted = true;
+                report(BrowserEvent::FirstPaint(capture_window));
             }
             if event["method"] != "Fetch.requestPaused" || !this_session {
                 continue;
