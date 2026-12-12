@@ -660,6 +660,26 @@ Default: 300
 Example: local_groups_reconcile_interval = 300
 
 .TP
+.B login_integration
+.RE
+Controls PAM and NSS integration. The default
+.B integrated
+enables both modules. With
+.B disabled,
+the Himmelblau PAM module returns PAM_IGNORE and the NSS module supplies no
+Himmelblau identities or groups. The daemon, CLI sign-in, and user broker
+remain available. The setting also disables aad-tool configure-pam.
+On a fresh Debian, Ubuntu, or RPM installation, omit the pam-himmelblau and
+nss-himmelblau packages to keep their installation scripts from configuring
+the system. Review existing PAM and NSS configuration before changing modes.
+
+.P
+Default: integrated
+
+.P
+Example: login_integration = disabled
+
+.TP
 .B sudo_groups
 .RE
 A comma-separated list of Azure Entra ID group object IDs whose members should be granted

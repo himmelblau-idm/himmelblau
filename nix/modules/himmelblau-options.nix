@@ -550,6 +550,24 @@ in
       example = 300;
     };
 
+    login_integration = mkOption {
+      type = types.nullOr (types.enum [ "integrated" "disabled" ]);
+      default = "integrated";
+      description = ''
+        Controls PAM and NSS integration. The default
+        **integrated**
+        enables both modules. With
+        **disabled,**
+        the Himmelblau PAM module returns PAM_IGNORE and the NSS module supplies no
+        Himmelblau identities or groups. The daemon, CLI sign-in, and user broker
+        remain available. The setting also disables aad-tool configure-pam.
+        On a fresh Debian, Ubuntu, or RPM installation, omit the pam-himmelblau and
+        nss-himmelblau packages to keep their installation scripts from configuring
+        the system. Review existing PAM and NSS configuration before changing modes.
+      '';
+      example = "disabled";
+    };
+
     sudo_groups = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
