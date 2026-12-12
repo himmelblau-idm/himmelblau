@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<parameter name="login_integration"
+           section="global"
+           type="enum"
+           rust_type="LoginIntegration"
+           documented="true"
+           domain_specific="false"
+           order="1815">
+<description>
+Controls PAM and NSS integration. The default
+.B integrated
+enables both modules. With
+.B disabled,
+the Himmelblau PAM module returns PAM_IGNORE and the NSS module supplies no
+Himmelblau identities or groups. The daemon, CLI sign-in, and user broker
+remain available. The setting also disables aad-tool configure-pam.
+On a fresh Debian, Ubuntu, or RPM installation, omit the pam-himmelblau and
+nss-himmelblau packages to keep their installation scripts from configuring
+the system. Review existing PAM and NSS configuration before changing modes.
+</description>
+<conf_description>PAM and NSS integration: integrated, or disabled for local-account SSO.</conf_description>
+<default>integrated</default>
+<default_const>LoginIntegration::Integrated</default_const>
+<example>login_integration = disabled</example>
+<enum_values>
+  <value rust="LoginIntegration::Integrated">integrated</value>
+  <value rust="LoginIntegration::Disabled">disabled</value>
+</enum_values>
+</parameter>

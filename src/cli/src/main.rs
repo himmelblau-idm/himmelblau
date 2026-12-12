@@ -41,7 +41,9 @@ use himmelblau::{ConfidentialClientApplication, UserToken};
 use himmelblau_unix_common::auth::{authenticate_async, SimpleMessagePrinter};
 use himmelblau_unix_common::auth_handle_mfa_resp;
 use himmelblau_unix_common::client::call_daemon;
-use himmelblau_unix_common::config::{parse_ttl_to_seconds, split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{
+    parse_ttl_to_seconds, split_username, HimmelblauConfig, LoginIntegration,
+};
 use himmelblau_unix_common::constants::{
     CONFIDENTIAL_CLIENT_CERT_KEY_TAG, CONFIDENTIAL_CLIENT_CERT_TAG, CONFIDENTIAL_CLIENT_SECRET_TAG,
     DEFAULT_APP_ID, DEFAULT_CONFIG_PATH, DEFAULT_HSM_PIN_PATH_ENC, DEFAULT_ODC_PROVIDER,
@@ -474,6 +476,10 @@ fn configure_pam(
     password_file: Option<&str>,
     try_unseal: bool,
 ) -> anyhow::Result<()> {
+    let cfg = HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)).map_err(anyhow::Error::msg)?;
+    if cfg.get_login_integration() == LoginIntegration::Disabled {
+        anyhow::bail!("PAM configuration requires login_integration = integrated");
+    }
     configure_pam_in(
         Path::new("/etc/pam.d"),
         dry_run,

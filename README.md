@@ -42,6 +42,8 @@ Your support helps keep cloud identity for Linux open and available to everyone.
 
 Himmelblau is available for multiple Linux distributions, including openSUSE, SUSE Linux Enterprise (SLE), Fedora, Ubuntu, Debian, Red Hat Enterprise Linux (Rocky), and NixOS. Visit the [Himmelblau Downloads Page](https://himmelblau-idm.org/downloads.html) to fetch the appropriate packages for your distribution.
 
+To keep your local Linux login while using Entra SSO, see [Entra SSO with a local account](man/local-account-sso.md).
+
 ### openSUSE Tumbleweed
 
 For openSUSE Tumbleweed, refresh the repositories and install Himmelblau:

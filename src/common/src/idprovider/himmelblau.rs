@@ -23,6 +23,7 @@ use crate::auth_handle_mfa_resp;
 use crate::config::split_username;
 use crate::config::HimmelblauConfig;
 use crate::config::IdAttr;
+use crate::config::LoginIntegration;
 use crate::constants::DEFAULT_APP_ID;
 use crate::constants::EDGE_BROWSER_CLIENT_ID;
 use crate::constants::ID_MAP_CACHE;
@@ -200,6 +201,10 @@ fn is_device_removed_error(error_codes: &[u32]) -> bool {
 enum PrtCacheUpdate {
     Fresh,
     Reused,
+}
+
+fn authenticated_upn_is_exact(expected: &str, authenticated: Option<&str>) -> bool {
+    authenticated.is_some_and(|upn| upn.to_lowercase() == expected.to_lowercase())
 }
 
 fn is_mfa_required_for_enrollment(e: &MsalError) -> bool {
@@ -1678,6 +1683,26 @@ impl IdProvider for HimmelblauProvider {
         let require_hello_totp =
             hello_totp_enabled && (is_remote_service || !console_password_only);
 
+        macro_rules! check_mapped_account {
+            ($token:expr) => {
+                if !authenticated_upn_is_exact(account_id, ($token).spn().as_deref().ok())
+                    && self.requires_exact_mapped_upn(account_id).await
+                {
+                    let uuid = ($token)
+                        .uuid()
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|_| "unknown".to_string());
+                    return Ok((
+                        AuthResult::Denied(tr_fmt(
+                            "Authenticated user {user} does not match requested user",
+                            &[("user", uuid)],
+                        )),
+                        AuthCacheAction::None,
+                    ));
+                }
+            };
+        }
+
         macro_rules! intune_enroll {
             ($token:ident) => {
                 match self
@@ -1714,6 +1739,8 @@ impl IdProvider for HimmelblauProvider {
         }
         macro_rules! enroll_and_obtain_enrolled_token {
             ($token:ident, $cred:expr) => {{
+                // First sign-in can establish the device owner before token validation.
+                check_mapped_account!(&$token);
                 if !self.is_domain_joined(keystore).await {
                     debug!("Device is not enrolled. Enrolling now.");
                     if let Err(e) = self.join_domain(tpm, &$token, keystore, machine_key).await {
@@ -2967,6 +2994,7 @@ impl IdProvider for HimmelblauProvider {
                 };
 
                 // Cache the PRT, or the refresh token, to disk for offline auth SSO
+                check_mapped_account!(&token);
                 cache_token_with_loaded_hello_key!(
                     self,
                     account_id,
@@ -3211,6 +3239,7 @@ impl IdProvider for HimmelblauProvider {
                 // PRT/refresh token, re-seal the new PRT with the existing
                 // Hello key instead of forcing PIN re-enrollment.
                 if let Some(ref pin) = $reauth_hello_pin {
+                    check_mapped_account!($token);
                     if let Ok((hello_key, _keytype)) = self.fetch_hello_key(account_id, keystore) {
                         seal_prt_with_existing_hello_key!(
                             self,
@@ -3252,6 +3281,7 @@ impl IdProvider for HimmelblauProvider {
                         ));
                     }
                 };
+                check_mapped_account!(&token);
                 // Skip Hello enrollment if the token doesn't have the ngcmfa amr
                 let amr_ngcmfa = token.amr_ngcmfa().unwrap_or(false);
                 let hello_tag = self.fetch_hello_key_tag(account_id, amr_ngcmfa);
@@ -4588,6 +4618,19 @@ impl HimmelblauProvider {
         }
     }
 
+    async fn requires_exact_mapped_upn(&self, account: &str) -> bool {
+        let user_map_file = {
+            let config = self.config.lock().await;
+            if config.get_login_integration() != LoginIntegration::Disabled {
+                return false;
+            }
+            config.get_user_map_file()
+        };
+        UserMap::new(&user_map_file)
+            .get_local_from_upn(&account.to_lowercase())
+            .is_some()
+    }
+
     #[instrument(level = "debug", skip_all)]
     async fn token_validate(
         &self,
@@ -4613,7 +4656,7 @@ impl HimmelblauProvider {
                     error!("Failed fetching user spn: {:?}", e);
                     IdpError::BadRequest
                 })?;
-                if account_id.to_string().to_lowercase() != spn.to_string().to_lowercase() {
+                if !authenticated_upn_is_exact(account_id, Some(&spn)) {
                     /* Fixes bug#801: The authenticated user might have a mis-matched
                      * response because the domains are aliases of one another.
                      * Both the local part AND the domains must match — otherwise a
@@ -4629,7 +4672,8 @@ impl HimmelblauProvider {
                         error!("Failed splitting spn username");
                         IdpError::BadRequest
                     })?;
-                    let domains_match = self.domains_are_aliases(domain1, domain2).await;
+                    let domains_match = !self.requires_exact_mapped_upn(account_id).await
+                        && self.domains_are_aliases(domain1, domain2).await;
                     if local1.to_lowercase() != local2.to_lowercase() || !domains_match {
                         let msg = tr_fmt(
                             "Authenticated user {user} does not match requested user",
@@ -5476,6 +5520,22 @@ mod tests {
     use himmelblau::{MFAAuthContinue, MfaMethodInfo};
     use kanidm_hsm_crypto::structures::SealedData;
     use zeroize::Zeroizing;
+
+    #[test]
+    fn exact_mapped_upn_rejects_other_domains_and_missing_claims() {
+        for (authenticated, expected) in [
+            (Some("person@example.com"), true),
+            (Some("PERSON@EXAMPLE.COM"), true),
+            (Some("person@alias.example.com"), false),
+            (Some("someone@example.com"), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                super::authenticated_upn_is_exact("person@example.com", authenticated),
+                expected,
+            );
+        }
+    }
 
     #[tokio::test]
     async fn entra_authority_response_marks_online_without_following_redirects() {
