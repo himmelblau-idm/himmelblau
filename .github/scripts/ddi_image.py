@@ -241,7 +241,7 @@ def stage_portable(packages, root, fedora, architecture, version):
         "run/himmelblaud", "etc/himmelblau", "etc/krb5.conf.d",
         "var/lib/himmelblaud", "var/cache/himmelblaud",
         "var/lib/private/himmelblaud", "var/cache/private/himmelblaud",
-        "var/cache/nss-himmelblau", "var/cache/himmelblau-policies",
+        "var/cache/nss-himmelblau", "var/cache/himmelblau-policies", "var/cache/himmelblau-intune",
         "var/lib/himmelblau-ddi", "var/lib/AccountsService",
     ):
         (root / relative).mkdir(parents=True, exist_ok=True)
