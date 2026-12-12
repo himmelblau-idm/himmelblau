@@ -712,6 +712,52 @@ impl HimmelblauConfig {
     }
 
     fn write_server_config_to(&self, path: &Path) -> Result<(), Error> {
+        self.server_config()?.write(path)
+    }
+
+    pub(crate) fn generated_enrollment_config() -> Result<Ini, String> {
+        let path = Path::new(SERVER_CONFIG_PATH);
+        let mut config = Ini::new();
+        if path_exists(path)? {
+            load_server_config(&mut config, path)?;
+        }
+        Ok(config)
+    }
+
+    pub(crate) fn write_enrollment_config(&self, uid: u32, gid: u32) -> Result<(), Error> {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let config = self.server_config()?;
+        let path = Path::new(SERVER_CONFIG_PATH);
+        let temp_path = path.with_file_name(format!(".enrollment-{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp_path)?;
+        let result = (|| {
+            file.write_all(config.writes().as_bytes())?;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            // Use the filesystem identity of the existing daemon database.
+            if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
+                return Err(Error::last_os_error());
+            }
+            file.sync_all()?;
+            fs::rename(&temp_path, path)?;
+            let directory = path.parent().ok_or_else(|| {
+                Error::new(std::io::ErrorKind::InvalidInput, "No enrollment directory")
+            })?;
+            File::open(directory)?.sync_all()
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temp_path);
+        }
+        result
+    }
+
+    fn server_config(&self) -> Result<Ini, Error> {
         let mut server_config = self.config.clone();
         retain_server_config(&mut server_config);
 
@@ -730,7 +776,7 @@ impl HimmelblauConfig {
             }
         }
 
-        server_config.write(path)
+        Ok(server_config)
     }
 
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
