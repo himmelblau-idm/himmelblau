@@ -38,6 +38,8 @@ pub mod unix_config;
 #[cfg(target_family = "unix")]
 pub mod auth;
 #[cfg(target_family = "unix")]
+mod browser_auth;
+#[cfg(target_family = "unix")]
 pub mod client;
 #[cfg(target_family = "unix")]
 pub mod client_sync;

@@ -100,6 +100,11 @@ pub struct UserToken {
 }
 
 pub enum AuthCredHandler {
+    BrowserFallback {
+        dag: Box<AuthCredHandler>,
+        flow: Box<himmelblau::auth::AuthorizationCodePkceFlow>,
+        expires: std::time::Instant,
+    },
     /// Native IDX state is owned by this PAM session, never an Entra MFA flow.
     InteractionCode(Box<super::okta::NativeAuthSession>),
     /// Preserve the freshly authenticated OIDC identity through the local TOTP.
@@ -153,6 +158,7 @@ pub enum AuthCredHandler {
 impl fmt::Debug for AuthCredHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            AuthCredHandler::BrowserFallback { .. } => f.write_str("BrowserFallback { .. }"),
             AuthCredHandler::InteractionCode(..) => f.write_str("InteractionCode { .. }"),
             AuthCredHandler::OidcPinTotp { .. } => f.write_str("OidcPinTotp { .. }"),
             AuthCredHandler::MFA { .. } => f.write_str("MFA { .. }"),
@@ -193,6 +199,11 @@ pub enum AuthRequest {
         polling_interval: u32,
         /// Whether PAM should append push-notification troubleshooting text.
         show_push_hint: bool,
+    },
+    BrowserFallback {
+        msg: String,
+        polling_interval: u32,
+        browser_url: crate::unix_proto::BrowserUrl,
     },
     MFAPollWait,
     SetupPin {
@@ -258,6 +269,18 @@ impl Into<PamAuthResponse> for AuthRequest {
                 msg,
                 polling_interval,
                 show_push_hint,
+                browser_url: None,
+            },
+            AuthRequest::BrowserFallback {
+                msg,
+                polling_interval,
+                browser_url,
+            } => PamAuthResponse::MFAPoll {
+                enrollment: None,
+                msg,
+                polling_interval,
+                show_push_hint: false,
+                browser_url: Some(browser_url),
             },
             AuthRequest::MFAPollWait => PamAuthResponse::MFAPollWait,
             AuthRequest::SetupPin { msg } => PamAuthResponse::SetupPin { msg },

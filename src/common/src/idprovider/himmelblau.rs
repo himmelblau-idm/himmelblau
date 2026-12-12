@@ -41,7 +41,7 @@ use crate::idprovider::common::{BadPinCounter, RefreshCache};
 use crate::idprovider::interface::{tpm, UserTokenState};
 use crate::reserved_ids::{is_systemd_dynamic_id, SYSTEMD_DYNAMIC_ID_MAX, SYSTEMD_DYNAMIC_ID_MIN};
 use crate::tpm::confidential_client_creds;
-use crate::unix_proto::PamAuthRequest;
+use crate::unix_proto::{BrowserUrl, PamAuthRequest};
 use crate::user_map::UserMap;
 use crate::{
     cache_token_with_loaded_hello_key, check_hello_totp_enabled, check_hello_totp_setup,
@@ -77,8 +77,8 @@ use rand::RngExt;
 use reqwest::Url;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 use std::time::SystemTime;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Mutex, OnceCell};
 use totp_rs::{Algorithm, Secret, TOTP};
 use uuid::Uuid;
@@ -422,6 +422,71 @@ impl HimmelblauProvider {
     async fn domains_are_aliases(&self, domain1: &str, domain2: &str) -> bool {
         let mut cfg = self.config.lock().await;
         cfg.domains_are_aliases(domain1, domain2).await
+    }
+
+    /// Add an optional browser URL to a device authorization challenge for Hello setup.
+    pub(super) async fn offer_browser_sign_in<D: KeyStoreTxn + Send>(
+        &self,
+        account_id: &str,
+        service: &str,
+        request: &mut AuthRequest,
+        handler: &mut AuthCredHandler,
+        keystore: &mut D,
+    ) {
+        let AuthRequest::MFAPoll {
+            enrollment: None,
+            msg,
+            polling_interval,
+            ..
+        } = request
+        else {
+            return;
+        };
+        let AuthCredHandler::MFA {
+            flow,
+            reauth_hello_pin: None,
+            ..
+        } = handler
+        else {
+            return;
+        };
+        if flow.dag.is_none()
+            || !crate::browser_auth::local_su(service)
+            || !self.config.lock().await.get_enable_hello()
+            || self.fetch_hello_key(account_id, keystore).is_ok()
+        {
+            return;
+        }
+
+        let Ok(flow) = self
+            .client
+            .lock()
+            .await
+            .initiate_authorization_code_pkce_flow(
+                vec!["https://enrollment.manage.microsoft.com/.default"],
+                crate::browser_auth::REDIRECT_URI,
+            )
+        else {
+            return;
+        };
+        let Ok(mut url) = Url::parse(flow.auth_url()) else {
+            return;
+        };
+        url.query_pairs_mut()
+            .append_pair("login_hint", account_id)
+            .append_pair("prompt", "login")
+            .append_pair("amr_values", "ngcmfa");
+        let dag = std::mem::replace(handler, AuthCredHandler::None);
+        *handler = AuthCredHandler::BrowserFallback {
+            dag: Box::new(dag),
+            flow: Box::new(flow),
+            expires: Instant::now() + crate::browser_auth::TIMEOUT,
+        };
+        *request = AuthRequest::BrowserFallback {
+            msg: std::mem::take(msg),
+            polling_interval: *polling_interval,
+            browser_url: BrowserUrl(url.into()),
+        };
     }
 
     /// Initiate MFA flow with automatic fallback if the requested method is unavailable.
@@ -3238,6 +3303,49 @@ impl IdProvider for HimmelblauProvider {
             }};
         }
 
+        let mut browser = None;
+        if let AuthCredHandler::BrowserFallback { dag, .. } = cred_handler {
+            let dag = std::mem::replace(dag.as_mut(), AuthCredHandler::None);
+            browser = Some(std::mem::replace(cred_handler, dag));
+        }
+        let mut browser_token = None;
+        let pam_next_req = match pam_next_req {
+            PamAuthRequest::BrowserSignIn { response } => {
+                let Some(AuthCredHandler::BrowserFallback { flow, expires, .. }) = browser.take()
+                else {
+                    return Err(IdpError::BadRequest);
+                };
+                let token = if Instant::now() < expires
+                    && crate::browser_auth::matches_redirect(&response.0, &flow.state)
+                {
+                    self.client
+                        .lock()
+                        .await
+                        .acquire_token_by_authorization_code_pkce_flow(&flow, &response.0)
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                // Check the identity and MFA before device enrollment or any other side effects.
+                let Some(token) = token.filter(|token| {
+                    !token.refresh_token.is_empty()
+                        && token.amr_mfa().unwrap_or(false)
+                        && token
+                            .spn()
+                            .is_ok_and(|spn| spn.eq_ignore_ascii_case(account_id))
+                }) else {
+                    return Ok((
+                        AuthResult::Next(AuthRequest::MFAPollWait),
+                        AuthCacheAction::None,
+                    ));
+                };
+                browser_token = Some(token);
+                PamAuthRequest::MFAPoll { poll_attempt: 0 }
+            }
+            request => request,
+        };
+
         match (&mut *cred_handler, pam_next_req) {
             (AuthCredHandler::SetupPin { token }, PamAuthRequest::SetupPin { pin }) => {
                 let token = match token.as_ref().clone() {
@@ -3872,12 +3980,21 @@ impl IdProvider for HimmelblauProvider {
                         AuthCacheAction::None,
                     ));
                 }
-                let token = net_down_check!(
-                    self.client
+                // The browser result and successful device poll share Hello provisioning.
+                let mut no_password = None;
+                let (result, password) = if let Some(token) = browser_token {
+                    (Ok(token), &mut no_password)
+                } else {
+                    let result = self
+                        .client
                         .lock()
                         .await
                         .acquire_token_by_mfa_flow(account_id, None, Some(poll_attempt), &mut *flow)
-                        .await,
+                        .await;
+                    (result, password)
+                };
+                let token = net_down_check!(
+                    result,
                     Ok(token) => token,
                     Err(e) => match e {
                         MsalError::ChangePassword => {
@@ -3898,6 +4015,10 @@ impl IdProvider for HimmelblauProvider {
                             }
                         }
                         MsalError::MFAPollContinue => {
+                            if let Some(AuthCredHandler::BrowserFallback { flow, expires, .. }) = browser {
+                                let dag = std::mem::replace(cred_handler, AuthCredHandler::None);
+                                *cred_handler = AuthCredHandler::BrowserFallback { dag: Box::new(dag), flow, expires };
+                            }
                             return Ok((
                                 AuthResult::Next(AuthRequest::MFAPollWait),
                                 AuthCacheAction::None,

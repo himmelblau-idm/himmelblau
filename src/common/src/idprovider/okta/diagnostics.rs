@@ -30,7 +30,7 @@ pub(super) fn prompt(request: &AuthRequest) {
         AuthRequest::WebAuthn { .. } => "webauthn",
         AuthRequest::Fido { .. } => "fido",
         AuthRequest::ChangePassword { .. } => "change_password",
-        AuthRequest::MFAPoll { .. } => "poll",
+        AuthRequest::MFAPoll { .. } | AuthRequest::BrowserFallback { .. } => "poll",
         AuthRequest::MFAPollWait => {
             trace!(prompt = "poll_wait", "Okta authenticator approval pending");
             return;

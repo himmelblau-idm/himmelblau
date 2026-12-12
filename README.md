@@ -376,6 +376,14 @@ Older OSes may have to run the merge/reattach operations manually.
 
 When a device authorization response includes `verification_uri_complete`, Himmelblau shows that complete URL in the QR code so users can scan and continue sign-in without typing the user code. If the complete URL is not provided, the QR code falls back to `verification_uri` and the user code prompt remains required.
 
+When Entra authentication falls back to device authorization during Hello PIN setup
+from `su` or `su -` in an active local graphical session, PAM can also open an
+Entra sign-in window in that session. The first successful flow continues to Hello
+provisioning. The window requires Python GObject introspection, GTK 3, and WebKitGTK
+4.1 introspection (on Debian and Ubuntu, `python3-gi`, `gir1.2-gtk-3.0`, and
+`gir1.2-webkit2-4.1`). The device code remains available if the window cannot open
+or the browser attempt fails.
+
 ---
 
 ## Contributing

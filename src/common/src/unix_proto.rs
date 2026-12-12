@@ -97,6 +97,9 @@ pub enum PamAuthResponse {
             skip_serializing_if = "std::clone::Clone::clone"
         )]
         show_push_hint: bool,
+        /// An optional authorization request for clients with a graphical session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser_url: Option<BrowserUrl>,
     },
     MFAPollWait,
     /// PAM must prompt for a new PIN and confirm that PIN input
@@ -159,11 +162,13 @@ impl PamAuthResponse {
                 msg,
                 polling_interval,
                 show_push_hint,
+                browser_url,
             } => PamAuthResponse::MFAPoll {
                 enrollment,
                 msg: i18n::translate_external_message(&msg),
                 polling_interval,
                 show_push_hint,
+                browser_url,
             },
             PamAuthResponse::SetupPin { msg } => PamAuthResponse::SetupPin {
                 msg: i18n::translate_external_message(&msg),
@@ -184,6 +189,17 @@ impl PamAuthResponse {
     }
 }
 
+// The authorization request contains OAuth state. A response contains the code.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BrowserUrl(pub String);
+
+impl std::fmt::Debug for BrowserUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub enum PamAuthRequest {
     Password {
@@ -198,6 +214,9 @@ pub enum PamAuthRequest {
     },
     MFAPoll {
         poll_attempt: u32,
+    },
+    BrowserSignIn {
+        response: BrowserUrl,
     },
     SetupPin {
         pin: String,
@@ -429,6 +448,7 @@ fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
             msg,
             polling_interval,
             show_push_hint,
+            browser_url: None,
         } => {
             assert_eq!(msg, "Approve");
             assert_eq!(polling_interval, 5);
@@ -445,6 +465,7 @@ fn test_mfa_poll_response_preserves_push_hint_opt_out() {
         msg: "Waiting for browser authentication to complete...".to_string(),
         polling_interval: 2,
         show_push_hint: false,
+        browser_url: None,
     };
     let serialized = serde_json::to_string(&response).unwrap();
     let decoded: PamAuthResponse = serde_json::from_str(&serialized).unwrap();
@@ -455,6 +476,7 @@ fn test_mfa_poll_response_preserves_push_hint_opt_out() {
             msg,
             polling_interval,
             show_push_hint,
+            browser_url: None,
         } => {
             assert_eq!(msg, "Waiting for browser authentication to complete...");
             assert_eq!(polling_interval, 2);

@@ -791,18 +791,8 @@ fn handle_pam_auth_response_mfapoll(
     }
     state.poll_attempt = 0;
 
-    // Daemon tell us the polling_interval
     state.polling_interval = polling_interval;
-    thread::sleep(Duration::from_secs(state.polling_interval.into()));
-
-    // Counter intuitive, but we don't need a max poll attempts here because
-    // if the resolver goes away, then this will error on the sock and
-    // will shutdown. This allows the resolver to dynamically extend the
-    // timeout if needed, and removes logic from the front end.
-    let next = ClientRequest::PamAuthenticateStep(PamAuthRequest::MFAPoll {
-        poll_attempt: state.poll_attempt as u32,
-    });
-    PamWhatNext::Next(next)
+    wait_for_mfa(state)
 }
 
 fn format_mfa_poll_message(msg: &str, service: &str, show_push_hint: bool) -> String {
@@ -846,14 +836,36 @@ fn handle_pam_auth_response_mfapollwait(state: &mut AuthenticateState) -> PamWha
         state.poll_attempt + 1
     };
 
-    // Continue polling if the daemon says to wait
-    thread::sleep(Duration::from_secs(state.polling_interval.into()));
-
     state.poll_attempt = next_poll_attempt;
-    let req = ClientRequest::PamAuthenticateStep(PamAuthRequest::MFAPoll {
-        poll_attempt: state.poll_attempt as u32,
-    });
-    PamWhatNext::Next(req)
+    wait_for_mfa(state)
+}
+
+fn wait_for_mfa(state: &mut AuthenticateState) -> PamWhatNext {
+    let deadline = Instant::now() + Duration::from_secs(state.polling_interval.into());
+    while let Some(browser) = state.browser.as_mut() {
+        if let Some(result) = browser.poll() {
+            state.browser = None;
+            if let Some(response) = result {
+                // No DAG poll was sent for this attempt.
+                state.poll_attempt -= 1;
+                return PamWhatNext::Next(ClientRequest::PamAuthenticateStep(
+                    PamAuthRequest::BrowserSignIn { response },
+                ));
+            }
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+    thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    PamWhatNext::Next(ClientRequest::PamAuthenticateStep(
+        PamAuthRequest::MFAPoll {
+            poll_attempt: state.poll_attempt as u32,
+        },
+    ))
 }
 
 fn should_prompt_mfa_poll(
@@ -1477,6 +1489,7 @@ fn authenticate_request_response(
         PamAuthResponse::MFAPoll { .. } | PamAuthResponse::MFAPollWait
     ) {
         state.poll_attempt = -1;
+        state.browser = None;
     }
     match response {
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
@@ -1498,7 +1511,12 @@ fn authenticate_request_response(
             msg,
             polling_interval,
             show_push_hint,
-        } => handle_pam_auth_response_mfapoll(state, &msg, polling_interval, show_push_hint),
+            browser_url,
+        } => {
+            state.browser = browser_url
+                .and_then(|url| crate::browser_auth::Browser::launch(&state.service, url));
+            handle_pam_auth_response_mfapoll(state, &msg, polling_interval, show_push_hint)
+        }
         PamAuthResponse::MFAPollWait => handle_pam_auth_response_mfapollwait(state),
         PamAuthResponse::SetupPin { msg } => handle_pam_auth_response_setup_pin(state, &msg),
         PamAuthResponse::Pin => handle_pam_auth_response_pin(state),
@@ -1555,6 +1573,7 @@ struct AuthenticateState {
     poll_attempt: i32,
     polling_interval: u32,
     enrollment_qr_active: bool,
+    browser: Option<crate::browser_auth::Browser>,
 }
 
 impl AuthenticateState {
@@ -1669,6 +1688,7 @@ pub fn authenticate_with_client(
         poll_attempt: -1,
         polling_interval: 2,
         enrollment_qr_active: false,
+        browser: None,
     };
 
     // This is the initial request to the daemon
@@ -2261,6 +2281,7 @@ mod tests {
                 poll_attempt: 0,
                 polling_interval: 0,
                 enrollment_qr_active: false,
+                browser: None,
             },
             listener,
         )
