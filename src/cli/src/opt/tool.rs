@@ -379,6 +379,7 @@ pub enum HimmelblauUnixOpt {
     /// Test authentication of a user via the himmelblaud resolver "pam" channel. This does not
     /// test that your pam configuration is correct - only that himmelblaud is correctly processing
     /// and validating authentications.
+    #[command(visible_alias = "join")]
     AuthTest {
         #[clap(short, long)]
         debug: bool,
@@ -572,4 +573,33 @@ pub enum HimmelblauUnixOpt {
 pub struct HimmelblauUnixParser {
     #[clap(subcommand)]
     pub commands: HimmelblauUnixOpt,
+}
+
+#[cfg(test)]
+mod parser_tests {
+    use super::{HimmelblauUnixOpt, HimmelblauUnixParser};
+    use clap::{error::ErrorKind, Parser};
+
+    #[test]
+    fn join_and_auth_test_accept_the_same_arguments() -> Result<(), clap::Error> {
+        for command in ["join", "auth-test"] {
+            let args = HimmelblauUnixParser::try_parse_from([
+                "aad-tool",
+                command,
+                "--name",
+                "user@example.com",
+                "--force-reauth",
+            ])?;
+            assert!(matches!(
+                args.commands,
+                HimmelblauUnixOpt::AuthTest { account_id, force_reauth: true, .. }
+                    if account_id == "user@example.com"
+            ));
+            let missing_name = HimmelblauUnixParser::try_parse_from(["aad-tool", command]);
+            assert!(
+                matches!(missing_name, Err(error) if error.kind() == ErrorKind::MissingRequiredArgument)
+            );
+        }
+        Ok(())
+    }
 }

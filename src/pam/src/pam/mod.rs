@@ -64,7 +64,7 @@ use himmelblau::error::MsalError;
 use himmelblau::{AuthOption, PublicClientApplication};
 use himmelblau_unix_common::auth_handle_mfa_resp;
 use himmelblau_unix_common::client_sync::{should_skip_daemon_call, DaemonClientBlocking};
-use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{split_username, HimmelblauConfig, LoginIntegration};
 use himmelblau_unix_common::constants::BROKER_APP_ID;
 use himmelblau_unix_common::constants::DEFAULT_CONFIG_PATH;
 use himmelblau_unix_common::hello_pin_complexity::is_simple_pin;
@@ -100,7 +100,37 @@ use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 
 pub fn get_cfg() -> Result<HimmelblauConfig, PamResultCode> {
-    HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)).map_err(|_| PamResultCode::PAM_SERVICE_ERR)
+    let cfg = HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH))
+        .map_err(|_| PamResultCode::PAM_SERVICE_ERR)?;
+    login_config(cfg)
+}
+
+fn login_config(cfg: HimmelblauConfig) -> Result<HimmelblauConfig, PamResultCode> {
+    if cfg.get_login_integration() == LoginIntegration::Disabled {
+        return Err(PamResultCode::PAM_IGNORE);
+    }
+    Ok(cfg)
+}
+
+fn login_config_and_user(
+    cfg: Result<HimmelblauConfig, PamResultCode>,
+    get_user: impl FnOnce() -> Result<String, PamResultCode>,
+) -> Result<(HimmelblauConfig, String), PamResultCode> {
+    // PAM can start a conversation when the application has not set PAM_USER.
+    let cfg = cfg?;
+    let account_id = get_user().map_err(|err| {
+        error!(?err, "get_user");
+        PamResultCode::PAM_SERVICE_ERR
+    })?;
+    Ok((cfg, account_id))
+}
+
+fn login_noop_result() -> PamResultCode {
+    if matches!(get_cfg(), Err(PamResultCode::PAM_IGNORE)) {
+        PamResultCode::PAM_IGNORE
+    } else {
+        PamResultCode::PAM_SUCCESS
+    }
 }
 
 /// Checks if the given host string represents a loopback address.
@@ -428,16 +458,8 @@ impl PamHooks for PamKanidm {
 
         debug!(?args, ?opts, ?tty, ?rhost, "acct_mgmt");
 
-        let account_id = match pamh.get_user(None) {
-            Ok(aid) => aid,
-            Err(e) => {
-                error!(err = ?e, "get_user");
-                return PamResultCode::PAM_SERVICE_ERR;
-            }
-        };
-
-        let cfg = match get_cfg() {
-            Ok(cfg) => cfg,
+        let (cfg, account_id) = match login_config_and_user(get_cfg(), || pamh.get_user(None)) {
+            Ok(login) => login,
             Err(e) => return e,
         };
         let user_map = UserMap::new(&cfg.get_user_map_file());
@@ -548,20 +570,13 @@ impl PamHooks for PamKanidm {
             service
         };
 
-        let account_id = match pamh.get_user(None) {
-            Ok(aid) => aid,
-            Err(e) => {
-                error!(err = ?e, "get_user");
-                return PamResultCode::PAM_SERVICE_ERR;
-            }
+        let (cfg, account_id) = match login_config_and_user(get_cfg(), || pamh.get_user(None)) {
+            Ok(login) => login,
+            Err(e) => return e,
         };
         // The name as entered, before it is mapped to a UPN for the daemon.
         let login_name = account_id.clone();
 
-        let cfg = match get_cfg() {
-            Ok(cfg) => cfg,
-            Err(e) => return e,
-        };
         let canonicalize_user = pam_service_name.as_deref().is_some_and(|svc| {
             service_canonicalizes_user(&cfg.get_canonicalize_user_services(), svc)
         });
@@ -692,16 +707,8 @@ impl PamHooks for PamKanidm {
 
         debug!(?args, ?opts, "sm_chauthtok");
 
-        let account_id = match pamh.get_user(None) {
-            Ok(aid) => aid,
-            Err(e) => {
-                error!(err = ?e, "get_user");
-                return PamResultCode::PAM_SERVICE_ERR;
-            }
-        };
-
-        let cfg = match get_cfg() {
-            Ok(cfg) => cfg,
+        let (cfg, account_id) = match login_config_and_user(get_cfg(), || pamh.get_user(None)) {
+            Ok(login) => login,
             Err(e) => return e,
         };
         let user_map = UserMap::new(&cfg.get_user_map_file());
@@ -1206,8 +1213,7 @@ impl PamHooks for PamKanidm {
         install_subscriber(opts.debug);
 
         debug!(?args, ?opts, "sm_close_session");
-
-        PamResultCode::PAM_SUCCESS
+        login_noop_result()
     }
 
     #[instrument(skip(pamh, args, _flags))]
@@ -1224,16 +1230,8 @@ impl PamHooks for PamKanidm {
 
         debug!(?args, ?opts, "sm_open_session");
 
-        let account_id = match pamh.get_user(None) {
-            Ok(aid) => aid,
-            Err(err) => {
-                error!(?err, "get_user");
-                return PamResultCode::PAM_SERVICE_ERR;
-            }
-        };
-
-        let cfg = match get_cfg() {
-            Ok(cfg) => cfg,
+        let (cfg, account_id) = match login_config_and_user(get_cfg(), || pamh.get_user(None)) {
+            Ok(login) => login,
             Err(e) => return e,
         };
         let user_map = UserMap::new(&cfg.get_user_map_file());
@@ -1280,14 +1278,44 @@ impl PamHooks for PamKanidm {
         install_subscriber(opts.debug);
 
         debug!(?args, ?opts, "sm_setcred");
-
-        PamResultCode::PAM_SUCCESS
+        login_noop_result()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_login_ignores_pam_without_contacting_the_daemon() -> Result<(), String> {
+        let path = std::env::temp_dir().join(format!("himmelblau-no-login-{}", std::process::id()));
+        let mut cfg = HimmelblauConfig::new(path.to_str())?;
+        cfg.set("global", "login_integration", "disabled");
+        cfg.set("global", "socket_path", "/nonexistent/himmelblau/socket");
+        let result = login_config_and_user(login_config(cfg), || {
+            panic!("disabled login must skip the PAM username conversation");
+        });
+        assert_eq!(result.err(), Some(PamResultCode::PAM_IGNORE));
+        Ok(())
+    }
+
+    #[test]
+    fn integrated_login_preserves_the_username_conversation() -> Result<(), String> {
+        let path =
+            std::env::temp_dir().join(format!("himmelblau-pam-login-{}", std::process::id()));
+        let mut cfg = HimmelblauConfig::new(path.to_str())?;
+        cfg.set("global", "login_integration", "integrated");
+        let result =
+            login_config_and_user(login_config(cfg.clone()), || Ok("localuser".to_string()));
+        assert_eq!(
+            result.map(|(_, username)| username),
+            Ok("localuser".to_string())
+        );
+
+        let result = login_config_and_user(login_config(cfg), || Err(PamResultCode::PAM_CONV_ERR));
+        assert_eq!(result.err(), Some(PamResultCode::PAM_SERVICE_ERR));
+        Ok(())
+    }
 
     struct TestPrinter(Option<String>);
 
