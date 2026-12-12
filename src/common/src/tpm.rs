@@ -225,7 +225,10 @@ pub fn resolve_hsm_type(
 
 #[macro_export]
 macro_rules! tpm_init {
-    ($cfg:ident, $loadable_machine_key_fut:expr, $on_error:expr) => {{
+    ($cfg:ident, $loadable_machine_key_fut:expr, $on_error:expr) => {
+        $crate::tpm_init!($cfg, $loadable_machine_key_fut, true, $on_error)
+    };
+    ($cfg:ident, $loadable_machine_key_fut:expr, $create_pin:expr, $on_error:expr) => {{
         use himmelblau_unix_common::constants::DEFAULT_HSM_PIN_PATH_ENC;
         use himmelblau_unix_common::tpm::{
             decrypt_hsm_pin, is_systemd_credential, open_tpm, open_tpm_if_possible, read_hsm_pin,
@@ -264,10 +267,12 @@ macro_rules! tpm_init {
                 Err(e) => {
                     trace!("Failed reading encrypted HSM PIN: {}", e);
 
-                    if let Err(err) = write_hsm_pin(&hsm_pin_path).await {
-                        error!(?err, "Failed to create HSM PIN into {}", hsm_pin_path);
-                        $on_error
-                    };
+                    if $create_pin {
+                        if let Err(err) = write_hsm_pin(&hsm_pin_path).await {
+                            error!(?err, "Failed to create HSM PIN into {}", hsm_pin_path);
+                            $on_error
+                        }
+                    }
                     match read_hsm_pin(&hsm_pin_path).await {
                         Ok(hsm_pin) => hsm_pin,
                         Err(err) => {

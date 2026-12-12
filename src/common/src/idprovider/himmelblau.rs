@@ -22,7 +22,7 @@ use super::interface::{
 use crate::auth_handle_mfa_resp;
 use crate::config::split_username;
 use crate::config::HimmelblauConfig;
-use crate::config::IdAttr;
+use crate::config::{IdAttr, JoinType};
 use crate::constants::DEFAULT_APP_ID;
 use crate::constants::EDGE_BROWSER_CLIENT_ID;
 use crate::constants::ID_MAP_CACHE;
@@ -76,6 +76,7 @@ use libkrimes::proto::KerberosCredentials;
 use rand::RngExt;
 use reqwest::Url;
 use std::collections::HashMap;
+use std::io::{self, BufRead};
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -213,6 +214,96 @@ fn is_mfa_required_for_enrollment(e: &MsalError) -> bool {
         }
         MsalError::MFARequired => true,
         _ => false,
+    }
+}
+
+/// A transient password read from the first line of redirected input.
+pub struct DeviceEnrollmentPassword(Zeroizing<String>);
+
+impl DeviceEnrollmentPassword {
+    pub fn read_from(input: impl BufRead) -> io::Result<Self> {
+        const MAX_PASSWORD_BYTES: usize = 4096;
+        let mut password = Zeroizing::new(String::new());
+        input
+            .take((MAX_PASSWORD_BYTES + 3) as u64)
+            .read_line(&mut password)?;
+        if password.ends_with('\n') {
+            password.pop();
+            if password.ends_with('\r') {
+                password.pop();
+            }
+        }
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a nonempty enrollment password of at most 4096 bytes",
+            ));
+        }
+        Ok(Self(password))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn device_enrollment_password_reads_one_bounded_line() -> io::Result<()> {
+    let password = DeviceEnrollmentPassword::read_from(&b"  pass words  \r\nignored\n"[..])?;
+    assert_eq!(password.0.as_str(), "  pass words  ");
+    let maximum = vec![b'a'; 4096];
+    assert!(DeviceEnrollmentPassword::read_from(maximum.as_slice()).is_ok());
+    assert!(DeviceEnrollmentPassword::read_from(vec![b'a'; 4097].as_slice()).is_err());
+    assert!(DeviceEnrollmentPassword::read_from(&b"\n"[..]).is_err());
+    assert!(DeviceEnrollmentPassword::read_from(&b"\xff"[..]).is_err());
+    Ok(())
+}
+
+fn certificate_tag(domain: &str) -> String {
+    format!("{domain}/certificate")
+}
+
+fn transport_tag(domain: &str) -> String {
+    format!("{domain}/transport")
+}
+
+/// Identify a fully persisted enrollment without authenticating as an Entra user.
+pub fn existing_device_enrollment<D: KeyStoreTxn>(
+    cfg: &HimmelblauConfig,
+    domain: &str,
+    keystore: &mut D,
+) -> Result<Option<Uuid>, String> {
+    let generated = HimmelblauConfig::generated_enrollment_config()?;
+    let stored_id = generated.get(domain, "device_id");
+    if cfg.get(domain, "device_id") != stored_id {
+        return Err("The configured device ID does not match the generated enrollment".into());
+    }
+    let certificate: Option<LoadableMsDeviceEnrolmentKey> = keystore
+        .get_tagged_hsm_key(&certificate_tag(domain))
+        .map_err(|_| "Could not read the stored device certificate")?;
+    let transport: Option<LoadableMsOapxbcRsaKey> = keystore
+        .get_tagged_hsm_key(&transport_tag(domain))
+        .map_err(|_| "Could not read the stored device transport key")?;
+    match (stored_id, certificate, transport) {
+        (None, None, None) if generated.get(domain, "intune_device_id").is_none() => Ok(None),
+        (Some(id), Some(_), Some(_)) => Uuid::parse_str(&id)
+            .map(Some)
+            .map_err(|_| "The stored Entra device ID is invalid".into()),
+        _ => Err("Incomplete Entra device enrollment on disk. Reconcile the device state before retrying.".into()),
+    }
+}
+
+fn device_enrollment_error(error: &MsalError) -> String {
+    if is_mfa_required_for_enrollment(error) {
+        return "Entra requires MFA for this account. Unattended password enrollment was denied."
+            .into();
+    }
+    match error {
+        MsalError::AADSTSError(err) => {
+            format!("Entra rejected device enrollment (AADSTS{})", err.code)
+        }
+        MsalError::AcquireTokenFailed(response) => response.error_codes.first().map_or_else(
+            || "Entra rejected device enrollment".into(),
+            |code| format!("Entra rejected device enrollment (AADSTS{code})"),
+        ),
+        error => enrollment_error_to_user_message(error),
     }
 }
 
@@ -4376,7 +4467,7 @@ impl HimmelblauProvider {
     impl_himmelblau_hello_key_helpers!();
 
     fn fetch_cert_key_tag(&self) -> String {
-        format!("{}/certificate", self.domain)
+        certificate_tag(&self.domain)
     }
 
     fn fetch_intune_key_tag(&self) -> String {
@@ -4384,7 +4475,7 @@ impl HimmelblauProvider {
     }
 
     fn fetch_tranport_key_tag(&self) -> String {
-        format!("{}/transport", self.domain)
+        transport_tag(&self.domain)
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -5081,6 +5172,88 @@ impl HimmelblauProvider {
         })
     }
 
+    /// Obtain an enrollment token without entering user authentication or its caches.
+    pub(crate) async fn enroll_device_with_password<D: KeyStoreTxn + Send>(
+        &self,
+        account: &str,
+        password: &DeviceEnrollmentPassword,
+        keystore: &mut D,
+        tpm: &mut tpm::provider::BoxedDynTpm,
+        machine_key: &tpm::structures::StorageKey,
+        ownership: (u32, u32),
+    ) -> Result<Uuid, String> {
+        let tenant_id = self
+            .graph
+            .tenant_id()
+            .await
+            .map_err(|_| "Could not discover the configured Microsoft Entra tenant")?;
+        let tenant =
+            Uuid::parse_str(&tenant_id).map_err(|_| "Invalid configured Entra tenant ID")?;
+        if self.is_consumer_tenant().await
+            || tenant_id.eq_ignore_ascii_case("9188040d-6c67-4c5b-b112-36a304b66dad")
+            || tenant_id.eq_ignore_ascii_case("9cd80435-793b-4f48-844b-6b3f37d1c1f3")
+        {
+            return Err(
+                "Device enrollment requires a Microsoft Entra work or school tenant".into(),
+            );
+        }
+        let authority = self
+            .graph
+            .authority_host()
+            .await
+            .map_err(|_| "Could not discover the configured Microsoft Entra authority")?;
+        let graph_url = self
+            .graph
+            .graph_url()
+            .await
+            .map_err(|_| "Could not discover the configured Microsoft Graph URL")?;
+        let token = {
+            let client = self.client.lock().await;
+            client
+                .set_authority(&format!("https://{authority}/{tenant_id}"))
+                .map_err(|_| "Could not configure the Microsoft Entra authority")?;
+            client
+                .acquire_token_by_username_password_for_device_enrollment(account, &password.0)
+                .await
+                .map_err(|err| device_enrollment_error(&err))?
+        };
+        if !token
+            .spn()
+            .is_ok_and(|spn| spn.to_lowercase() == account.to_lowercase())
+            || token
+                .tenant_id()
+                .ok()
+                .and_then(|id| Uuid::parse_str(&id).ok())
+                != Some(tenant)
+        {
+            return Err(
+                "The authenticated identity does not match the requested Entra account and tenant"
+                    .into(),
+            );
+        }
+        let attrs = EnrollAttrs::new(
+            self.domain.clone(),
+            None,
+            None,
+            Some(JoinType::Join.into()),
+            None,
+        )
+        .map_err(|_| "Could not prepare Entra device enrollment")?;
+        let device_id = self
+            .store_entra_device_keys(tpm, &token, keystore, machine_key, attrs)
+            .await
+            .map_err(|err| device_enrollment_error(&err))?;
+        let id = Uuid::parse_str(&device_id).map_err(|_| "Entra returned an invalid device ID")?;
+        let mut cfg = self.config.lock().await;
+        cfg.set(&self.domain, "tenant_id", &tenant_id);
+        cfg.set(&self.domain, "authority_host", &authority);
+        cfg.set(&self.domain, "graph_url", &graph_url);
+        cfg.set(&self.domain, "device_id", &device_id);
+        cfg.write_enrollment_config(ownership.0, ownership.1)
+            .map_err(|_| "Could not save the generated Entra configuration")?;
+        Ok(id)
+    }
+
     #[instrument(level = "debug", skip_all)]
     async fn join_domain<D: KeyStoreTxn + Send>(
         &self,
@@ -5098,79 +5271,75 @@ impl HimmelblauProvider {
             Some(join_type.into()),
             None,
         )?;
-        // A client write lock is required here.
-        let res = self
+        let device_id = self
+            .store_entra_device_keys(tpm, token, keystore, machine_key, attrs.clone())
+            .await?;
+        let intune_device_id = match self
+            .intune_enroll(Some(&device_id), Some(&attrs), tpm, token, machine_key)
+            .await
+        {
+            Ok((intune_key, intune_device_id)) => {
+                let intune_tag = self.fetch_intune_key_tag();
+                if let Err(e) = keystore.insert_tagged_hsm_key(&intune_tag, &intune_key) {
+                    error!(?e, "Failed inserting the intune key into the keystore.");
+                    return Err(MsalError::GeneralFailure(format!(
+                        "Failed to enroll in Intune: {:?}",
+                        e
+                    )));
+                }
+                Some(intune_device_id)
+            }
+            Err(IdpError::NotFound { .. }) => None,
+            Err(e) => {
+                error!(
+                    ?e,
+                    "Failed to enroll in Intune during domain join, will retry later."
+                );
+                None
+            }
+        };
+
+        let mut config = self.config.lock().await;
+        if let Some(intune_device_id) = intune_device_id {
+            config.set(&self.domain, "intune_device_id", &intune_device_id);
+        }
+        config.set(&self.domain, "device_id", &device_id);
+        debug!(
+            "Setting domain {} config device_id to {}",
+            self.domain, &device_id
+        );
+        if let Err(e) = config.write_server_config() {
+            return Err(MsalError::GeneralFailure(format!(
+                "Failed to write domain join configuration: {:?}",
+                e
+            )));
+        }
+        Ok(())
+    }
+
+    #[instrument(level = "debug", skip_all)]
+    async fn store_entra_device_keys<D: KeyStoreTxn + Send>(
+        &self,
+        tpm: &mut tpm::provider::BoxedDynTpm,
+        token: &UnixUserToken,
+        keystore: &mut D,
+        machine_key: &tpm::structures::StorageKey,
+        attrs: EnrollAttrs,
+    ) -> Result<String, MsalError> {
+        let (transport_key, certificate, device_id) = self
             .client
             .lock()
             .await
-            .enroll_device(&token.refresh_token, attrs.clone(), tpm, machine_key)
-            .await;
-        match res {
-            Ok((new_loadable_transport_key, new_loadable_cert_key, device_id)) => {
-                info!("Joined domain {} with device id {}", self.domain, device_id);
-                // Store the new_loadable_cert_key in the keystore
-                let csr_tag = self.fetch_cert_key_tag();
-                if let Err(e) = keystore.insert_tagged_hsm_key(&csr_tag, &new_loadable_cert_key) {
-                    return Err(MsalError::TPMFail(format!(
-                        "Failed to join the domain: {:?}",
-                        e
-                    )));
-                }
-                // Store the new_loadable_transport_key
-                let transport_tag = self.fetch_tranport_key_tag();
-                if let Err(e) =
-                    keystore.insert_tagged_hsm_key(&transport_tag, &new_loadable_transport_key)
-                {
-                    return Err(MsalError::TPMFail(format!(
-                        "Failed to join the domain: {:?}",
-                        e
-                    )));
-                }
-
-                let intune_device_id = match self
-                    .intune_enroll(Some(&device_id), Some(&attrs), tpm, token, machine_key)
-                    .await
-                {
-                    Ok((intune_key, intune_device_id)) => {
-                        let intune_tag = self.fetch_intune_key_tag();
-                        if let Err(e) = keystore.insert_tagged_hsm_key(&intune_tag, &intune_key) {
-                            error!(?e, "Failed inserting the intune key into the keystore.");
-                            return Err(MsalError::GeneralFailure(format!(
-                                "Failed to enroll in Intune: {:?}",
-                                e
-                            )));
-                        }
-                        Some(intune_device_id)
-                    }
-                    Err(IdpError::NotFound { .. }) => None,
-                    Err(e) => {
-                        error!(
-                            ?e,
-                            "Failed to enroll in Intune during domain join, will retry later."
-                        );
-                        None
-                    }
-                };
-
-                let mut config = self.config.lock().await;
-                if let Some(intune_device_id) = intune_device_id {
-                    config.set(&self.domain, "intune_device_id", &intune_device_id);
-                }
-                config.set(&self.domain, "device_id", &device_id);
-                debug!(
-                    "Setting domain {} config device_id to {}",
-                    self.domain, &device_id
-                );
-                if let Err(e) = config.write_server_config() {
-                    return Err(MsalError::GeneralFailure(format!(
-                        "Failed to write domain join configuration: {:?}",
-                        e
-                    )));
-                }
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+            .enroll_device(&token.refresh_token, attrs, tpm, machine_key)
+            .await?;
+        info!("Joined domain {} with device id {}", self.domain, device_id);
+        keystore
+            .insert_tagged_hsm_key(&self.fetch_cert_key_tag(), &certificate)
+            .map_err(|err| MsalError::TPMFail(format!("Failed to join the domain: {:?}", err)))?;
+        keystore
+            .insert_tagged_hsm_key(&self.fetch_tranport_key_tag(), &transport_key)
+            .map_err(|err| MsalError::TPMFail(format!("Failed to join the domain: {:?}", err)))?;
+        Ok(device_id)
     }
 
     #[instrument(level = "debug", skip_all)]

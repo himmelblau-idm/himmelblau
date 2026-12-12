@@ -16,8 +16,8 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 use clap::Subcommand;
-use libc::uid_t;
 use libc::gid_t;
+use libc::uid_t;
 
 #[derive(Debug, Subcommand)]
 pub enum IdmapOpt {
@@ -48,7 +48,7 @@ pub enum IdmapOpt {
     Clear {
         #[clap(short, long)]
         debug: bool,
-    }
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,7 +179,7 @@ pub enum ApplicationOpt {
         client_id: String,
         #[clap(long = "schema-app-object-id")]
         schema_app_object_id: String,
-    }
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -390,6 +390,25 @@ pub enum HimmelblauUnixOpt {
         #[clap(long)]
         force_reauth: bool,
     },
+    /// Enroll this device in Microsoft Entra ID as root before Linux user sign-in.
+    ///
+    /// Stop himmelblaud and its activation sockets first. The Himmelblau database
+    /// and machine key must already be initialized. Start the daemon afterward
+    /// to load the enrollment.
+    ///
+    /// The Entra tenant must permit unattended password enrollment for the
+    /// delegated user. Linux user credentials and Intune enrollment are handled
+    /// separately during ordinary sign-in.
+    EnrollDevice {
+        #[clap(short, long)]
+        debug: bool,
+        /// Full UPN of the Entra account permitted to enroll the device.
+        #[arg(long = "name")]
+        account: String,
+        /// Read the first line of a protected secret from redirected standard input.
+        #[arg(long, required = true)]
+        password_stdin: bool,
+    },
     /// Clear or invalidate the himmelblaud resolver cache.
     ///
     /// By default, this marks all cached user and group entries as stale,
@@ -560,14 +579,16 @@ pub enum HimmelblauUnixOpt {
     Version {
         #[clap(short, long)]
         debug: bool,
-    }
+    },
 }
 
 #[derive(Debug, clap::Parser)]
 #[clap(about = "Himmelblau Management Utility")]
 #[cfg_attr(
     feature = "donation-messages",
-    clap(after_help = "Support Himmelblau: Financial support helps keep cloud identity for Linux open.\nLearn more: https://himmelblau-idm.org/donations/")
+    clap(
+        after_help = "Support Himmelblau: Financial support helps keep cloud identity for Linux open.\nLearn more: https://himmelblau-idm.org/donations/"
+    )
 )]
 pub struct HimmelblauUnixParser {
     #[clap(subcommand)]
