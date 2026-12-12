@@ -196,6 +196,17 @@ fn is_device_removed_error(error_codes: &[u32]) -> bool {
     error_codes.contains(&(135011_u32)) || error_codes.contains(&DEVICE_AUTH_FAIL)
 }
 
+fn is_client_request_loop(error: &MsalError) -> bool {
+    const CLIENT_REQUEST_LOOP: u32 = 50196;
+    match error {
+        MsalError::AcquireTokenFailed(response) => {
+            response.error_codes.contains(&CLIENT_REQUEST_LOOP)
+        }
+        MsalError::AADSTSError(response) => response.code == CLIENT_REQUEST_LOOP,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PrtCacheUpdate {
     Fresh,
@@ -2038,7 +2049,7 @@ impl IdProvider for HimmelblauProvider {
                             None, // No password — we only have the PIN
                             &auth_options,
                             None, // No auth_init — user already exists
-                            mfa_method
+                            mfa_method,
                         )
                         .await
                     {
@@ -2074,9 +2085,9 @@ impl IdProvider for HimmelblauProvider {
                         Err(e) => {
                             error!("Failed to initiate reauth MFA flow: {:?}", e);
                             return Ok((
-                                AuthResult::Denied(
-                                    tr("Your session has expired. Please sign in again."),
-                                ),
+                                AuthResult::Denied(tr(
+                                    "Your session has expired. Please sign in again.",
+                                )),
                                 AuthCacheAction::None,
                             ));
                         }
@@ -2094,7 +2105,7 @@ impl IdProvider for HimmelblauProvider {
                             extra_data: None,
                             reauth_hello_pin: Some(reauth_pin_value.clone()),
                         };
-                        debug!("Session expired, initiating FIDO re-authentication with existing Hello key.");
+                        debug!("Starting online FIDO reauthentication and preserving the existing Hello key.");
                         return Ok((
                             AuthResult::Next(AuthRequest::Fido {
                                 fido_challenge,
@@ -2115,9 +2126,10 @@ impl IdProvider for HimmelblauProvider {
                         extra_data: None,
                         reauth_hello_pin: Some(reauth_pin_value.clone()),
                     };
-                    debug!("Session expired, initiating MFA re-authentication with existing Hello key.");
+                    debug!("Starting online MFA reauthentication and preserving the existing Hello key.");
                     return Ok((
-                        AuthResult::Next(AuthRequest::MFAPoll {enrollment: None,
+                        AuthResult::Next(AuthRequest::MFAPoll {
+                            enrollment: None,
                             msg,
                             // Kanidm pam expects a polling_interval in
                             // seconds, not milliseconds.
@@ -2159,9 +2171,9 @@ impl IdProvider for HimmelblauProvider {
                         Err(e) => {
                             error!("Failed to initiate reauth device flow: {:?}", e);
                             return Ok((
-                                AuthResult::Denied(
-                                    tr("Your session has expired. Please sign in again."),
-                                ),
+                                AuthResult::Denied(tr(
+                                    "Your session has expired. Please sign in again.",
+                                )),
                                 AuthCacheAction::None,
                             ));
                         }
@@ -2175,9 +2187,10 @@ impl IdProvider for HimmelblauProvider {
                         extra_data: None,
                         reauth_hello_pin: Some(reauth_pin_value),
                     };
-                    debug!("Session expired, initiating DAG re-authentication with existing Hello key.");
+                    debug!("Starting online DAG reauthentication and preserving the existing Hello key.");
                     return Ok((
-                        AuthResult::Next(AuthRequest::MFAPoll {enrollment: None,
+                        AuthResult::Next(AuthRequest::MFAPoll {
+                            enrollment: None,
                             msg,
                             // Kanidm pam expects a polling_interval in
                             // seconds, not milliseconds.
@@ -2440,7 +2453,7 @@ impl IdProvider for HimmelblauProvider {
                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                     token
                 } else if $keytype == KeyType::Hello {
-                    match self
+                    let hello_result = self
                         .client
                         .lock()
                         .await
@@ -2453,8 +2466,8 @@ impl IdProvider for HimmelblauProvider {
                             tpm,
                             machine_key,
                         )
-                        .await
-                    {
+                        .await;
+                    match hello_result {
                         Ok(token) => {
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                             token
@@ -2505,6 +2518,10 @@ impl IdProvider for HimmelblauProvider {
                                 AuthCacheAction::None,
                             ));
                         }
+                        Err(ref e) if !$hello_key_was_just_provisioned && is_client_request_loop(e) => {
+                            info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                            request_reauth!($cred.clone());
+                        }
                         Err(MsalError::AcquireTokenFailed(e)) => {
                             if e.error_codes.contains(&CONSENT_REQUIRED) {
                                 /* Consent has not been granted for the application
@@ -2513,7 +2530,7 @@ impl IdProvider for HimmelblauProvider {
                                  * names will not be resolved. */
                                 warn!("Consent not granted for Graph API access. \
                                        Retrying authentication without Graph API scopes.");
-                                match self
+                                let hello_result = self
                                     .client
                                     .lock()
                                     .await
@@ -2526,11 +2543,15 @@ impl IdProvider for HimmelblauProvider {
                                         tpm,
                                         machine_key,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match hello_result {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref e) if !$hello_key_was_just_provisioned && is_client_request_loop(e) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(e) => {
                                         error!("Failed to authenticate with hello key (retry): {:?}", e);
@@ -2555,7 +2576,7 @@ impl IdProvider for HimmelblauProvider {
                                      Retrying with default app ID.",
                                     e.error_description
                                 );
-                                match self
+                                let hello_result = self
                                     .client
                                     .lock()
                                     .await
@@ -2568,11 +2589,15 @@ impl IdProvider for HimmelblauProvider {
                                         tpm,
                                         machine_key,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match hello_result {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref e) if !$hello_key_was_just_provisioned && is_client_request_loop(e) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(e) => {
                                         error!("Failed to authenticate with hello key (fallback): {:?}", e);
@@ -2601,7 +2626,7 @@ impl IdProvider for HimmelblauProvider {
                                 "AADSTS error with Edge Browser app. \
                                  Retrying with default app ID."
                             );
-                            match self
+                            let hello_result = self
                                 .client
                                 .lock()
                                 .await
@@ -2614,11 +2639,15 @@ impl IdProvider for HimmelblauProvider {
                                     tpm,
                                     machine_key,
                                 )
-                                .await
-                            {
+                                .await;
+                            match hello_result {
                                 Ok(token) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                     token
+                                }
+                                Err(ref e) if !$hello_key_was_just_provisioned && is_client_request_loop(e) => {
+                                    info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                    request_reauth!($cred.clone());
                                 }
                                 Err(e) => {
                                     error!("Failed to authenticate with hello key (AADSTS fallback): {:?}", e);
@@ -5465,9 +5494,9 @@ impl HimmelblauProvider {
 mod tests {
     use super::{cloud_tgt_is_fresh, kerberos_credentials_end_secs, ticket_remaining_validity};
     use super::{
-        enrollment_error_to_user_message, is_device_removed_error, is_mfa_required_for_enrollment,
-        is_sspr_required, is_unavailable_mfa_method_error, mfa_flow_uses_push_hint,
-        password_change_required, unexpired_prt_entry, CONSENT_REQUIRED,
+        enrollment_error_to_user_message, is_client_request_loop, is_device_removed_error,
+        is_mfa_required_for_enrollment, is_sspr_required, is_unavailable_mfa_method_error,
+        mfa_flow_uses_push_hint, password_change_required, unexpired_prt_entry, CONSENT_REQUIRED,
         PASSWORD_RESET_REGISTRATION_REQUIRED,
     };
     use crate::idprovider::common::RefreshCacheEntry;
@@ -5779,6 +5808,26 @@ mod tests {
             })
         ));
         assert!(!is_mfa_required_for_enrollment(&MsalError::RequestFailed(
+            "network down".to_string()
+        )));
+    }
+
+    #[test]
+    fn client_request_loop_matches_structured_entra_errors() {
+        for code in [50196, 135010, 50034] {
+            let error = MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![code],
+            });
+            assert_eq!(is_client_request_loop(&error), code == 50196);
+            assert_eq!(
+                is_client_request_loop(&MsalError::AADSTSError(AADSTSError::new(code, None))),
+                code == 50196
+            );
+        }
+        assert!(!is_client_request_loop(&MsalError::RequestFailed(
             "network down".to_string()
         )));
     }
