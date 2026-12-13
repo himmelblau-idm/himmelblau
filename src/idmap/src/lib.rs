@@ -231,6 +231,23 @@ impl Idmap {
         Ok(())
     }
 
+    /// Register `tenant_id` with `range`, or confirm that it is already
+    /// registered with exactly this range. A provider that retries its
+    /// initialization calls this again with the same values. A different
+    /// range for the tenant, or an overlap with another tenant, is still
+    /// rejected with `IDMAP_COLLISION`.
+    pub fn ensure_gen_domain(
+        &mut self,
+        domain_name: &str,
+        tenant_id: &str,
+        range: (u32, u32),
+    ) -> Result<(), IdmapError> {
+        match self.ranges.get(tenant_id) {
+            Some(existing) if existing.min == range.0 && existing.max == range.1 => Ok(()),
+            _ => self.add_gen_domain(domain_name, tenant_id, range),
+        }
+    }
+
     pub fn gen_to_unix(&self, tenant_id: &str, input: &str) -> Result<u32, IdmapError> {
         let range = self.ranges.get(tenant_id).ok_or(IDMAP_NO_DOMAIN)?;
         let range_size = inclusive_range_size(*range)?.get();
@@ -674,6 +691,34 @@ mod tests {
         assert_eq!(IDMAP_NO_REVERSE.0, 14);
         assert_eq!(IDMAP_ERR_LAST.0, 16);
         assert_eq!(format!("{IDMAP_NO_RANGE:?}"), "IdmapError(IDMAP_NO_RANGE)");
+    }
+
+    #[test]
+    fn ensure_gen_domain_accepts_only_the_same_range() -> Result<(), Box<dyn std::error::Error>> {
+        let mut idmap = Idmap::new()?;
+        idmap.ensure_gen_domain("domain-a", "tenant-a", (1000, 1999))?;
+        // A retried initialization registers the same tenant and range again.
+        idmap.ensure_gen_domain("domain-a", "tenant-a", (1000, 1999))?;
+        assert_eq!(
+            idmap.add_gen_domain("domain-a", "tenant-a", (1000, 1999)),
+            Err(IDMAP_COLLISION),
+            "add_gen_domain stays strict"
+        );
+        assert_eq!(
+            idmap.ensure_gen_domain("domain-a", "tenant-a", (1000, 2999)),
+            Err(IDMAP_COLLISION),
+            "A changed range for a registered tenant should be rejected"
+        );
+        assert_eq!(
+            idmap.ensure_gen_domain("domain-b", "tenant-b", (1500, 2499)),
+            Err(IDMAP_COLLISION),
+            "An overlap with another tenant should be rejected"
+        );
+        assert_eq!(
+            idmap.gen_to_unix("tenant-b", "user@example.com"),
+            Err(IDMAP_NO_DOMAIN)
+        );
+        Ok(())
     }
 
     #[test]

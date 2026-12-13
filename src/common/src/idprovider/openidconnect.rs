@@ -1592,6 +1592,66 @@ mod tests {
 
         assert!(mapped.is_empty());
     }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn delayed_init_retries_discovery_after_failure() {
+        // The first discovery fails after the idmap range was registered
+        // (e.g. no DNS yet at boot). The next attempt, without a daemon
+        // restart, must accept the registered range and run discovery
+        // again instead of failing with IDMAP_COLLISION (#2127).
+        use super::OidcProvider;
+        use crate::config::HimmelblauConfig;
+        use crate::idprovider::interface::CacheState;
+        use idmap::Idmap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::SystemTime;
+        use tokio::sync::Mutex;
+
+        // Every connection is a discovery attempt; closing it makes the
+        // attempt fail like an unreachable issuer.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("https://{}", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let server_attempts = attempts.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                server_attempts.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+
+        let mut config = HimmelblauConfig::new(Some("/dev/null")).unwrap();
+        config.set("global", "oidc_issuer_url", &issuer);
+        config.set("oidc", "app_id", "fixture-client");
+        let config = Arc::new(Mutex::new(config));
+        let idmap = Arc::new(Mutex::new(Idmap::new().unwrap()));
+        let provider = OidcProvider::new(&config, "oidc", &idmap).unwrap();
+
+        let mut seen = 0;
+        for attempt in 1..=2 {
+            assert!(!provider.attempt_online(SystemTime::now()).await);
+            assert!(matches!(
+                *provider.state.lock().await,
+                CacheState::OfflineNextCheck(_)
+            ));
+            let now_seen = attempts.load(Ordering::SeqCst);
+            assert!(
+                now_seen > seen,
+                "attempt {attempt} did not reach OIDC discovery"
+            );
+            seen = now_seen;
+        }
+        let tenant_id = provider.tenant_id().await.unwrap().to_string();
+        assert!(idmap
+            .lock()
+            .await
+            .gen_to_unix(&tenant_id, "user@example.com")
+            .is_ok());
+        server.abort();
+    }
 }
 
 const HIMMELBLAU_OIDC_NAMESPACE: uuid::Uuid = uuid::uuid!("e669513b-1345-4853-96a7-596243184319");
@@ -2544,12 +2604,14 @@ impl OidcProvider {
         // via PAM indicating that the network is down.
         let init = self.client.client.lock().await.is_some();
         if !init {
-            // Initialize the idmap range
+            // Initialize the idmap range. A previous attempt may have
+            // registered it and then failed discovery, so accept the same
+            // tenant and range again (#2127).
             let tenant_id = self.tenant_id().await?.to_string();
             let range = self.config.lock().await.get_idmap_range(&self.domain);
             let mut idmap = self.idmap.lock().await;
             idmap
-                .add_gen_domain(&self.domain, &tenant_id, range)
+                .ensure_gen_domain(&self.domain, &tenant_id, range)
                 .map_err(|e| {
                     error!("Failed adding the idmap domain: {}", e);
                     IdpError::BadRequest
