@@ -2050,12 +2050,17 @@ impl OidcApplication {
             let http_client = reqwest::ClientBuilder::new()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(request_timeout / 2))
-                .timeout(std::time::Duration::from_secs(request_timeout))
-                .build()
-                .map_err(|e| {
-                    error!(?e, "Failed to build HTTP client for OIDC");
-                    IdpError::BadRequest
-                })?;
+                .timeout(std::time::Duration::from_secs(request_timeout));
+            // Unit tests talk to a loopback listener; a proxy from the
+            // environment (HTTPS_PROXY without a NO_PROXY for 127.0.0.1)
+            // would send their requests elsewhere. Builds outside tests keep
+            // the environment proxies.
+            #[cfg(test)]
+            let http_client = http_client.no_proxy();
+            let http_client = http_client.build().map_err(|e| {
+                error!(?e, "Failed to build HTTP client for OIDC");
+                IdpError::BadRequest
+            })?;
 
             // Discover provider metadata (includes our custom device endpoint field).
             let provider_metadata =
