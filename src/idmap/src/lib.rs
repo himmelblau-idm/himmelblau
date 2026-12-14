@@ -236,6 +236,10 @@ impl Idmap {
     /// initialization calls this again with the same values. A different
     /// range for the tenant, or an overlap with another tenant, is still
     /// rejected with `IDMAP_COLLISION`.
+    ///
+    /// The check is by tenant, as the map is: a second domain that resolves
+    /// to the same tenant with the same range shares that mapping
+    /// instead of failing.
     pub fn ensure_gen_domain(
         &mut self,
         domain_name: &str,
