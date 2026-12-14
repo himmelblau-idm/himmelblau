@@ -237,6 +237,17 @@ fn is_device_removed_error(error_codes: &[u32]) -> bool {
     error_codes.contains(&(135011_u32)) || error_codes.contains(&DEVICE_AUTH_FAIL)
 }
 
+fn is_client_request_loop(error: &MsalError) -> bool {
+    const CLIENT_REQUEST_LOOP: u32 = 50196;
+    match error {
+        MsalError::AcquireTokenFailed(response) => {
+            response.error_codes.contains(&CLIENT_REQUEST_LOOP)
+        }
+        MsalError::AADSTSError(response) => response.code == CLIENT_REQUEST_LOOP,
+        _ => false,
+    }
+}
+
 const SIGN_IN_FREQUENCY_EXPIRED: u32 = 70043;
 
 fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
@@ -2588,6 +2599,10 @@ impl IdProvider for HimmelblauProvider {
                                 AuthCacheAction::None,
                             ));
                         }
+                        Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                            info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                            request_reauth!($cred.clone());
+                        }
                         Err(MsalError::AcquireTokenFailed(e)) => {
                             if is_sign_in_frequency_expired(&e.error_codes) {
                                 self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -2617,6 +2632,10 @@ impl IdProvider for HimmelblauProvider {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -2663,6 +2682,10 @@ impl IdProvider for HimmelblauProvider {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -2713,6 +2736,10 @@ impl IdProvider for HimmelblauProvider {
                                 Ok(token) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                     token
+                                }
+                                Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                    info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                    request_reauth!($cred.clone());
                                 }
                                 Err(MsalError::AcquireTokenFailed(e)) if is_sign_in_frequency_expired(&e.error_codes) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -6037,6 +6064,28 @@ mod tests {
             })
         ));
         assert!(!is_mfa_required_for_enrollment(&MsalError::RequestFailed(
+            "network down".to_string()
+        )));
+    }
+
+    #[test]
+    fn client_request_loop_matches_structured_entra_errors() {
+        for code in [50196, 135010, 50034] {
+            let error = MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![code],
+            });
+            assert_eq!(super::is_client_request_loop(&error), code == 50196);
+            assert_eq!(
+                super::is_client_request_loop(&MsalError::AADSTSError(AADSTSError::new(
+                    code, None
+                ))),
+                code == 50196
+            );
+        }
+        assert!(!super::is_client_request_loop(&MsalError::RequestFailed(
             "network down".to_string()
         )));
     }
