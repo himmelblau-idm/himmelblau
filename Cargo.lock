@@ -2218,6 +2218,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8d1add55171497b4705a648c6b583acafb01d58050a51727785f0b2c8e0a2b2"
 
 [[package]]
+name = "greeter-browser"
+version = "5.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "group"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2467,6 +2479,7 @@ dependencies = [
  "der 0.8.3",
  "futures",
  "gettext-rs",
+ "greeter-browser",
  "hashbrown 0.17.1",
  "hostname",
  "idmap",
@@ -4691,6 +4704,13 @@ dependencies = [
 [[package]]
 name = "qr-greeter"
 version = "5.0.0"
+dependencies = [
+ "greeter-browser",
+ "libc",
+ "libloading",
+ "nix",
+ "serde_json",
+]
 
 [[package]]
 name = "qrcodegen"

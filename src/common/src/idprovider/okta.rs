@@ -1285,6 +1285,7 @@ impl IdProvider for OktaProvider {
         service: &str,
         no_hello_pin: bool,
         force_reauth: bool,
+        _gdm_browser: bool,
         keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,
         _machine_key: &tpm::structures::StorageKey,

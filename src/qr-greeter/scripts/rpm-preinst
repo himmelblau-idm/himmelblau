@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+# An existing socket file means an earlier version could already have been
+# enabled or disabled by the administrator.
+if [ "${1:-0}" -gt 1 ] && [ -f /usr/lib/systemd/system/himmelblau-greeter-browser.socket ]; then
+    install -d -m 0755 /var/lib/himmelblau-qr-greeter
+    touch /var/lib/himmelblau-qr-greeter/browser-socket-initialized
+fi

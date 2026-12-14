@@ -100,6 +100,9 @@ pub struct UserToken {
 }
 
 pub enum AuthCredHandler {
+    GdmBrowserPin,
+    EntraBrowser(Box<super::himmelblau::EntraBrowserFlow>),
+    OidcBrowser(Box<super::openidconnect::OidcBrowserFlow>),
     /// Native IDX state is owned by this PAM session, never an Entra MFA flow.
     InteractionCode(Box<super::okta::NativeAuthSession>),
     /// Preserve the freshly authenticated OIDC identity through the local TOTP.
@@ -146,6 +149,8 @@ pub enum AuthCredHandler {
         /// Whether the device is domain joined for Entra ROPC/MFA behavior.
         /// Generic OIDC providers ignore this field.
         is_domain_joined: bool,
+        /// Whether the local greeter can replace device authorization.
+        gdm_browser: bool,
     },
     None,
 }
@@ -153,6 +158,9 @@ pub enum AuthCredHandler {
 impl fmt::Debug for AuthCredHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            AuthCredHandler::EntraBrowser(_) | AuthCredHandler::OidcBrowser(_) => {
+                f.write_str("BrowserSignIn { .. }")
+            }
             AuthCredHandler::InteractionCode(..) => f.write_str("InteractionCode { .. }"),
             AuthCredHandler::OidcPinTotp { .. } => f.write_str("OidcPinTotp { .. }"),
             AuthCredHandler::MFA { .. } => f.write_str("MFA { .. }"),
@@ -161,12 +169,14 @@ impl fmt::Debug for AuthCredHandler {
             AuthCredHandler::HelloTOTP { .. } => f.write_str("HelloTOTP { .. }"),
             AuthCredHandler::ChangePassword { .. } => f.write_str("ChangePassword { .. }"),
             AuthCredHandler::PasswordFirst { .. } => f.write_str("PasswordFirst { .. }"),
+            AuthCredHandler::GdmBrowserPin => f.write_str("GdmBrowserPin"),
             AuthCredHandler::None => f.write_str("None"),
         }
     }
 }
 
 pub enum AuthRequest {
+    BrowserSignIn(greeter_browser::Challenge),
     WebAuthn {
         enrollment: Option<crate::unix_proto::EnrollmentPresentation>,
         operation: crate::unix_proto::WebAuthnOperation,
@@ -220,6 +230,7 @@ pub enum AuthRequest {
 impl Into<PamAuthResponse> for AuthRequest {
     fn into(self) -> PamAuthResponse {
         match self {
+            AuthRequest::BrowserSignIn(challenge) => PamAuthResponse::BrowserSignIn(challenge),
             AuthRequest::WebAuthn {
                 enrollment,
                 operation,
@@ -374,6 +385,7 @@ pub trait IdProvider {
         _service: &str,
         _no_hello_pin: bool,
         _force_reauth: bool,
+        _gdm_browser: bool,
         _keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,
         _machine_key: &tpm::structures::StorageKey,

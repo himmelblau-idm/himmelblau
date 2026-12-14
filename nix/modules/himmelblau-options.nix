@@ -109,10 +109,13 @@ in
       type = types.nullOr (types.str);
       default = "http://localhost:8765/callback";
       description = ''
-        Redirect URI supplied to native OIDC Interaction Code requests. Register this
+        Redirect URI supplied to generic OIDC authorization-code requests in the GDM
+        browser and to native OIDC Interaction Code requests. Register this
         exact URI on the public OIDC application identified by app_id, or configure
-        the URI already registered there. A URI without a fragment or embedded
-        credentials is required.
+        the URI already registered there. For the GDM browser use an HTTPS URI or an
+        HTTP URI with localhost, 127.0.0.1, or [::1] as the host. The browser captures
+        the redirect locally. Use a URI without embedded credentials, a query, or a
+        fragment.
         
         Native PAM flows do not open a callback listener. Policies requiring a browser
         redirect or external callback must offer another supported native method;
@@ -658,7 +661,7 @@ in
       type = types.nullOr (types.bool);
       default = true;
       description = ''
-        A boolean option that enables the experimental multi-factor authentication (MFA) flow, which permits Hello authentication. This experimental flow may encounter failures in certain edge cases. If disabled, the system enforces the Device Authorization Grant (DAG) flow for MFA, which is more robust but does not support Hello authentication.
+        A boolean option that enables the experimental multi-factor authentication (MFA) flow, which permits Hello authentication. This experimental flow may encounter failures in certain edge cases. If disabled, a supported GDM login screen with the Himmelblau greeter and its browser service uses interactive browser sign-in where device authorization would normally be offered. Other services, and GDM when the browser is unavailable, can continue with device authorization.
       '';
       example = false;
     };

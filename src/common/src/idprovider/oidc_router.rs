@@ -389,14 +389,15 @@ impl IdProvider for OidcRouter {
         service: &str,
         no_hello_pin: bool,
         force_reauth: bool,
+        gdm_browser: bool,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
         machine_key: &tpm::structures::StorageKey,
         shutdown: &broadcast::Receiver<()>,
     ) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
         match self.backend().await {
-            Ok(Backend::Standard(p)) => p.unix_user_online_auth_init(account, token, service, no_hello_pin, force_reauth, keystore, tpm, machine_key, shutdown).await,
-            Ok(Backend::Native(p)) => p.unix_user_online_auth_init(account, token, service, no_hello_pin, force_reauth, keystore, tpm, machine_key, shutdown).await,
+            Ok(Backend::Standard(p)) => p.unix_user_online_auth_init(account, token, service, no_hello_pin, force_reauth, gdm_browser, keystore, tpm, machine_key, shutdown).await,
+            Ok(Backend::Native(p)) => p.unix_user_online_auth_init(account, token, service, no_hello_pin, force_reauth, gdm_browser, keystore, tpm, machine_key, shutdown).await,
             Err(_) => Ok((AuthRequest::InitDenied { msg: tr("OIDC authentication is unavailable. Check the issuer, client ID, registered redirect URI and enabled grants.") }, AuthCredHandler::None)),
         }
     }
@@ -822,6 +823,7 @@ mod tests {
                 None,
                 "login",
                 true,
+                false,
                 false,
                 &mut txn,
                 &mut tpm,
