@@ -1117,7 +1117,7 @@ async fn handle_client(
                     trace!("compliance check requested");
 
                     if !compliance_check_applies(&cfg) {
-                        info!("compliance check: not applicable for current configuration");
+                        debug!("compliance check: not applicable for current configuration");
                         return ClientResponse::NotApplicable;
                     }
 
