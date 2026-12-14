@@ -276,6 +276,13 @@ pub enum CredOpt {
     ///
     /// Example:
     ///     aad-tool cred secret --client-id <CLIENT_ID> --domain <DOMAIN>
+    ///
+    /// For scripted provisioning, use --secret-stdin to read one line from stdin.
+    /// A trailing LF or CRLF is removed; other whitespace is preserved.
+    /// Empty secrets are rejected for both input methods.
+    ///
+    /// Example using a protected secret file:
+    ///     aad-tool cred secret --client-id <CLIENT_ID> --domain <DOMAIN> --secret-stdin < /path/to/secret
     #[command(verbatim_doc_comment)]
     Secret {
         #[clap(short, long)]
@@ -286,6 +293,9 @@ pub enum CredOpt {
         /// The tenant domain this secret is associated with.
         #[arg(long)]
         domain: String,
+        /// Read the client secret from stdin instead of prompting.
+        #[arg(long)]
+        secret_stdin: bool,
     },
 
     /// Generate an RS256 HSM-backed key pair with a self-signed certificate

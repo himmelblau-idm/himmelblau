@@ -389,6 +389,12 @@ Run this command and enter the value at the no\-echo prompt to store it in Himme
 When this cred needs renewed in the future, simple run this command again to replace the expired secret.
 .PP
 Example: aad\-tool cred secret \fB\-\-client\-id\fR <CLIENT_ID> \fB\-\-domain\fR <DOMAIN>
+.PP
+For scripted provisioning, use \fB\-\-secret\-stdin\fR to read one line from stdin.
+A trailing LF or CRLF is removed; other whitespace is preserved.
+Empty secrets are rejected for both input methods.
+.PP
+Example using a protected secret file: aad\-tool cred secret \fB\-\-client\-id\fR <CLIENT_ID> \fB\-\-domain\fR <DOMAIN> \fB\-\-secret\-stdin\fR < /path/to/secret
 .SS OPTIONS
 .HP
 \fB\-d\fR, \fB\-\-debug\fR
@@ -400,6 +406,10 @@ The Azure AD application (client) ID this secret is associated with
 \fB\-\-domain\fR <DOMAIN>
 .IP
 The tenant domain this secret is associated with
+.HP
+\fB\-\-secret\-stdin\fR
+.IP
+Read the client secret from stdin instead of prompting
 .HP
 \fB\-h\fR, \fB\-\-help\fR
 .IP

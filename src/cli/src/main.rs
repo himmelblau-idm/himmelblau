@@ -126,6 +126,29 @@ struct ConfidentialClientSecretInfo<'a> {
     client_id: &'a str,
 }
 
+fn validate_client_secret(secret: Zeroizing<String>) -> io::Result<Zeroizing<String>> {
+    if secret.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Client secret must not be empty",
+        ));
+    }
+    Ok(secret)
+}
+
+fn read_client_secret_from_stdin(reader: &mut impl io::BufRead) -> io::Result<Zeroizing<String>> {
+    let mut secret = Zeroizing::new(String::new());
+    reader.read_line(&mut secret)?;
+    // Remove only the line ending; spaces may be part of the secret.
+    if secret.ends_with('\n') {
+        secret.pop();
+        if secret.ends_with('\r') {
+            secret.pop();
+        }
+    }
+    Ok(secret)
+}
+
 #[derive(Debug, Deserialize)]
 struct BrokerTokenResponse {
     #[serde(rename = "accessToken")]
@@ -918,6 +941,7 @@ async fn main() -> ExitCode {
             debug,
             client_id: _,
             domain: _,
+            secret_stdin: _,
         }) => debug,
         HimmelblauUnixOpt::Cred(CredOpt::Delete {
             debug,
@@ -1527,6 +1551,7 @@ async fn main() -> ExitCode {
             debug: _,
             client_id,
             domain,
+            secret_stdin,
         }) => {
             debug!("Starting add-cred secret tool ...");
 
@@ -1565,8 +1590,13 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE
             );
 
-            let secret = match prompt_password("Client secret: ") {
-                Ok(secret) => Zeroizing::new(secret),
+            let secret = if secret_stdin {
+                read_client_secret_from_stdin(&mut io::stdin().lock())
+            } else {
+                prompt_password("Client secret: ").map(Zeroizing::new)
+            };
+            let secret = match secret.and_then(validate_client_secret) {
+                Ok(secret) => secret,
                 Err(e) => {
                     error!(?e, "Failed reading client secret");
                     return ExitCode::FAILURE;
@@ -2750,9 +2780,9 @@ async fn main() -> ExitCode {
 mod tests {
     use super::{
         canonical, configure_pam_in, detect_pam_files, included_pam_files, insert_module_line,
-        preserve_numeric_account_success, reachable_pam_files, PamFiles, ACCOUNT_LINE,
-        ACCOUNT_LINES, AUTH_LINE, AUTH_LINES, PASSWORD_LINE, PASSWORD_LINES, SESSION_LINE,
-        TRY_UNSEAL_LINES,
+        preserve_numeric_account_success, reachable_pam_files, read_client_secret_from_stdin,
+        validate_client_secret, PamFiles, ACCOUNT_LINE, ACCOUNT_LINES, AUTH_LINE, AUTH_LINES,
+        PASSWORD_LINE, PASSWORD_LINES, SESSION_LINE, TRY_UNSEAL_LINES,
     };
     use super::{
         ConfidentialClientCertProfile, ConfidentialClientSecretInfo, CredOpt, HimmelblauUnixOpt,
@@ -2767,9 +2797,11 @@ mod tests {
     use kanidm_hsm_crypto::provider::{BoxedDynTpm, SoftTpm, Tpm};
     use kanidm_hsm_crypto::AuthValue;
     use std::fs;
+    use std::io::{self, Read};
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use zeroize::Zeroizing;
 
     #[test]
     fn confidential_client_secret_command_accepts_identifiers() -> anyhow::Result<()> {
@@ -2789,7 +2821,31 @@ mod tests {
                 debug: _,
                 client_id,
                 domain,
+                secret_stdin: false,
             }) if client_id == "client-id" && domain == "example.com"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn confidential_client_secret_command_accepts_stdin() -> anyhow::Result<()> {
+        let parser = HimmelblauUnixParser::try_parse_from([
+            "aad-tool",
+            "cred",
+            "secret",
+            "--client-id",
+            "client-id",
+            "--domain",
+            "example.com",
+            "--secret-stdin",
+        ])?;
+
+        assert!(matches!(
+            parser.commands,
+            HimmelblauUnixOpt::Cred(CredOpt::Secret {
+                secret_stdin: true,
+                ..
+            })
         ));
         Ok(())
     }
@@ -2841,6 +2897,59 @@ mod tests {
             })
         );
         Ok(())
+    }
+
+    #[test]
+    fn confidential_client_secret_stdin_preserves_value() -> anyhow::Result<()> {
+        for input in [
+            " client-secret ",
+            " client-secret \n",
+            " client-secret \r\n",
+        ] {
+            let secret = read_client_secret_from_stdin(&mut input.as_bytes())
+                .and_then(validate_client_secret)?;
+            assert_eq!(secret.as_str(), " client-secret ");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn confidential_client_secret_stdin_reads_one_line() -> anyhow::Result<()> {
+        let mut input = "client-secret\nnext-line\n".as_bytes();
+        let secret = read_client_secret_from_stdin(&mut input).and_then(validate_client_secret)?;
+        assert_eq!(secret.as_str(), "client-secret");
+        assert_eq!(input, b"next-line\n");
+        Ok(())
+    }
+
+    #[test]
+    fn confidential_client_secret_rejects_empty_prompt() {
+        let result = validate_client_secret(Zeroizing::new(String::new()));
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn confidential_client_secret_rejects_empty_stdin() {
+        for input in ["", "\n", "\r\n"] {
+            let result = read_client_secret_from_stdin(&mut input.as_bytes())
+                .and_then(validate_client_secret);
+            assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+        }
+    }
+
+    #[test]
+    fn confidential_client_secret_rejects_stdin_read_error() {
+        struct FailingReader;
+
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("test input failure"))
+            }
+        }
+
+        let mut reader = io::BufReader::new("partial-secret".as_bytes().chain(FailingReader));
+        let result = read_client_secret_from_stdin(&mut reader).and_then(validate_client_secret);
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Other));
     }
 
     #[test]
