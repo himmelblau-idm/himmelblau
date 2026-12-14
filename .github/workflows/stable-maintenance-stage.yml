@@ -328,8 +328,8 @@ jobs:
               set -e
               test "$status" -eq 1
               node --version
-              rustc --version | grep -E "^rustc 1\.98\.0 "
-              cargo --version | grep -F "cargo 1.98.0"
+              rustc --version | grep -E "^rustc 1\.99\.0 "
+              cargo --version | grep -F "cargo 1.99.0"
               rustfmt --version
               cargo-vet --version | grep -F "0.10.2"
               cargo vet gc

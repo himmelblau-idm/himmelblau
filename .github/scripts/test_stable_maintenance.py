@@ -12,6 +12,7 @@ import io
 import importlib.util
 import json
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -1494,6 +1495,15 @@ sys.exit(int(sys.argv[1]))
         self.assertRegex(dockerfile, r"(?m)^\s+nodejs \\$")
         for package, version in (("cargo-vet", "0.10.2"), ("cargo-audit", "0.22.2"), ("crate2nix", "0.15.0")):
             self.assertIn(f"{package} --version {version} --locked", dockerfile)
+
+    def test_image_smoke_matches_pinned_toolchain(self):
+        version = re.search(
+            r"^FROM rust:([0-9.]+)-bookworm@sha256:", DOCKERFILE.read_text(), re.M
+        ).group(1)
+        workflow = STAGE_WORKFLOW.read_text()
+        self.assertIn(f'rustc --version | grep -E "^rustc {re.escape(version)} "', workflow)
+        self.assertIn(f'cargo --version | grep -F "cargo {version}"', workflow)
+        self.assertIn(f"rustup component add rustfmt --toolchain {version}", DOCKERFILE.read_text())
 
     @unittest.skipUnless(Path("/usr/lib/apt/apt-helper").exists(), "native APT transport unavailable")
     def test_image_apt_policy_recovers_transient_errors_and_rejects_persistent_errors(self):
