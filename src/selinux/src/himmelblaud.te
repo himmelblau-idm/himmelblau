@@ -814,6 +814,22 @@ optional {
 	allow { init_t initrc_t } himmelblaud_tasks_t:fifo_file { getattr ioctl read write };
 }
 
+# Stale UID repair must distinguish an unused cached identity from one with a
+# home directory. The main daemon only inspects the home and alias metadata;
+# it does not need to list homes or read their contents. var_t traversal also
+# covers /home -> /var/home on immutable systems.
+optional {
+	require {
+		type home_root_t;
+		type user_home_dir_t;
+		type var_t;
+	}
+	allow himmelblaud_t { home_root_t var_t }:dir { getattr search };
+	allow himmelblaud_t home_root_t:lnk_file { getattr read };
+	allow himmelblaud_t user_home_dir_t:dir getattr;
+	allow himmelblaud_t user_home_dir_t:lnk_file getattr;
+}
+
 # himmelblaud_tasks needs to manage user home content
 ifdef(`userdom_manage_user_home_content',`userdom_manage_user_home_content(himmelblaud_tasks_t)')
 ifdef(`files_search_home',`files_search_home(himmelblaud_tasks_t)')

@@ -307,6 +307,12 @@ pub trait IdProvider {
 
     async fn check_online(&self, _tpm: &mut tpm::provider::BoxedDynTpm, _now: SystemTime) -> bool;
 
+    /// Select the prefix using the primary home component (`HomeDirectoryInfo::name`),
+    /// matching the tasks daemon. `None` uses the resolver's configured default.
+    async fn home_directory_prefix(&self, _name: &str) -> Option<String> {
+        None
+    }
+
     async fn is_stale_uid_owner(
         &self,
         _upn: &str,

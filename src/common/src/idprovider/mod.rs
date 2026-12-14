@@ -234,6 +234,15 @@ fn account_domain<'a>(id: &'a Id, old_token: Option<&'a UserToken>) -> Option<&'
 
 #[async_trait]
 impl IdProvider for IdProviderProxy {
+    async fn home_directory_prefix(&self, name: &str) -> Option<String> {
+        Some(
+            self.config
+                .lock()
+                .await
+                .get_home_prefix(split_username(name).map(|(_, domain)| domain)),
+        )
+    }
+
     async fn is_stale_uid_owner(
         &self,
         upn: &str,

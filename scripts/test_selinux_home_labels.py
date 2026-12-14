@@ -10,6 +10,8 @@ Uses private configuration/socket/skeleton mounts and a synthetic UID/GID 0
 HomeDirectory request; no tenant login or identity/enrollment changes. Verifies
 read-only configuration mounts hide host drop-ins and server config. Checks every
 copied fixture entry before any relabeling, then dry-runs restorecon.
+Also checks the loaded policy permits the main daemon to inspect home and alias
+metadata for stale UID repair, even while that domain is permissive.
 Global SELinux must be enforcing; reports the loaded task domain's mode without
 changing it. Also tests temporary nested and external prefixes with the
 documented /home file-context equivalence; removes only its own mappings.
@@ -76,6 +78,26 @@ def require_home_prefix(prefix):
     if actual != "home_root_t" or expected != "home_root_t":
         raise ValueError("Configure the prefix's /home file-context equivalence "
                          "and restorecon it first; see home_prefix documentation")
+
+
+def require_uid_repair_home_access():
+    """Check effective policy grants required by the resolver's home gate."""
+    for target, object_class, permissions in [
+        ("home_root_t", "dir", ("getattr", "search")),
+        ("home_root_t", "lnk_file", ("getattr", "read")),
+        ("var_t", "dir", ("getattr", "search")),
+        ("user_home_dir_t", "dir", ("getattr",)),
+        ("user_home_dir_t", "lnk_file", ("getattr",)),
+    ]:
+        for permission in permissions:
+            rules = output("sesearch", "--allow", "-s", "himmelblaud_t",
+                           "-t", target, "-c", object_class, "-p", permission)
+            if not re.search(r"^\s*allow\s", rules, re.M):
+                raise RuntimeError(
+                    f"Loaded policy lacks himmelblaud_t {target}:{object_class} "
+                    f"{permission}; stale UID repair cannot check homes"
+                )
+    print("Main daemon home metadata policy: present", flush=True)
 
 
 def test_home_prefix(prefix):
@@ -278,6 +300,7 @@ def main():
     print("Global SELinux:", mode, flush=True)
     print("Loaded himmelblaud_tasks_t:",
           "permissive" if permissive else "enforcing", flush=True)
+    require_uid_repair_home_access()
     prefix = args.home_prefix.resolve(strict=True)
     print("CASE configured prefix", flush=True)
     failed = test_home_prefix(prefix)

@@ -84,6 +84,19 @@ enum CacheUpdateResult {
     UidConflict,
 }
 
+/// New local credentials remain private until the cached identity is accepted.
+#[derive(Default)]
+pub struct UidRepairState {
+    hello_keys: Vec<(String, Vec<u8>)>,
+    identity: Option<(Uuid, Option<Uuid>)>,
+}
+
+struct AuthCacheUpdate<'a> {
+    account_id: &'a str,
+    repair_state: &'a UidRepairState,
+    reservation: Option<&'a UidReservation>,
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum AuthSession {
     InProgress {
@@ -95,6 +108,9 @@ pub enum AuthSession {
         // Retain the accepted identity's order through local PIN/TOTP setup too.
         cache_generation: u64,
         identity_staged: bool,
+        // Only an initially empty keystore may authorize stale UID repair.
+        // Track this session's own writes so new PIN setup remains eligible.
+        uid_repair: Option<UidRepairState>,
         online_at_init: bool,
         cred_handler: AuthCredHandler,
         /// Some authentication operations may need to spawn background tasks. These tasks need
@@ -276,6 +292,11 @@ mod tests {
         auth_token: RwLock<UserToken>,
         stale_uid_owner: AtomicBool,
         stale_uid_owner_calls: AtomicUsize,
+        stale_uid_owner_stall: AtomicBool,
+        stale_uid_owner_started: Notify,
+        stale_uid_owner_release: Notify,
+        provision_hello: AtomicBool,
+        home_directory_prefix: RwLock<Option<String>>,
     }
 
     impl OfflineFallbackProvider {
@@ -300,6 +321,11 @@ mod tests {
                 auth_token: RwLock::new(test_token()),
                 stale_uid_owner: AtomicBool::new(false),
                 stale_uid_owner_calls: AtomicUsize::new(0),
+                stale_uid_owner_stall: AtomicBool::new(false),
+                stale_uid_owner_started: Notify::new(),
+                stale_uid_owner_release: Notify::new(),
+                provision_hello: AtomicBool::new(false),
+                home_directory_prefix: RwLock::new(None),
             }
         }
 
@@ -326,6 +352,10 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
         ) -> bool {
             self.stale_uid_owner_calls.fetch_add(1, Ordering::Relaxed);
+            if self.stale_uid_owner_stall.load(Ordering::Relaxed) {
+                self.stale_uid_owner_started.notify_one();
+                self.stale_uid_owner_release.notified().await;
+            }
             assert_eq!(upn, test_token().spn);
             assert_eq!(reserved_uuid, test_token().uuid);
             assert_eq!(authenticated_uuid, self.auth_token().uuid);
@@ -491,6 +521,16 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
             _shutdown_rx: &broadcast::Receiver<()>,
         ) -> Result<(AuthResult, AuthCacheAction), IdpError> {
+            if self.provision_hello.load(Ordering::Relaxed)
+                && matches!(_pam_next_req, PamAuthRequest::SetupPin { .. })
+            {
+                _keystore
+                    .insert_tagged_hsm_key(
+                        &format!("{}/hello", _account_id.to_lowercase()),
+                        &"this session's new Hello key",
+                    )
+                    .map_err(|_| IdpError::KeyStore)?;
+            }
             let mode = self.user_get_error.load(Ordering::Acquire);
             if matches!(mode, 5 | 10) {
                 return Ok((
@@ -528,6 +568,14 @@ mod tests {
                     ));
                 }
                 if let PamAuthRequest::HelloTOTP { cred } = &_pam_next_req {
+                    if self.provision_hello.load(Ordering::Relaxed) {
+                        assert_eq!(
+                            _keystore
+                                .get_tagged_hsm_key::<String>(&format!("{_account_id}/hello"))
+                                .unwrap(),
+                            Some("this session's new Hello key".to_string())
+                        );
+                    }
                     return Ok((
                         AuthResult::Success {
                             token: self.auth_token(),
@@ -542,6 +590,12 @@ mod tests {
                     ));
                 }
                 if matches!(&_pam_next_req, PamAuthRequest::SetupPin { pin } if pin == "totp") {
+                    if self.provision_hello.load(Ordering::Relaxed) {
+                        *_cred_handler = AuthCredHandler::HelloTOTP {
+                            cred: "123456".to_string(),
+                            pending_sealed_totp: None,
+                        };
+                    }
                     return Ok((
                         AuthResult::Next(AuthRequest::HelloTOTP {
                             msg: "Enter local TOTP".to_string(),
@@ -566,6 +620,24 @@ mod tests {
                     ));
                 }
                 if self.user_get_error.load(Ordering::Acquire) == 7 {
+                    if self.provision_hello.load(Ordering::Relaxed) {
+                        let token = self.auth_token();
+                        let enrollment = serde_json::from_value(serde_json::json!({
+                            "token_type": "Bearer",
+                            "expires_in": "3600",
+                            "ext_expires_in": "3600",
+                            "refresh_token": "test enrollment",
+                            "id_token": {
+                                "name": token.displayname,
+                                "oid": token.uuid,
+                                "tid": token.tenant_id.unwrap(),
+                            },
+                        }))
+                        .unwrap();
+                        *_cred_handler = AuthCredHandler::SetupPin {
+                            token: Box::new(Some(enrollment)),
+                        };
+                    }
                     return Ok((
                         AuthResult::Next(AuthRequest::SetupPin {
                             msg: "Set PIN".to_string(),
@@ -610,6 +682,19 @@ mod tests {
             _machine_key: &tpm::structures::StorageKey,
             _online_at_init: bool,
         ) -> Result<AuthResult, IdpError> {
+            if self.provision_hello.load(Ordering::Relaxed)
+                && matches!(_pam_next_req, PamAuthRequest::HelloTOTP { .. })
+            {
+                assert_eq!(
+                    _keystore
+                        .get_tagged_hsm_key::<String>(&format!("{_account_id}/hello"))
+                        .unwrap(),
+                    Some("this session's new Hello key".to_string())
+                );
+                return Ok(AuthResult::Success {
+                    token: _token.clone(),
+                });
+            }
             Err(IdpError::BadRequest)
         }
 
@@ -644,6 +729,10 @@ mod tests {
                 .read()
                 .expect("cache state lock poisoned")
                 .clone()
+        }
+
+        async fn home_directory_prefix(&self, _name: &str) -> Option<String> {
+            self.home_directory_prefix.read().unwrap().clone()
         }
 
         async fn offline_break_glass(&self, _ttl: Option<u64>) -> Result<(), IdpError> {
@@ -750,6 +839,26 @@ mod tests {
         (resolver, conn)
     }
 
+    struct TestHomeRoot(std::path::PathBuf);
+
+    impl TestHomeRoot {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("uid-repair-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn prefix(&self) -> String {
+            format!("{}/", self.0.display())
+        }
+    }
+
+    impl Drop for TestHomeRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[tokio::test]
     async fn online_sign_in_repairs_only_verified_stale_uid_reservations() {
         for (case, verification_calls) in [
@@ -760,9 +869,31 @@ mod tests {
             ("missing tenant", 0),
             ("different UPN", 0),
             ("cached authentication", 0),
+            ("hello", 0),
+            ("hello_decoupled", 0),
+            ("hello_prt", 0),
+            ("hello_refresh_token", 0),
+            ("hello_totp", 0),
+            ("name home", 1),
+            ("sanitized home", 1),
+            ("raw home", 1),
+            ("UUID home", 1),
+            ("SPN home", 1),
+            ("CN home", 1),
+            ("home alias", 1),
+            ("dangling alias", 1),
+            ("domain prefix", 1),
+            ("global prefix", 1),
+            ("home inspection error", 1),
+            ("missing cached account", 1),
         ] {
-            let (resolver, sql) = setup_sql_resolver().await;
-            let old = test_token();
+            let (mut resolver, sql) = setup_sql_resolver().await;
+            let homes = TestHomeRoot::new();
+            resolver.home_prefix = homes.prefix();
+            let mut old = test_token();
+            if matches!(case, "sanitized home" | "raw home") {
+                old.name = ".testuser".to_string();
+            }
             sql.execute_batch(
                 "DROP TABLE account_uid_t;
                  UPDATE db_version_t SET version = 2 WHERE id = 'main';",
@@ -770,11 +901,77 @@ mod tests {
             .unwrap();
             let mut txn = resolver.db.write().await;
             txn.migrate().unwrap();
+            txn.update_account(&old, 0).unwrap();
             txn.commit().unwrap();
 
             let mut authenticated = old.clone();
             authenticated.uuid = uuid::Uuid::new_v4();
             authenticated.spn.make_ascii_uppercase();
+            let home = match case {
+                "name home" => {
+                    authenticated.name = "new-local-name".to_string();
+                    Some(homes.0.join(&old.name))
+                }
+                "sanitized home" => Some(homes.0.join("testuser")),
+                "raw home" => Some(homes.0.join(&old.name)),
+                "UUID home" => {
+                    resolver.home_attr = HomeAttr::Uuid;
+                    Some(homes.0.join(old.uuid.to_string()))
+                }
+                "SPN home" => {
+                    resolver.home_attr = HomeAttr::Spn;
+                    Some(homes.0.join(&old.spn))
+                }
+                "CN home" => {
+                    resolver.home_attr = HomeAttr::Cn;
+                    Some(homes.0.join("testuser"))
+                }
+                "home alias" | "dangling alias" => {
+                    resolver.home_attr = HomeAttr::Uuid;
+                    resolver.home_alias = Some(HomeAttr::Spn);
+                    Some(homes.0.join(&old.spn))
+                }
+                "domain prefix" | "global prefix" => {
+                    let domain_prefix = homes.0.join("domain");
+                    std::fs::create_dir(&domain_prefix).unwrap();
+                    *resolver.client.home_directory_prefix.write().unwrap() =
+                        Some(format!("{}/", domain_prefix.display()));
+                    resolver.home_attr = HomeAttr::Spn;
+                    Some(if case == "domain prefix" {
+                        domain_prefix.join(&old.spn)
+                    } else {
+                        homes.0.join(&old.spn)
+                    })
+                }
+                "home inspection error" => {
+                    let loop_path = homes.0.join("loop");
+                    std::os::unix::fs::symlink("loop", &loop_path).unwrap();
+                    resolver.home_prefix = format!("{}/", loop_path.display());
+                    None
+                }
+                _ => None,
+            };
+            if let Some(home) = &home {
+                if case == "dangling alias" {
+                    std::os::unix::fs::symlink("missing-home", home).unwrap();
+                } else {
+                    std::fs::create_dir(home).unwrap();
+                }
+            }
+            if case.starts_with("hello") {
+                // Malformed material still proves that this is not an unused entry.
+                sql.execute(
+                    "INSERT INTO hsm_data_t (key, value) VALUES (?1, ?2)",
+                    rusqlite::params![format!("{}/{case}", old.spn.to_uppercase()), b"old key"],
+                )
+                .unwrap();
+            }
+            let original_keys = resolver
+                .db
+                .read()
+                .await
+                .hello_key_snapshot(&old.spn)
+                .unwrap();
             match case {
                 "different tenant" => authenticated.tenant_id = Some(uuid::Uuid::new_v4()),
                 "missing tenant" => authenticated.tenant_id = None,
@@ -806,6 +1003,9 @@ mod tests {
                 .pam_account_authenticate_init(&old.spn, "sshd", false, false, shutdown_rx)
                 .await
                 .unwrap();
+            if case == "missing cached account" {
+                resolver.delete_cache_usertoken(old.uuid).await.unwrap();
+            }
             let result = resolver
                 .pam_account_authenticate_step(
                     &mut session,
@@ -843,9 +1043,212 @@ mod tests {
                 .unwrap();
             assert_eq!(reserved_uuid, expected_uuid.to_string(), "{case}");
             let accounts = resolver.get_cached_usertokens().await.unwrap();
+            if case == "missing cached account" {
+                assert!(accounts.is_empty());
+            } else {
+                assert_eq!(accounts.len(), 1, "{case}");
+                assert_eq!(accounts[0].uuid, expected_uuid, "{case}");
+                assert_eq!(accounts[0].gidnumber, old.gidnumber, "{case}");
+            }
+            assert_eq!(
+                resolver
+                    .db
+                    .read()
+                    .await
+                    .hello_key_snapshot(&old.spn)
+                    .unwrap(),
+                original_keys,
+                "{case}"
+            );
+            if let Some(home) = home {
+                assert!(std::fs::symlink_metadata(home).is_ok(), "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_uid_repair_publishes_only_its_own_hello_keys_with_the_identity() {
+        for case in [
+            "new key",
+            "same identity",
+            "same identity TOTP",
+            "same identity offline TOTP",
+            "existing home",
+            "lookup declined",
+            "failed write",
+            "key before setup",
+            "key after setup",
+            "key during verification",
+            "cancelled setup",
+            "cached identity mismatch",
+        ] {
+            let (mut resolver, sql) = setup_sql_resolver().await;
+            let homes = TestHomeRoot::new();
+            resolver.home_prefix = homes.prefix();
+            let old = test_token();
+            let mut authenticated = old.clone();
+            if !case.starts_with("same identity") {
+                authenticated.uuid = uuid::Uuid::new_v4();
+            }
+            *resolver.client.auth_token.write().unwrap() = authenticated.clone();
+            resolver.client.user_get_error.store(7, Ordering::Relaxed);
+            resolver
+                .client
+                .provision_hello
+                .store(true, Ordering::Relaxed);
+            resolver
+                .client
+                .stale_uid_owner
+                .store(case != "lookup declined", Ordering::Relaxed);
+            if case == "existing home" {
+                std::fs::create_dir(homes.0.join(&old.name)).unwrap();
+            }
+            if case == "failed write" {
+                sql.execute_batch(
+                    "CREATE TRIGGER reject_account_insert BEFORE INSERT ON account_t
+                     BEGIN SELECT RAISE(ABORT, 'test insert failure'); END;",
+                )
+                .unwrap();
+            }
+            let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+            let (mut session, _) = resolver
+                .pam_account_authenticate_init(&old.spn, "sshd", false, false, shutdown_rx)
+                .await
+                .unwrap();
+            assert!(matches!(
+                resolver
+                    .pam_account_authenticate_step(
+                        &mut session,
+                        PamAuthRequest::Password {
+                            cred: "secret".into()
+                        },
+                    )
+                    .await,
+                Ok(PamAuthResponse::SetupPin { .. })
+            ));
+            let key_tag = format!("{}/hello", old.spn);
+            if case == "key before setup" {
+                let mut txn = resolver.db.write().await;
+                txn.insert_tagged_hsm_key(&key_tag, &"another session's key")
+                    .unwrap();
+                txn.commit().unwrap();
+            }
+            if case == "key during verification" {
+                resolver
+                    .client
+                    .stale_uid_owner_stall
+                    .store(true, Ordering::Relaxed);
+            }
+            let delayed_completion = matches!(
+                case,
+                "cancelled setup"
+                    | "cached identity mismatch"
+                    | "key after setup"
+                    | "same identity TOTP"
+                    | "same identity offline TOTP"
+            );
+            let step = resolver.pam_account_authenticate_step(
+                &mut session,
+                PamAuthRequest::SetupPin {
+                    pin: if delayed_completion { "totp" } else { "123456" }.into(),
+                },
+            );
+            let result = if case == "key during verification" {
+                let change_key = async {
+                    resolver.client.stale_uid_owner_started.notified().await;
+                    // The new key is still private even across the cloud lookup.
+                    let mut txn = resolver.db.write().await;
+                    assert!(txn.hello_key_snapshot(&old.spn).unwrap().is_empty());
+                    txn.insert_tagged_hsm_key(&key_tag, &"another session's key")
+                        .unwrap();
+                    txn.commit().unwrap();
+                    resolver.client.stale_uid_owner_release.notify_one();
+                };
+                tokio::join!(step, change_key).0
+            } else {
+                step.await
+            };
+            let result = if delayed_completion {
+                assert!(matches!(result, Ok(PamAuthResponse::HelloTOTP { .. })));
+                assert!(resolver
+                    .db
+                    .read()
+                    .await
+                    .hello_key_snapshot(&old.spn)
+                    .unwrap()
+                    .is_empty());
+                if case != "cancelled setup" {
+                    if case == "cached identity mismatch" {
+                        *resolver.client.auth_token.write().unwrap() = old.clone();
+                        resolver.client.user_get_error.store(10, Ordering::Relaxed);
+                    } else if case == "key after setup" {
+                        let mut txn = resolver.db.write().await;
+                        txn.insert_tagged_hsm_key(&key_tag, &"another session's key")
+                            .unwrap();
+                        txn.commit().unwrap();
+                    }
+                    if case == "same identity offline TOTP" {
+                        resolver.client.set_cache_state(CacheState::Offline);
+                    }
+                    Some(
+                        resolver
+                            .pam_account_authenticate_step(
+                                &mut session,
+                                PamAuthRequest::HelloTOTP {
+                                    cred: "123456".into(),
+                                },
+                            )
+                            .await,
+                    )
+                } else {
+                    drop(session);
+                    None
+                }
+            } else {
+                Some(result)
+            };
+            match (case, result) {
+                (
+                    "new key"
+                    | "same identity"
+                    | "same identity TOTP"
+                    | "same identity offline TOTP",
+                    Some(Ok(PamAuthResponse::Success)),
+                )
+                | ("cancelled setup", None) => {}
+                ("failed write", Some(Err(_))) => {}
+                (_, Some(Ok(PamAuthResponse::Denied(_)))) => {}
+                (_, result) => panic!("unexpected result for {case}: {result:?}"),
+            }
+            let expected_uuid = if case == "new key" {
+                authenticated.uuid
+            } else {
+                old.uuid
+            };
+            let accounts = resolver.get_cached_usertokens().await.unwrap();
             assert_eq!(accounts.len(), 1, "{case}");
             assert_eq!(accounts[0].uuid, expected_uuid, "{case}");
-            assert_eq!(accounts[0].gidnumber, old.gidnumber, "{case}");
+            let reserved_uuid: String = sql
+                .query_row(
+                    "SELECT uuid FROM account_uid_t WHERE uid = ?1",
+                    [old.gidnumber],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(reserved_uuid, expected_uuid.to_string(), "{case}");
+            let mut txn = resolver.db.write().await;
+            let key: Option<String> = txn.get_tagged_hsm_key(&key_tag).unwrap();
+            let expected_key = match case {
+                "new key"
+                | "same identity"
+                | "same identity TOTP"
+                | "same identity offline TOTP" => Some("this session's new Hello key".to_string()),
+                "key before setup" | "key after setup" | "key during verification" => {
+                    Some("another session's key".to_string())
+                }
+                _ => None,
+            };
+            assert_eq!(key, expected_key, "{case}");
         }
     }
 
@@ -3045,6 +3448,7 @@ mod tests {
             pending_password: None,
             cache_generation: 0,
             identity_staged: false,
+            uid_repair: None,
             online_at_init: true,
             cred_handler: AuthCredHandler::ReauthPassword {
                 reauth_hello_pin: "123456".to_string().into(),
@@ -3560,7 +3964,7 @@ where
         token: &mut UserToken,
         generation: u64,
         password: Option<&str>,
-        stale_reservation: Option<&UidReservation>,
+        auth_update: Option<&AuthCacheUpdate<'_>>,
     ) -> ResolverResult<CacheUpdateResult> {
         let keys = [
             PasswordCacheKey::Uuid(token.uuid),
@@ -3595,6 +3999,10 @@ where
             || (password.is_none()
                 && latest_identity_generation.is_some_and(|latest| latest > generation))
         {
+            if auth_update.is_some_and(|update| !update.repair_state.hello_keys.is_empty()) {
+                // Do not report successful PIN setup when a newer session won.
+                return Ok(CacheUpdateResult::IdentityChanged);
+            }
             // Never restore stale identity claims or group memberships either.
             if self
                 .db
@@ -3622,7 +4030,7 @@ where
             *token = current;
         }
         match self
-            .set_cache_usertoken(token, password.is_some(), stale_reservation)
+            .set_cache_usertoken(token, password.is_some(), auth_update)
             .await
         {
             Ok(()) => {}
@@ -3666,7 +4074,7 @@ where
         &self,
         token: &mut UserToken,
         clear_password: bool,
-        stale_reservation: Option<&UidReservation>,
+        auth_update: Option<&AuthCacheUpdate<'_>>,
     ) -> Result<(), CacheError> {
         // Set an expiry
         let ex_time = SystemTime::now() + Duration::from_secs(self.timeout_seconds);
@@ -3710,7 +4118,33 @@ where
         }
 
         let mut dbtxn = self.db.write().await;
-        if let Some(reservation) = stale_reservation {
+        if let Some(update) = auth_update {
+            // Until this commit, another login must only see the original
+            // (empty) keystore alongside the original cached identity.
+            if !dbtxn.hello_key_snapshot(update.account_id)?.is_empty()
+                || (!update.repair_state.hello_keys.is_empty()
+                    && update.repair_state.identity != Some((token.uuid, token.tenant_id)))
+            {
+                return Err(CacheError::UidConflict);
+            }
+        }
+        if let Some(reservation) = auth_update.and_then(|update| update.reservation) {
+            if dbtxn.conflicting_uid_reservation(token)?.as_ref() == Some(reservation) {
+                let Some((previous, _)) =
+                    dbtxn.get_account(&Id::Name(reservation.uuid.to_string()))?
+                else {
+                    // Without the old token we cannot identify its name-based home.
+                    return Err(CacheError::UidConflict);
+                };
+                if previous.uuid != reservation.uuid
+                    || previous.tenant_id != Some(reservation.tenant_id)
+                    || previous.gidnumber != reservation.uid
+                    || !previous.spn.eq_ignore_ascii_case(&reservation.spn)
+                {
+                    return Err(CacheError::UidConflict);
+                }
+                self.require_absent_home(&previous).await?;
+            }
             dbtxn.remove_stale_uid_reservation(token, reservation)?;
         }
         let clear_password = clear_password
@@ -3729,6 +4163,12 @@ where
                 dbtxn
                     .update_account(token, offset.as_secs()))
             .and_then(|_| {
+                if let Some(update) = auth_update {
+                    dbtxn.replace_hello_key_snapshot(
+                        update.account_id,
+                        &update.repair_state.hello_keys,
+                    )?;
+                }
                 if clear_password {
                     // Commit invalidation with the authenticated identity so
                     // a failed replacement cannot retain the old verifier.
@@ -4358,6 +4798,36 @@ where
         format!("{}{}", self.home_prefix, self.token_homedirectory(token))
     }
 
+    async fn require_absent_home(&self, token: &UserToken) -> Result<(), CacheError> {
+        let name = self.token_homedirectory_attr(token);
+        // The tasks daemon selects the prefix from the primary home component,
+        // and uses that same prefix for aliases (including UUID-based homes).
+        let prefix = self
+            .client
+            .home_directory_prefix(&name)
+            .await
+            .unwrap_or_else(|| self.home_prefix.clone());
+        for component in std::iter::once(name).chain(self.token_homedirectory_alias(token)) {
+            let sanitized = component.trim_start_matches('.').replace(['/', '\\'], "");
+            // NSS exposes the global prefix, which an external mkhomedir may use.
+            for prefix in [&prefix, &self.home_prefix] {
+                for component in [&component, &sanitized] {
+                    let path = format!("{prefix}{component}");
+                    if Path::new(&path).parent() != Some(Path::new(prefix)) {
+                        return Err(CacheError::UidConflict);
+                    }
+                    match fs::symlink_metadata(&path) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        // Includes dangling aliases and permission errors: neither proves
+                        // that this reservation belongs to an unused placeholder account.
+                        _ => return Err(CacheError::UidConflict),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[inline(always)]
     fn token_uidattr(&self, token: &UserToken) -> String {
         match self.uid_attr_map {
@@ -4581,6 +5051,7 @@ where
         let cache_generation = self.password_generation.fetch_add(1, Ordering::Relaxed);
         let id = Id::Name(account_id.to_string());
         let (_expired, token) = self.get_cached_usertoken(&id).await?;
+        let had_cached_identity = token.is_some();
         // If we don't have a token here, then NSS has yet to be called. Failing
         // to request a token now will result in an auth failure in pam_account_authenticate_step.
         let token = match token {
@@ -4594,6 +5065,18 @@ where
             self.test_connection().await
         } else {
             true
+        };
+
+        let uid_repair = if online_at_init && !self.oidc_auth && had_cached_identity {
+            self.db
+                .read()
+                .await
+                .hello_key_snapshot(account_id)
+                .ok()
+                .filter(Vec::is_empty)
+                .map(|_| UidRepairState::default())
+        } else {
+            None
         };
 
         let maybe_err = if online_at_init {
@@ -4679,6 +5162,7 @@ where
                     pending_password: None,
                     cache_generation,
                     identity_staged: false,
+                    uid_repair,
                     online_at_init,
                     cred_handler,
                     shutdown_rx,
@@ -4718,6 +5202,7 @@ where
                 pending_password: _,
                 cache_generation: _,
                 identity_staged: _,
+                uid_repair: _,
                 online_at_init: _,
                 cred_handler: _,
                 shutdown_rx: _,
@@ -4738,6 +5223,7 @@ where
                     ref mut pending_password,
                     ref mut cache_generation,
                     ref mut identity_staged,
+                    ref mut uid_repair,
                     online_at_init: true,
                     ref mut cred_handler,
                     ref shutdown_rx,
@@ -4748,6 +5234,32 @@ where
             ) => {
                 let mut hsm_lock = self.hsm.lock().await;
                 let mut dbtxn = self.db.write().await;
+
+                if let Some(repair) = uid_repair.as_mut() {
+                    if !dbtxn
+                        .hello_key_snapshot(account_id)
+                        .is_ok_and(|current| current.is_empty())
+                    {
+                        *auth_session = AuthSession::Denied;
+                        return Ok(PamAuthResponse::Denied(
+                            "Local credentials changed during authentication; sign in again."
+                                .to_string(),
+                        ));
+                    }
+                    // SetupPin carries the authenticated Entra identity. Keep it
+                    // even when a later local TOTP step returns a cached token.
+                    if let AuthCredHandler::SetupPin { token } = cred_handler {
+                        repair.identity = token.as_ref().as_ref().and_then(|token| {
+                            Some((
+                                token.uuid().ok()?,
+                                Some(Uuid::parse_str(&token.tenant_id().ok()?).ok()?),
+                            ))
+                        });
+                    }
+                    dbtxn
+                        .replace_hello_key_snapshot(account_id, &repair.hello_keys)
+                        .map_err(|_| ResolverError)?;
+                }
 
                 let maybe_cache_action = self
                     .client
@@ -4764,6 +5276,24 @@ where
                         shutdown_rx,
                     )
                     .await;
+
+                if let Some(repair) = uid_repair.as_mut() {
+                    repair.hello_keys = dbtxn
+                        .hello_key_snapshot(account_id)
+                        .map_err(|_| ResolverError)?;
+                    if repair.identity.is_none() {
+                        if let Ok((AuthResult::Success { token }, action)) = &maybe_cache_action {
+                            if !matches!(action, AuthCacheAction::CachedIdentity) {
+                                repair.identity = Some((token.uuid, token.tenant_id));
+                            }
+                        }
+                    }
+                    // Remove the temporary overlay before publishing any provider
+                    // writes. Only set_cache_usertoken may publish these new keys.
+                    dbtxn
+                        .replace_hello_key_snapshot(account_id, &[])
+                        .map_err(|_| ResolverError)?;
+                }
 
                 // Order accepted credentials before releasing the provider locks.
                 // A password staged for PIN setup retains this generation, so
@@ -4859,6 +5389,7 @@ where
                     pending_password: _,
                     cache_generation: _,
                     identity_staged: _,
+                    ref mut uid_repair,
                     online_at_init,
                     ref mut cred_handler,
                     // Only need in online auth.
@@ -4927,6 +5458,22 @@ where
                         let mut hsm_lock = self.hsm.lock().await;
                         let mut dbtxn = self.db.write().await;
 
+                        if let Some(repair) = uid_repair.as_ref() {
+                            if !dbtxn
+                                .hello_key_snapshot(account_id)
+                                .is_ok_and(|current| current.is_empty())
+                            {
+                                *auth_session = AuthSession::Denied;
+                                return Ok(PamAuthResponse::Denied(
+                                    "Local credentials changed during authentication; sign in again."
+                                        .to_string(),
+                                ));
+                            }
+                            dbtxn
+                                .replace_hello_key_snapshot(account_id, &repair.hello_keys)
+                                .map_err(|_| ResolverError)?;
+                        }
+
                         let auth_result = self
                             .client
                             .unix_user_offline_auth_step(
@@ -4940,6 +5487,15 @@ where
                                 online_at_init,
                             )
                             .await;
+
+                        if let Some(repair) = uid_repair.as_mut() {
+                            repair.hello_keys = dbtxn
+                                .hello_key_snapshot(account_id)
+                                .map_err(|_| ResolverError)?;
+                            dbtxn
+                                .replace_hello_key_snapshot(account_id, &[])
+                                .map_err(|_| ResolverError)?;
+                        }
 
                         drop(hsm_lock);
                         dbtxn.commit().map_err(|_| ())?;
@@ -5016,21 +5572,36 @@ where
                     Ok(PamAuthResponse::Unknown)
                 } else {
                     trace!("provider authentication success.");
-                    let (generation, pending_password) = match &*auth_session {
-                        AuthSession::InProgress {
-                            cache_generation,
-                            pending_password,
-                            ..
-                        } => (
-                            pending_password
-                                .as_ref()
-                                .map_or(*cache_generation, |(generation, _)| *generation),
-                            pending_password.as_ref().map(|(_, cred)| cred.as_str()),
-                        ),
-                        _ => return Err(ResolverError),
-                    };
+                    let (generation, pending_password, repair_account, repair_state) =
+                        match &*auth_session {
+                            AuthSession::InProgress {
+                                account_id,
+                                cache_generation,
+                                pending_password,
+                                uid_repair,
+                                ..
+                            } => (
+                                pending_password
+                                    .as_ref()
+                                    .map_or(*cache_generation, |(generation, _)| *generation),
+                                pending_password.as_ref().map(|(_, cred)| cred.as_str()),
+                                account_id,
+                                uid_repair.as_ref(),
+                            ),
+                            _ => return Err(ResolverError),
+                        };
+                    let auth_update = repair_state.map(|repair_state| AuthCacheUpdate {
+                        account_id: repair_account,
+                        repair_state,
+                        reservation: None,
+                    });
                     let mut result = self
-                        .set_cache_usertoken_guarded(&mut token, generation, pending_password, None)
+                        .set_cache_usertoken_guarded(
+                            &mut token,
+                            generation,
+                            pending_password,
+                            auth_update.as_ref(),
+                        )
                         .await?;
                     if online_auth_success && matches!(result, CacheUpdateResult::UidConflict) {
                         let reservation = self
@@ -5039,7 +5610,10 @@ where
                             .await
                             .conflicting_uid_reservation(&token)
                             .map_err(|_| ResolverError)?;
-                        if let Some(reservation) = reservation {
+                        if let (Some(reservation), Some(repair_state)) = (
+                            reservation.filter(|r| r.spn.eq_ignore_ascii_case(repair_account)),
+                            repair_state,
+                        ) {
                             let stale = self
                                 .client
                                 .is_stale_uid_owner(
@@ -5056,7 +5630,11 @@ where
                                         &mut token,
                                         generation,
                                         pending_password,
-                                        Some(&reservation),
+                                        Some(&AuthCacheUpdate {
+                                            account_id: repair_account,
+                                            repair_state,
+                                            reservation: Some(&reservation),
+                                        }),
                                     )
                                     .await?;
                             }

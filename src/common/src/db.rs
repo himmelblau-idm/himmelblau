@@ -283,6 +283,70 @@ impl fmt::Debug for Db {
 }
 
 impl<'a> DbTxn<'a> {
+    fn hello_key_tags(account_id: &str) -> [String; 5] {
+        let account_id = account_id.to_lowercase();
+        [
+            "hello",
+            "hello_decoupled",
+            "hello_prt",
+            "hello_refresh_token",
+            "hello_totp",
+        ]
+        .map(|suffix| format!("{account_id}/{suffix}"))
+    }
+
+    /// Compare raw Hello material so malformed credentials never count as absent.
+    pub(crate) fn hello_key_snapshot(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, CacheError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT key, value FROM hsm_data_t
+                 WHERE key COLLATE NOCASE IN (?1, ?2, ?3, ?4, ?5) ORDER BY key",
+            )
+            .map_err(|e| self.sqlite_error("prepare Hello key snapshot", &e))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(Self::hello_key_tags(account_id)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| self.sqlite_error("query Hello key snapshot", &e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| self.sqlite_error("read Hello key snapshot", &e))
+    }
+
+    /// Stage or restore only this account's Hello material in the current transaction.
+    pub(crate) fn replace_hello_key_snapshot(
+        &mut self,
+        account_id: &str,
+        snapshot: &[(String, Vec<u8>)],
+    ) -> Result<(), CacheError> {
+        let tags = Self::hello_key_tags(account_id);
+        if snapshot
+            .iter()
+            .any(|(key, _)| !tags.iter().any(|tag| key.eq_ignore_ascii_case(tag)))
+        {
+            return Err(CacheError::Parse);
+        }
+        self.conn
+            .execute(
+                "DELETE FROM hsm_data_t WHERE key COLLATE NOCASE IN (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params_from_iter(tags),
+            )
+            .map_err(|e| self.sqlite_error("clear Hello key snapshot", &e))?;
+        let mut stmt = self
+            .conn
+            .prepare("INSERT INTO hsm_data_t (key, value) VALUES (?1, ?2)")
+            .map_err(|e| self.sqlite_error("prepare Hello key restore", &e))?;
+        for (key, value) in snapshot {
+            stmt.execute(params![key, value])
+                .map_err(|e| self.sqlite_error("restore Hello key snapshot", &e))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn conflicting_uid_reservation(
         &self,
         account: &UserToken,
@@ -1373,6 +1437,13 @@ impl<'a> Drop for DbTxn<'a> {
 }
 
 impl DbReadTxn<'_> {
+    pub(crate) fn hello_key_snapshot(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, CacheError> {
+        self.txn.hello_key_snapshot(account_id)
+    }
+
     pub(crate) fn conflicting_uid_reservation(
         &self,
         account: &UserToken,
@@ -1774,6 +1845,153 @@ mod tests {
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].uuid, authenticated.uuid);
         dbtxn.commit().unwrap();
+    }
+
+    #[tokio::test]
+    async fn hello_key_snapshot_preserves_all_local_credentials() {
+        let db = Db::new("").unwrap();
+        let mut txn = db.write().await;
+        txn.migrate().unwrap();
+        let account_id = "Test.User@Example.Com";
+        assert!(txn.hello_key_snapshot(account_id).unwrap().is_empty());
+
+        for tag in [
+            "other@example.com/hello",
+            "test.user@example.com/not_hello",
+            "test.user@example.com/hello_decoupledx",
+        ] {
+            txn.insert_tagged_hsm_key(tag, &"unrelated").unwrap();
+        }
+        assert!(txn.hello_key_snapshot(account_id).unwrap().is_empty());
+
+        let tags = [
+            "TEST.USER@EXAMPLE.COM/hello",
+            "test.user@example.com/hello_decoupled",
+            "test.user@example.com/hello_prt",
+            "test.user@example.com/hello_refresh_token",
+            "test.user@example.com/hello_totp",
+        ];
+        let malformed = b"invalid JSON credential".to_vec();
+        // Any one of these artifacts must prevent treating an account as unused,
+        // even if its payload cannot be deserialized as a usable credential.
+        for tag in tags {
+            txn.conn
+                .execute(
+                    "INSERT INTO hsm_data_t (key, value) VALUES (?1, ?2)",
+                    params![tag, &malformed],
+                )
+                .unwrap();
+            assert_eq!(
+                txn.hello_key_snapshot(account_id).unwrap(),
+                vec![(tag.to_string(), malformed.clone())]
+            );
+            txn.delete_tagged_hsm_key(tag).unwrap();
+        }
+
+        // Insertion order cannot alter the snapshot used to detect concurrent changes.
+        for tag in tags.into_iter().rev() {
+            txn.conn
+                .execute(
+                    "INSERT INTO hsm_data_t (key, value) VALUES (?1, ?2)",
+                    params![tag, &malformed],
+                )
+                .unwrap();
+        }
+        let mut expected: Vec<_> = tags
+            .into_iter()
+            .map(|tag| (tag.to_string(), malformed.clone()))
+            .collect();
+        assert_eq!(txn.hello_key_snapshot(account_id).unwrap(), expected);
+
+        let changed = b"changed credential".to_vec();
+        txn.conn
+            .execute(
+                "UPDATE hsm_data_t SET value = ?1 WHERE key = ?2",
+                params![&changed, tags[0]],
+            )
+            .unwrap();
+        expected[0].1 = changed;
+        assert_eq!(txn.hello_key_snapshot(account_id).unwrap(), expected);
+        txn.commit().unwrap();
+        assert_eq!(
+            db.read().await.hello_key_snapshot(account_id).unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn hello_key_snapshot_replacement_is_scoped_and_transactional() {
+        let db = Db::new("").unwrap();
+        let mut txn = db.write().await;
+        txn.migrate().unwrap();
+        let account_id = "Test.User@Example.Com";
+        let snapshot: Vec<_> = [
+            "TEST.USER@EXAMPLE.COM/hello",
+            "test.user@example.com/hello_decoupled",
+            "test.user@example.com/hello_prt",
+            "test.user@example.com/hello_refresh_token",
+            "test.user@example.com/hello_totp",
+        ]
+        .into_iter()
+        .map(|tag| (tag.to_string(), vec![0, 0xff]))
+        .collect();
+        let unrelated = ["other@example.com/hello", "test.user@example.com/not_hello"];
+        for tag in unrelated {
+            txn.insert_tagged_hsm_key(tag, &"preserved").unwrap();
+        }
+        txn.replace_hello_key_snapshot(account_id, &snapshot)
+            .unwrap();
+        assert_eq!(txn.hello_key_snapshot(account_id).unwrap(), snapshot);
+        txn.commit().unwrap();
+
+        let replacement = vec![(
+            "test.user@example.com/hello".to_string(),
+            b"new raw credential".to_vec(),
+        )];
+        let mut txn = db.write().await;
+        txn.replace_hello_key_snapshot(account_id, &replacement)
+            .unwrap();
+        assert_eq!(txn.hello_key_snapshot(account_id).unwrap(), replacement);
+        drop(txn);
+        assert_eq!(
+            db.read().await.hello_key_snapshot(account_id).unwrap(),
+            snapshot
+        );
+
+        let mut txn = db.write().await;
+        for tag in unrelated {
+            let mut invalid = replacement.clone();
+            invalid.push((tag.to_string(), b"wrong account or tag".to_vec()));
+            assert!(matches!(
+                txn.replace_hello_key_snapshot(account_id, &invalid),
+                Err(CacheError::Parse)
+            ));
+            assert_eq!(txn.hello_key_snapshot(account_id).unwrap(), snapshot);
+        }
+        txn.replace_hello_key_snapshot(account_id, &replacement)
+            .unwrap();
+        txn.commit().unwrap();
+        assert_eq!(
+            db.read().await.hello_key_snapshot(account_id).unwrap(),
+            replacement
+        );
+
+        let mut txn = db.write().await;
+        txn.replace_hello_key_snapshot(account_id, &[]).unwrap();
+        assert!(txn.hello_key_snapshot(account_id).unwrap().is_empty());
+        for tag in unrelated {
+            assert_eq!(
+                txn.get_tagged_hsm_key::<String>(tag).unwrap(),
+                Some("preserved".to_string())
+            );
+        }
+        txn.commit().unwrap();
+        assert!(db
+            .read()
+            .await
+            .hello_key_snapshot(account_id)
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
