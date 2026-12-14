@@ -785,8 +785,11 @@ optional {
 	require {
 		type init_t;
 		class service { start stop status };
+		class system status;
 		class dbus send_msg;
 	}
+	# Subscribe to manager signals for policy timers and transient units.
+	allow himmelblaud_tasks_t init_t:system status;
 	allow himmelblaud_tasks_t init_t:service { start stop status };
 	allow himmelblaud_tasks_t init_t:dbus send_msg;
 	allow init_t himmelblaud_tasks_t:dbus send_msg;

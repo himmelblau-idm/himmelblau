@@ -273,8 +273,11 @@ class SmokeTests(unittest.TestCase):
         self.assertLess(cleanup, suite)
         self.assertIn('--builder "$SMOKE_BUILDER"', workflow)
         self.assertIn('SMOKE_BUILDER: ${{ steps.buildx.outputs.name }}', workflow)
+        cache_steps = '\n'.join(
+            step for step in workflow.split('\n      - ') if 'uses: actions/cache/' in step
+        )
         for path in ('target/debian', 'target/generate-rpm', 'smoke-artifacts', 'smoke-diagnostics'):
-            self.assertNotRegex(workflow, rf'(?m)^\s+{re.escape(path)}/?\s*$')
+            self.assertNotRegex(cache_steps, rf'(?m)^\s+{re.escape(path)}/?\s*$')
         release = workflow.split('name: Restore smoke release compilation', 1)[1].split('name: Build candidate packages', 1)[0]
         self.assertIn('target/release', release)
         self.assertIn('target/blaud/release', release)

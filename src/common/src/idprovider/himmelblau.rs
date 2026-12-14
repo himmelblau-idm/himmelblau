@@ -243,6 +243,13 @@ fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
     error_codes.contains(&SIGN_IN_FREQUENCY_EXPIRED) && !is_device_removed_error(error_codes)
 }
 
+// Policy demands must reach reauthentication even if another app would accept the PRT.
+fn can_retry_prt_with_default_app(error_codes: &[u32]) -> bool {
+    !error_codes.contains(&CONSENT_REQUIRED)
+        && !is_device_removed_error(error_codes)
+        && !is_sign_in_frequency_expired(error_codes)
+}
+
 #[derive(Clone, Copy)]
 enum PrtCacheUpdate {
     Fresh,
@@ -2806,15 +2813,13 @@ impl IdProvider for HimmelblauProvider {
                         // required to be managed"). The other token paths retry with the
                         // default app ID; without that here, the Hello PIN setup on a
                         // first logon is denied and the user has to sign in again.
-                        // An SSPR demand or a device-removal error is not retried: it
-                        // goes to its own handling below, as in the other token paths.
+                        // Sign-in frequency, SSPR and device-removal demands are not
+                        // retried: each goes to its own handling below.
                         let retry_with_default_app = client_id == Some(EDGE_BROWSER_CLIENT_ID)
                             && match &prt_exchange_result {
                                 Err(e) if is_sspr_required(e) => false,
                                 Err(MsalError::AcquireTokenFailed(e)) => {
-                                    !e.error_codes.contains(&CONSENT_REQUIRED)
-                                        && !is_sign_in_frequency_expired(&e.error_codes)
-                                        && !is_device_removed_error(&e.error_codes)
+                                    can_retry_prt_with_default_app(&e.error_codes)
                                 }
                                 Err(MsalError::AADSTSError(e)) => {
                                     !is_sign_in_frequency_expired(&[e.code])
@@ -5647,6 +5652,17 @@ mod tests {
         assert!(!super::is_sign_in_frequency_expired(&[]));
         assert!(!super::is_sign_in_frequency_expired(&[70044]));
         assert!(!super::is_sign_in_frequency_expired(&[70043, 135011]));
+    }
+
+    #[test]
+    fn prt_app_fallback_preserves_reauthentication_demands() {
+        use super::{can_retry_prt_with_default_app, CONSENT_REQUIRED, DEVICE_AUTH_FAIL};
+        assert!(can_retry_prt_with_default_app(&[530003]));
+        assert!(!can_retry_prt_with_default_app(&[70043]));
+        assert!(!can_retry_prt_with_default_app(&[70043, 530003]));
+        assert!(!can_retry_prt_with_default_app(&[CONSENT_REQUIRED]));
+        assert!(!can_retry_prt_with_default_app(&[135011]));
+        assert!(!can_retry_prt_with_default_app(&[DEVICE_AUTH_FAIL]));
     }
 
     use super::{cloud_tgt_is_fresh, kerberos_credentials_end_secs, ticket_remaining_validity};
