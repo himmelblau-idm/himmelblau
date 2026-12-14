@@ -9,7 +9,7 @@ Entra hostnames resolve to loopback; ordinary TLS
 validation uses a newly generated guest-only CA. Startup waits for a real HTTPS
 response before the daemon begins authenticating.
 
-The inventory currently contains **157 scenarios**. The complete executable inventory is
+The inventory currently contains **159 scenarios**. The complete executable inventory is
 [auth_smoke_scenarios.json](../../.github/scripts/auth_smoke_scenarios.json).
 Both CI and local orchestration read that inventory, and reject unknown scenarios.
 A failed scenario does not prevent later scenarios from running; any failure
@@ -89,6 +89,16 @@ the PAM socket wait to ten seconds; a timeout cannot satisfy the negative test.
 After clearing the fault, the existing PIN must restore authentication and online
 SSO, including after restart and FD-store clearing. After the fixture stops,
 the guest checks offline PIN authentication; it does not check offline SSO.
+
+The `signin-frequency` case returns AADSTS70043 during a scoped PRT exchange
+after decoupled Hello enrollment. The `signin-frequency-after-consent` case
+first returns AADSTS65002 and then returns AADSTS70043 during the scope-free
+retry. Both pause the installed daemon at the resulting TAP prompt. At that
+point the test checks that the sealed PRT is gone from SQLite, the original
+Hello key is intact, and the broker reports a cache miss for a PRT cookie.
+The same conversation completes using the TAP alone. The guest checks the
+replacement sealed PRT, clears the daemon's FD store and signs in with the
+original PIN to restore SSO. Each daemon protocol step has a 60-second deadline.
 
 These cases exposed a broker-lock deadlock in the lookup performed by PAM's
 automatic retry. [Himmelblau #2082](https://github.com/himmelblau-idm/himmelblau/pull/2082)
