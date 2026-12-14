@@ -434,7 +434,9 @@ pub enum HimmelblauUnixOpt {
     /// (typically by having logged in and unsealed their Hello secret) and
     /// the broker/daemon must be reachable for this to succeed.
     ///
-    /// Exits with 0 on success, non-zero on failure.
+    /// Exits with 0 on success, non-zero on failure. When the check does not
+    /// apply (generic OIDC provider, or `apply_policy = false`), it prints
+    /// that it is not applicable and exits with 0.
     ComplianceCheck {
         #[clap(short, long)]
         debug: bool,

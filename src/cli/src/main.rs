@@ -894,6 +894,66 @@ async fn confidential_client_access_token(
     None
 }
 
+/// Print the outcome of a compliance check and map it to the exit code.
+///
+/// Only a passed or not applicable check succeeds; a non-compliant verdict
+/// or any other response fails.
+fn report_compliance_check(
+    resp: &ClientResponse,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> ExitCode {
+    match resp {
+        ClientResponse::Ok => {
+            let _ = writeln!(out, "compliance check passed");
+            ExitCode::SUCCESS
+        }
+        ClientResponse::NotApplicable => {
+            let _ = writeln!(
+                out,
+                "compliance check not applicable for the current configuration"
+            );
+            ExitCode::SUCCESS
+        }
+        ClientResponse::NonCompliant(rules) => {
+            let _ = writeln!(
+                err,
+                "compliance check failed: device is not compliant with {} rule(s):",
+                rules.len()
+            );
+            let _ = writeln!(err);
+            for (i, rule) in rules.iter().enumerate() {
+                let title = rule.title.as_deref().unwrap_or(rule.setting_id.as_str());
+                let _ = writeln!(err, "  {}. {}", i + 1, title);
+                if let Some(desc) = &rule.description {
+                    let _ = writeln!(err, "     {}", desc);
+                }
+                if let Some(uri) = &rule.more_info_uri {
+                    let _ = writeln!(err, "     More info: {}", uri);
+                }
+                let _ = writeln!(err);
+            }
+            ExitCode::FAILURE
+        }
+        ClientResponse::NotAuthenticated => {
+            error!("User is not authenticated — compliance check requires an active session");
+            ExitCode::FAILURE
+        }
+        _ => {
+            let _ = writeln!(
+                err,
+                "policy application failed: compliance check could not complete."
+            );
+            let _ = writeln!(err, "For details, see:");
+            let _ = writeln!(
+                err,
+                "  journalctl --boot -u himmelblaud -u himmelblaud-tasks"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[instrument]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -2681,43 +2741,9 @@ async fn main() -> ExitCode {
                 .max(INTUNE_POLICY_TASK_TIMEOUT_SECS + COMPLIANCE_CHECK_BUFFER_SECS);
 
             match call_daemon(&cfg.get_socket_path(), req, timeout).await {
-                Ok(r) => match r {
-                    ClientResponse::Ok => {
-                        println!("compliance check passed");
-                        ExitCode::SUCCESS
-                    }
-                    ClientResponse::NonCompliant(rules) => {
-                        eprintln!(
-                            "compliance check failed: device is not compliant with {} rule(s):",
-                            rules.len()
-                        );
-                        eprintln!();
-                        for (i, rule) in rules.iter().enumerate() {
-                            let title = rule.title.as_deref().unwrap_or(rule.setting_id.as_str());
-                            eprintln!("  {}. {}", i + 1, title);
-                            if let Some(desc) = &rule.description {
-                                eprintln!("     {}", desc);
-                            }
-                            if let Some(uri) = &rule.more_info_uri {
-                                eprintln!("     More info: {}", uri);
-                            }
-                            eprintln!();
-                        }
-                        ExitCode::FAILURE
-                    }
-                    ClientResponse::NotAuthenticated => {
-                        error!("User is not authenticated — compliance check requires an active session");
-                        ExitCode::FAILURE
-                    }
-                    _ => {
-                        eprintln!(
-                            "policy application failed: compliance check could not complete."
-                        );
-                        eprintln!("For details, see:");
-                        eprintln!("  journalctl --boot -u himmelblaud -u himmelblaud-tasks");
-                        ExitCode::FAILURE
-                    }
-                },
+                Ok(r) => {
+                    report_compliance_check(&r, &mut std::io::stdout(), &mut std::io::stderr())
+                }
                 Err(e) => {
                     error!("Error -> {:?}", e);
                     error!("Is himmelblaud running?");
@@ -3530,5 +3556,64 @@ mod tests {
             .render_long_help()
             .to_string()
             .contains(DONATIONS_URL));
+    }
+
+    #[test]
+    fn compliance_check_exit_code_and_output_per_response() -> Result<(), serde_json::Error> {
+        use super::{report_compliance_check, ClientResponse};
+        use std::process::ExitCode;
+
+        let rule = serde_json::from_str(r#"{"SettingID":"BitLocker","Title":"Encrypt the disk"}"#)?;
+
+        // (response, exit code, text on stdout, text on stderr); an empty
+        // expectation means the stream stays empty.
+        for (resp, expected_code, expected_out, expected_err) in [
+            (
+                ClientResponse::Ok,
+                ExitCode::SUCCESS,
+                "compliance check passed",
+                "",
+            ),
+            (
+                ClientResponse::NotApplicable,
+                ExitCode::SUCCESS,
+                "compliance check not applicable",
+                "",
+            ),
+            (
+                ClientResponse::NonCompliant(vec![rule]),
+                ExitCode::FAILURE,
+                "",
+                "1. Encrypt the disk",
+            ),
+            (ClientResponse::NotAuthenticated, ExitCode::FAILURE, "", ""),
+            (
+                ClientResponse::Error,
+                ExitCode::FAILURE,
+                "",
+                "compliance check could not complete",
+            ),
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = report_compliance_check(&resp, &mut out, &mut err);
+            let out = String::from_utf8_lossy(&out);
+            let err = String::from_utf8_lossy(&err);
+            assert_eq!(code, expected_code, "{resp:?}");
+            if matches!(resp, ClientResponse::NotApplicable) {
+                assert!(!out.contains("passed"), "{out}");
+            }
+            for (stream, text, expected) in [
+                ("stdout", &out, expected_out),
+                ("stderr", &err, expected_err),
+            ] {
+                if expected.is_empty() {
+                    assert!(text.is_empty(), "{resp:?}: unexpected {stream}: {text}");
+                } else {
+                    assert!(text.contains(expected), "{resp:?}: {stream}: {text}");
+                }
+            }
+        }
+        Ok(())
     }
 }

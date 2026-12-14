@@ -334,6 +334,11 @@ fn peer_may_invalidate_cache(peer_uid: u32) -> bool {
     peer_uid == 0
 }
 
+/// Intune compliance only applies to Entra ID with policy application enabled.
+fn compliance_check_applies(cfg: &HimmelblauConfig) -> bool {
+    cfg.get_apply_policy() && cfg.get_oidc_issuer_url().is_none()
+}
+
 async fn is_account_sudoer(
     cachelayer: &Resolver<IdProviderProxy>,
     cfg: &HimmelblauConfig,
@@ -1111,9 +1116,9 @@ async fn handle_client(
                 async {
                     trace!("compliance check requested");
 
-                    if !cfg.get_apply_policy() || cfg.get_oidc_issuer_url().is_some() {
-                        warn!("compliance check: unavailable for current configuration");
-                        return ClientResponse::Error;
+                    if !compliance_check_applies(&cfg) {
+                        info!("compliance check: not applicable for current configuration");
+                        return ClientResponse::NotApplicable;
                     }
 
                     // Resolve the calling user's Unix UID to an account name.
@@ -1938,6 +1943,26 @@ mod tests {
     #[test]
     fn cache_invalidation_denies_unprivileged_peers() {
         assert!(!peer_may_invalidate_cache(1000));
+    }
+
+    #[test]
+    fn compliance_check_applies_only_to_entra_id_with_apply_policy() -> Result<(), Box<dyn Error>> {
+        for (contents, expected) in [
+            ("[global]\napply_policy = true\n", true),
+            ("[global]\napply_policy = false\n", false),
+            ("[global]\n", false),
+            (
+                "[global]\napply_policy = true\noidc_issuer_url = https://idp.example.com\n",
+                false,
+            ),
+        ] {
+            let mut file = tempfile::NamedTempFile::new()?;
+            std::io::Write::write_all(&mut file, contents.as_bytes())?;
+            let path = file.path().to_str().ok_or("non-UTF-8 temp path")?;
+            let cfg = HimmelblauConfig::new(Some(path))?;
+            assert_eq!(compliance_check_applies(&cfg), expected, "{contents}");
+        }
+        Ok(())
     }
 }
 
