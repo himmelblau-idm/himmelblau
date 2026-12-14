@@ -24,6 +24,11 @@ before formatting/acceptance. There is no shared build cache.
 
 ## Image provisioning
 
+The digest-pinned Rust 1.99.0 toolchain supports the Rust 1.99 minimum required
+by the stable-4.x locked Kanidm 1.12.2 dependencies. Both Rust stages and the
+rustfmt component use the same reviewed version. The native Ubuntu snapshot and
+the separately pinned cargo-vet, cargo-audit and crate2nix versions are unchanged.
+
 The pinned image retains APT's three per-file acquisition retries. If an index
 refresh or download-only acquisition still fails solely with explicit transient
 HTTP 408/429/500/502/503/504 fetch errors or connection timeouts, provisioning
