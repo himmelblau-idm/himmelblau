@@ -23,6 +23,11 @@ dependencies' compiler requirement. Only `rustc`, Cargo, and the native Rust
 standard library are installed for the build; Flatpak cleanup removes this
 toolchain before producing the application bundle.
 
+ELF stripping and debug-info extraction are disabled for every module. This
+preserves Mozilla's prebuilt Firefox binaries and prevents later build stages
+from reprocessing the temporary compiler. The draft does not produce a separate
+debug extension; locally built binaries may retain debug sections.
+
 Install the build runtimes once:
 
 ```sh
@@ -74,6 +79,14 @@ make flatpak-run
 reruns the packaged dependency check without opening a browser or authenticating.
 `make flatpak-clean` removes the local build output and caches, preserving the
 installed application and its account/profile data.
+
+If an older checkout repeatedly reports `Could not resolve host: index.crates.io`
+while vendoring, stop it and update the PR branch before retrying `make flatpak`.
+The current driver copies the host's DNS configuration into the disposable
+writable SDK, then checks connectivity before starting Cargo. Existing download
+caches can be reused; a clean build is unnecessary. A warning about a missing
+`~/.himmelblau-signing.conf` comes from the RPM signing targets and does not prevent
+a local Flatpak build.
 
 Useful build options:
 

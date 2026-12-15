@@ -7,6 +7,8 @@
   "command": "himmelblau-workspace",
   "separate-locales": false,
   "build-options": {
+    "no-debuginfo": true,
+    "strip": false,
     "prepend-path": "/app/lib/himmelblau-build-rust/bin:/usr/lib/sdk/rust-stable/bin",
     "env": {"CARGO_NET_OFFLINE": "true"}
   },
