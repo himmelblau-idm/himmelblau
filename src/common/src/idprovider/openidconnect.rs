@@ -3312,6 +3312,7 @@ impl IdProvider for OidcProvider {
                             "OIDC refresh token was rejected for '{}'; invalidating cached user",
                             account_id
                         );
+                        self.refresh_cache.remove_refresh_token(account_id).await;
                     }
                     return Ok(state);
                 }
@@ -3570,6 +3571,27 @@ impl IdProvider for OidcProvider {
 
                 let hello_refresh_token_tag = self.fetch_hello_refresh_token_key_tag(account_id);
                 let refresh_cache_entry = keystore.get_tagged_hsm_key(&hello_refresh_token_tag);
+                // get_tagged_hsm_key also returns Ok(None) for a row that no
+                // longer decodes, so only a row that is really gone counts as a
+                // missing sealed token (not a read failure or a broken row).
+                // Both reads go through the same keystore transaction, so
+                // they see the same state.
+                let (sealed_refresh_token_absent, sealed_refresh_token_undecodable) =
+                    if matches!(refresh_cache_entry, Ok(None)) {
+                        match keystore.has_tagged_hsm_key(&hello_refresh_token_tag) {
+                            Ok(false) => (true, false),
+                            Ok(true) => {
+                                error!("Sealed Hello refresh token no longer decodes");
+                                (false, true)
+                            }
+                            Err(e) => {
+                                error!(?e, "Failed to check for a sealed Hello refresh token");
+                                (false, false)
+                            }
+                        }
+                    } else {
+                        (false, false)
+                    };
                 let token = if $keytype == KeyType::Decoupled {
                     // Check for and decrypt any cached tokens
                     let hello_refresh_token_tag = self.fetch_hello_refresh_token_key_tag(account_id);
@@ -3626,7 +3648,23 @@ impl IdProvider for OidcProvider {
                     .into_iter();
                     let Some(refresh_token) = refresh_tokens.next() else {
                         error!("No refresh token available for Hello PIN authentication");
-                        let msg = if refresh_cache_corrupted {
+                        if sealed_refresh_token_absent && !refresh_cache_corrupted {
+                            // A key with no sealed refresh token can never unlock
+                            // online again, for example after a PIN setup that
+                            // failed after provisioning the key. Remove it, and the
+                            // Hello TOTP secret sealed under it, so the next sign-in
+                            // enrolls again instead of asking for the PIN forever.
+                            warn!("Removing the Hello key, which has no sealed refresh token");
+                            for tag in [
+                                self.fetch_hello_key_tag(account_id, false),
+                                self.fetch_hello_totp_key_tag(account_id),
+                            ] {
+                                if let Err(e) = keystore.delete_tagged_hsm_key(&tag) {
+                                    error!(?tag, "Failed to delete Hello key material: {:?}", e);
+                                }
+                            }
+                        }
+                        let msg = if refresh_cache_corrupted || sealed_refresh_token_undecodable {
                             tr("Session data corrupted. Please sign in again.")
                         } else {
                             tr("Your session has expired. Please sign in again.")
@@ -3663,6 +3701,19 @@ impl IdProvider for OidcProvider {
                         Err(MsalError::RequestFailed(msg)) => {
                             let url = extract_base_url!(msg);
                             info!(?url, "Network down detected");
+                            if $new_key && !$require_hello_totp {
+                                // As below: without a sealed refresh token the new
+                                // key cannot unlock after a daemon restart. The
+                                // user authenticated online just before, so let
+                                // this login proceed offline, but enroll again on
+                                // the next sign-in. Hello TOTP setup still needs
+                                // the key, so it is kept there.
+                                warn!("Network down during Hello PIN setup; removing the new Hello key");
+                                let hello_key_tag = self.fetch_hello_key_tag(account_id, false);
+                                if let Err(e) = keystore.delete_tagged_hsm_key(&hello_key_tag) {
+                                    error!("Failed to delete hello key: {:?}", e);
+                                }
+                            }
                             let mut state = self.state.lock().await;
                             *state =
                                 CacheState::OfflineNextCheck(SystemTime::now() + OFFLINE_NEXT_CHECK);
@@ -3725,6 +3776,7 @@ impl IdProvider for OidcProvider {
                             error!("Failed to exchange refresh token for access token: {:?}", e);
                             // The IdP rejected this refresh token. Delete the
                             // refresh token and hello key, then demand a new auth.
+                            self.refresh_cache.remove_refresh_token(account_id).await;
                             keystore
                                 .delete_tagged_hsm_key(&hello_refresh_token_tag)
                                 .map_err(|e| {
