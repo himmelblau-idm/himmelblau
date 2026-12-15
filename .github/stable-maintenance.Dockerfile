@@ -1,7 +1,7 @@
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS rust-toolchain
-RUN rustup component add rustfmt --toolchain 1.98.0
+FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust-toolchain
+RUN rustup component add rustfmt --toolchain 1.99.0
 
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS maintenance-tools
+FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS maintenance-tools
 
 RUN cargo install --root /opt/maintenance-tools cargo-vet --version 0.10.2 --locked \
     && cargo install --root /opt/maintenance-tools cargo-audit --version 0.22.2 --locked \
