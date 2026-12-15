@@ -57,6 +57,7 @@ fn should_skip_daemon_call_for(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     #![allow(clippy::panic, clippy::unwrap_used)]
 
