@@ -33,6 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 broker-client.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [package.metadata.cargo-machete]
 ignored = ["libhimmelblau"]
