@@ -217,7 +217,7 @@ class SmokeTests(unittest.TestCase):
                 self.assertFalse(pki.exists())
                 self.assertEqual(hosts.read_text(), '127.0.0.1 localhost\n')
 
-    def test_sdk_reset_failure_does_not_reuse_or_collect_old_fixture(self):
+    def test_sdk_reset_failure_and_cleanup_timeout_retry_without_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             artifacts = self.suite_artifacts(root, 'ubuntu26.04')
@@ -226,6 +226,9 @@ class SmokeTests(unittest.TestCase):
             calls = []
             def run(*args, **kwargs):
                 calls.append(args)
+                if args[:3] == ('podman', 'rm', '--force') and sum(
+                        c[:3] == ('podman', 'rm', '--force') for c in calls) == 1:
+                    raise subprocess.TimeoutExpired(args, 60)
                 if args[-2:] == ('two', '--shared-sdk'):
                     raise subprocess.CalledProcessError(1, args)
             with patch.object(smoke, 'SCENARIOS', scenarios), patch.object(smoke, 'run', side_effect=run), \
@@ -236,9 +239,16 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual([c.args[2] if len(c.args) > 2 else c.kwargs['authentication']
                                   for c in collect.call_args_list], [True, False, True])
                 self.assertEqual([c[-1] for c in calls if '/smoke/auth_smoke_guest.py' in c], ['one', 'three'])
-                self.assertEqual(sum(c[:3] == ('podman', 'rm', '--force') for c in calls), 2)
+                self.assertEqual(sum(c[:3] == ('podman', 'rm', '--force') for c in calls), 3)
                 self.assertTrue((diagnostics / 'three/passed').exists())
                 self.assertFalse((diagnostics / 'two/passed').exists())
+
+    def test_sdk_cleanup_failure_is_bounded_and_fatal(self):
+        with patch.object(smoke, "run", side_effect=subprocess.CalledProcessError(1, "rm")) as run:
+            with self.assertRaisesRegex(RuntimeError, "refusing to reuse"):
+                smoke.discard_sdk_guest("failed-guest")
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(all("--ignore" in call.args for call in run.call_args_list))
 
     def test_prepared_service_masks_block_boot_until_configured(self):
         with tempfile.TemporaryDirectory() as tmp:
