@@ -683,9 +683,9 @@ fn store_tgt(
             }),
             libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => {
                 if make_primary {
-                    debug!(
+                    warn!(
                         ?ccname,
-                        "Not switching the primary cache: the name resolves to a single cache"
+                        "kerberos_primary_ccache cannot be applied: the credential cache name resolves to a single cache, not a collection"
                     );
                 }
                 cc.init(tgt.name(), None)
