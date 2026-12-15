@@ -214,6 +214,11 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "1.10.1 -> 1.11.0"
 
+[[audits.bytes]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "1.12.1 -> 1.12.2"
+
 [[audits.cbc]]
 who = "Codex (automated via codex CLI)"
 criteria = "safe-to-deploy"
@@ -559,6 +564,11 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.11.1 -> 0.11.3"
 
+[[audits.ecdsa]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "0.17.0 -> 0.17.1"
+
 [[audits.ego-tree]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -793,6 +803,11 @@ delta = "0.5.1 -> 0.6.0"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.2.1"
+
+[[audits.hashbrown]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "0.17.1 -> 0.17.2"
 
 [[audits.heapless]]
 who = "David Mulder <dmulder@samba.org>"
@@ -1198,6 +1213,11 @@ version = "0.13.3"
 who = "Codex (automated via codex CLI)"
 criteria = "safe-to-deploy"
 delta = "0.13.3 -> 0.14.0"
+
+[[audits.p521]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "0.14.0 -> 0.14.1"
 
 [[audits.pastey]]
 who = "David Mulder <dmulder@samba.org>"
@@ -1679,6 +1699,11 @@ who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 delta = "0.11.0-rc.5 -> 0.11.0"
 
+[[audits.sha2]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "0.11.1 -> 0.11.3"
+
 [[audits.shlex]]
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
@@ -2037,6 +2062,11 @@ version = "0.12.2"
 who = "David Mulder <dmulder@samba.org>"
 criteria = "safe-to-deploy"
 version = "0.2.1"
+
+[[audits.walkdir]]
+who = "Codex (automated via Azure OpenAI)"
+criteria = "safe-to-deploy"
+delta = "2.5.0 -> 2.5.1"
 
 [[audits.web_atoms]]
 who = "David Mulder <dmulder@samba.org>"
