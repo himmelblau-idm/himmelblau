@@ -1142,7 +1142,7 @@ mod tests {
     #[tokio::test]
     async fn cache_and_removal_errors_are_not_silenced() {
         let dir = tempdir().unwrap();
-        assert!(PolicyCache::load(&dir.path().to_path_buf()).await.is_err());
+        assert!(PolicyCache::load(dir.path()).await.is_err());
         assert!(remove_if_exists(dir.path()).await.is_err());
         assert!(remove_if_exists(&dir.path().join("absent")).await.is_ok());
     }

@@ -5674,7 +5674,8 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 4096];
-                socket.read(&mut request).await.unwrap();
+                let received = socket.read(&mut request).await.unwrap();
+                assert!(received > 0, "client closed before sending a request");
                 // Following the redirect would fail like the blocked host in #1733.
                 let response = format!(
                     "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:0/blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
