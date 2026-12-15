@@ -107,8 +107,24 @@ class ResourceTests(unittest.TestCase):
 
     def test_diagnostic_output_failure_does_not_change_command_result(self):
         with mock.patch.object(resources, "resource_snapshot", return_value={}), \
-             mock.patch("builtins.print", side_effect=BrokenPipeError):
+             mock.patch("builtins.print", side_effect=OSError):
             self.assertEqual(resources.run_command([sys.executable, "-c", "raise SystemExit(3)"]), 3)
+
+    def test_closed_stdout_preserves_process_status_through_interpreter_shutdown(self):
+        for status in (0, 3):
+            with self.subTest(status=status):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--", sys.executable, "-c",
+                         f"raise SystemExit({status})"],
+                        stdout=writer, stderr=subprocess.PIPE, text=True, timeout=10,
+                    )
+                finally:
+                    os.close(writer)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertNotIn("BrokenPipeError", result.stderr)
 
     def test_ignored_cancellation_is_bounded_with_default_sample_interval(self):
         with tempfile.TemporaryDirectory() as tmp:
