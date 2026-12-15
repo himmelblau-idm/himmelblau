@@ -2813,9 +2813,13 @@ impl IdProvider for HimmelblauProvider {
                                 Err(e) if is_sspr_required(e) => false,
                                 Err(MsalError::AcquireTokenFailed(e)) => {
                                     !e.error_codes.contains(&CONSENT_REQUIRED)
+                                        && !is_sign_in_frequency_expired(&e.error_codes)
                                         && !is_device_removed_error(&e.error_codes)
                                 }
-                                Err(MsalError::AADSTSError(e)) => !is_device_removed_error(&[e.code]),
+                                Err(MsalError::AADSTSError(e)) => {
+                                    !is_sign_in_frequency_expired(&[e.code])
+                                        && !is_device_removed_error(&[e.code])
+                                }
                                 _ => false,
                             };
                         let prt_exchange_result = if retry_with_default_app {
