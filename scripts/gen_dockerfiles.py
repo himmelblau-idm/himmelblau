@@ -74,11 +74,29 @@ DEB_PKGS = COMMON + [p for p, _ in PKG_PAIRS if p]
 RPM_PKGS = COMMON + AUTHSELECT_PKGS + ["rpm-build"] + [q for _, q in PKG_PAIRS if q]
 
 # enable caching of apt packages: https://docs.docker.com/build/cache/optimize/#use-cache-mounts
+# Mirror indexes can briefly reference unavailable package files. Refresh the
+# indexes between attempts; Acquire::Retries alone retries the same missing URL.
 APT_BOOTSTRAP = """\
-RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \n
+RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
     --mount=type=cache,target=/var/lib/apt,sharing=locked \\
-    apt-get update && apt-get install -y \\\n    {pkgs} \\\n && rm -rf /var/lib/apt/lists/*\n"""
+    set -eu; \\
+    for apt_attempt in 1 2 3; do \\
+        rm -rf /var/lib/apt/lists/*; \\
+        if apt-get -o APT::Update::Error-Mode=any update && \\
+           apt-get install -y \\
+    {pkgs}; then \\
+            rm -rf /var/lib/apt/lists/*; \\
+            break; \\
+        else \\
+            apt_status=$?; \\
+        fi; \\
+        if [ "$apt_attempt" -eq 3 ]; then exit "$apt_status"; fi; \\
+        echo "APT dependency installation failed (attempt $apt_attempt/3, exit $apt_status); refreshing indexes before retry" >&2; \\
+        sleep "$((apt_attempt * 10))"; \\
+    done
+"""
 
 DNF_BOOTSTRAP = """\
 RUN dnf -y update && dnf -y install \\\n    {pkgs} \\\n && dnf clean all\n"""
