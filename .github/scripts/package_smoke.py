@@ -3,8 +3,12 @@
 
 import argparse
 import copy
+from contextlib import contextmanager
+import hashlib
 import importlib.util
 import inspect
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,11 +25,63 @@ TARGETS = {
 }
 PACKAGES = {"himmelblau", "nss-himmelblau"}
 AUTH_PACKAGES = PACKAGES | {"pam-himmelblau", "himmelblau-broker", "himmelblau-sso"}
+TIMING_RECORDS = []
+TIMING_FILE = None
 
 
 def run(*args, timeout=900, check=True):
     print("+", " ".join(map(str, args)), flush=True)
     return subprocess.run(list(map(str, args)), check=check, timeout=timeout)
+
+
+def record_timing(phase, started, *, success=True, **labels):
+    record = {"phase": phase, "seconds": round(time.monotonic() - started, 3),
+              "result": "success" if success else "failure", **labels}
+    TIMING_RECORDS.append(record)
+    print("smoke-timing:", json.dumps(record, sort_keys=True), flush=True)
+    if TIMING_FILE is not None:
+        TIMING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with TIMING_FILE.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+@contextmanager
+def timed(phase, **labels):
+    started = time.monotonic()
+    success = False
+    try:
+        yield
+        success = True
+    finally:
+        record_timing(phase, started, success=success, **labels)
+
+
+def timing_summary(command, target):
+    if not TIMING_RECORDS:
+        return
+    phases = {}
+    for record in TIMING_RECORDS:
+        phases.setdefault(record["phase"], []).append(record)
+    lines = [f"### Package smoke timings: {target} / {command}", "",
+             "| Phase | Count | Total seconds | Failed |",
+             "| --- | ---: | ---: | ---: |"]
+    for phase, records in phases.items():
+        lines.append(f"| {phase} | {len(records)} | {sum(r['seconds'] for r in records):.1f} | "
+                     f"{sum(r['result'] != 'success' for r in records)} |")
+    scenarios = [r for r in TIMING_RECORDS if r["phase"] == "scenario_total"]
+    if scenarios:
+        lines += ["", "Slowest scenarios (including setup, diagnostics and cleanup):", "",
+                  "| Scenario | Seconds | Result |", "| --- | ---: | --- |"]
+        for record in sorted(scenarios, key=lambda r: r["seconds"], reverse=True)[:10]:
+            lines.append(f"| {record['scenario']} | {record['seconds']:.1f} | {record['result']} |")
+    lines += ["", "Suite/scenario totals include their component phases. "
+              "Cache transfer durations are reported by the separate restore/save workflow steps. "
+              "All per-scenario measurements are in `timings.jsonl`.", ""]
+    summary = "\n".join(lines)
+    print(summary, flush=True)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(summary + "\n")
 
 
 def render_builder(generator, target):
@@ -47,32 +103,99 @@ def load_generator(path):
     return module
 
 
-def build(target, artifacts, authentication=False):
+def builder_image(target):
+    return "himmelblau-smoke-build-" + target
+
+
+def prepare_builder(target, cache_directory=None):
+    """Cache only the dependency/tool image; project compilation happens at run time."""
+    image = builder_image(target)
+    with tempfile.TemporaryDirectory(prefix="smoke-builder-") as tmp:
+        dockerfile = Path(tmp) / "Dockerfile"
+        dockerfile.write_text(render_builder(load_generator(ROOT / "scripts/gen_dockerfiles.py"), target))
+        command = ["docker", "build"]
+        if cache_directory is not None:
+            cache_directory = cache_directory.resolve()
+            # Export into a new directory so old, unreferenced layer blobs do
+            # not accumulate indefinitely in each Actions cache entry.
+            next_cache = cache_directory.with_name(cache_directory.name + "-new")
+            if any(path == ROOT or path in ROOT.parents for path in (cache_directory, next_cache)):
+                raise ValueError("The builder cache must not contain the source checkout")
+            if next_cache.exists():
+                shutil.rmtree(next_cache)
+            command = ["docker", "buildx", "build", "--load", "--pull"]
+            if (cache_directory / "index.json").is_file():
+                command += ["--cache-from", f"type=local,src={cache_directory}"]
+            command += ["--cache-to", f"type=local,dest={next_cache},mode=max,ignore-error=true"]
+        try:
+            with timed("builder_image", target=target):
+                run(*command, "--platform", "linux/amd64", "--progress", "plain",
+                    "-t", image, "-f", dockerfile, ROOT, timeout=5400)
+            if cache_directory is not None and (next_cache / "index.json").is_file():
+                if cache_directory.exists():
+                    shutil.rmtree(cache_directory)
+                next_cache.rename(cache_directory)
+            # Include the complete image identity: a system-library update
+            # must not restore compiled outputs from an older distro image.
+            toolchain = subprocess.check_output(
+                ["docker", "run", "--rm", "--network", "none", "--entrypoint", "rustc", image, "-vV"],
+                text=True, timeout=30).strip()
+            image_id = subprocess.check_output(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", image], text=True, timeout=30).strip()
+            identity = hashlib.sha256(f"{target}\nlinux/amd64\n{image_id}\n{toolchain}".encode()).hexdigest()
+            print(f"Smoke builder: {image_id}\n{toolchain}\nCargo cache identity: {identity}", flush=True)
+            if path := os.environ.get("GITHUB_OUTPUT"):
+                with open(path, "a", encoding="utf-8") as stream:
+                    stream.write(f"cache-identity={identity}\n")
+        except Exception:
+            run("docker", "image", "rm", "-f", image, check=False, timeout=60)
+            raise
+    return image
+
+
+def build_mounts(cargo_cache):
+    mounts = ["-v", str(ROOT) + ":/himmelblau",
+              "-v", str(ROOT / "target") + ":/himmelblau/target"]
+    if cargo_cache is not None:
+        cargo_cache = cargo_cache.resolve()
+        # Mount only download caches: mounting CARGO_HOME itself would hide
+        # the Rust toolchain and packaging executables baked into the image.
+        for directory in ("registry", "git"):
+            path = cargo_cache / directory
+            path.mkdir(parents=True, exist_ok=True)
+            mounts += ["-v", f"{path}:/root/.cargo/{directory}"]
+    return mounts
+
+
+def build(target, artifacts, authentication=False, *, reuse_builder=False, cargo_cache=None):
     _, _, fmt = TARGETS[target]
     wanted = AUTH_PACKAGES if authentication else PACKAGES
-    image = "himmelblau-smoke-build-" + target
+    image = builder_image(target)
     artifacts.mkdir(parents=True, exist_ok=False)
-    # A clean CI checkout prevents stale packages from masquerading as this PR.
+    # Cache release compilation directories only, never package output. Keep
+    # this check even with caches so old candidates cannot pass as this PR.
     output = ROOT / "target" / ("debian" if fmt == "deb" else "generate-rpm")
     if output.exists() and any(output.glob("*." + fmt)):
         raise ValueError("Refusing pre-existing package artifacts")
     (ROOT / "target").mkdir(exist_ok=True)
     (ROOT / "packaging").mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        dockerfile = Path(tmp) / "Dockerfile"
-        dockerfile.write_text(render_builder(load_generator(ROOT / "scripts/gen_dockerfiles.py"), target))
-        try:
-            run("docker", "build", "--platform", "linux/amd64", "-t", image, "-f", dockerfile, ROOT, timeout=5400)
-            run("docker", "run", "--rm", "--platform", "linux/amd64", "-v", str(ROOT) + ":/himmelblau", image, timeout=12600)
-            if authentication:
-                run("docker", "run", "--rm", "--platform", "linux/amd64", "-v", str(ROOT) + ":/himmelblau",
+    mounts = build_mounts(cargo_cache)
+    try:
+        if not reuse_builder:
+            prepare_builder(target)
+        with timed("package_build", target=target):
+            run("docker", "run", "--rm", "--platform", "linux/amd64", *mounts, image, timeout=12600)
+        if authentication:
+            with timed("fixture_build", target=target):
+                run("docker", "run", "--rm", "--platform", "linux/amd64", *mounts,
                     "-w", "/himmelblau", "--entrypoint", "python3", image,
                     "tests/blaud/build.py", timeout=2100)
-                shutil.copyfile(ROOT / "target/blaud/client-source-inventory.json", artifacts / "client-source-inventory.json")
-                shutil.copyfile(ROOT / "target/blaud/release/blaud", artifacts / "blaud")
-                (artifacts / "blaud").chmod(0o755)
-                shutil.copyfile(ROOT / "target/blaud/release/auth-client", artifacts / "auth-client")
-                (artifacts / "auth-client").chmod(0o755)
+            shutil.copyfile(ROOT / "target/blaud/client-source-inventory.json", artifacts / "client-source-inventory.json")
+            shutil.copyfile(ROOT / "target/blaud/release/blaud", artifacts / "blaud")
+            (artifacts / "blaud").chmod(0o755)
+            shutil.copyfile(ROOT / "target/blaud/release/auth-client", artifacts / "auth-client")
+            (artifacts / "auth-client").chmod(0o755)
+        with timed("candidate_validation", target=target):
             found = set()
             for path in sorted(output.glob("*." + fmt)):
                 query = ["dpkg-deb", "--field", "/source/" + str(path.relative_to(ROOT)), "Package"] if fmt == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", "/source/" + str(path.relative_to(ROOT))]
@@ -84,8 +207,8 @@ def build(target, artifacts, authentication=False):
                     shutil.copyfile(path, artifacts / path.name)
             if found != wanted:
                 raise ValueError("Missing candidate packages: " + repr(wanted - found))
-        finally:
-            run("docker", "image", "rm", "-f", image, check=False, timeout=60)
+    finally:
+        run("docker", "image", "rm", "-f", image, check=False, timeout=60)
 
 
 def runtime_containerfile(target, authentication=False):
@@ -161,10 +284,14 @@ def prepare_runtime(target, artifacts, diagnostics, base_image, prepared_image):
     diagnostics.mkdir(parents=True, exist_ok=False)
     name = "himmelblau-smoke-" + target
     started = time.monotonic()
+    success = False
     try:
-        build_runtime(target, diagnostics, base_image, authentication=True)
-        start_guest(name, base_image, artifacts)
-        install_packages(target, name, packages)
+        with timed("runtime_image", target=target):
+            build_runtime(target, diagnostics, base_image, authentication=True)
+        with timed("guest_setup", target=target, scenario="preparation"):
+            start_guest(name, base_image, artifacts)
+        with timed("package_installation", target=target):
+            install_packages(target, name, packages)
         # Persist temporary masks in the snapshot, so clones cannot start
         # unconfigured daemons before their scenario is ready.
         run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "hold", timeout=150)
@@ -173,15 +300,22 @@ def prepare_runtime(target, artifacts, diagnostics, base_image, prepared_image):
         # account lookup, TLS fixture CA, or login. Bind mounts and volatile
         # tmpfs contents are not included. Keep image-local machine identity
         # consistent with any credentials created by the native postinst.
-        run("podman", "stop", "--time", "30", name, timeout=60)
-        run("podman", "commit", "--include-volumes=false", name, prepared_image, timeout=900)
+        with timed("guest_snapshot", target=target):
+            run("podman", "stop", "--time", "30", name, timeout=60)
+            run("podman", "commit", "--include-volumes=false", name, prepared_image, timeout=900)
         (diagnostics / "passed").write_text("Native package installation and image preparation passed\n")
+        success = True
     except Exception:
         collect_diagnostics(name, diagnostics, authentication=False)
         raise
     finally:
-        run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
-    print(f"smoke-timing: preparation seconds={time.monotonic() - started:.1f}", flush=True)
+        try:
+            run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+        except BaseException:
+            success = False
+            raise
+        finally:
+            record_timing("guest_preparation", started, target=target, success=success)
 
 
 def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback",
@@ -193,30 +327,45 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
     image = prepared_image or name + ":runtime"
     diagnostics.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
+    labels = {"target": target, "scenario": diagnostics.name}
+    success = False
     try:
         if prepared_image is None:
-            build_runtime(target, diagnostics, image, authentication)
-        start_guest(name, image, artifacts, offline=authentication and prepared_image is not None,
-                    prepared=prepared_image is not None)
-        if prepared_image is None:
-            install_packages(target, name, packages)
+            with timed("runtime_image", **labels):
+                build_runtime(target, diagnostics, image, authentication)
+        with timed("guest_setup", **labels):
+            start_guest(name, image, artifacts, offline=authentication and prepared_image is not None,
+                        prepared=prepared_image is not None)
+            if prepared_image is None:
+                install_packages(target, name, packages)
         if authentication:
             if prepared_image is None:
                 # Standalone smoke still needs the network for native installation.
                 run("podman", "network", "disconnect", "podman", name)
-            run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", authentication_scenario)
-            run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", authentication_scenario, timeout=660)
+            with timed("fixture_setup", **labels):
+                run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", authentication_scenario)
+            with timed("scenario_execution", **labels):
+                run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", authentication_scenario, timeout=660)
             message = "Authentication integration checks passed\n"
         else:
-            run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
+            with timed("scenario_execution", **labels):
+                run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "services", timeout=600)
             message = "Package installation, service lifecycle and basic NSS checks passed\n"
         (diagnostics / "passed").write_text(message)
+        success = True
     finally:
         try:
-            collect_diagnostics(name, diagnostics, authentication)
+            try:
+                with timed("diagnostic_collection", **labels):
+                    collect_diagnostics(name, diagnostics, authentication)
+            finally:
+                with timed("guest_cleanup", **labels):
+                    run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+        except BaseException:
+            success = False
+            raise
         finally:
-            run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
-            print(f"smoke-timing: scenario={diagnostics.name} seconds={time.monotonic() - started:.1f}", flush=True)
+            record_timing("scenario_total", started, success=success, **labels)
 
 
 def discard_sdk_guest(name):
@@ -244,14 +393,18 @@ def smoke_sdk_batch(target, artifacts, diagnostics, prepared_image, scenarios):
             case = diagnostics / scenario
             case.mkdir(parents=True, exist_ok=False)
             started = time.monotonic()
+            labels = {"target": target, "scenario": scenario, "driver": "sdk"}
             setup_complete = False
             try:
                 if not active:
-                    start_guest(name, prepared_image, artifacts, offline=True, prepared=True)
+                    with timed("guest_setup", **labels):
+                        start_guest(name, prepared_image, artifacts, offline=True, prepared=True)
                     active = True
-                run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", scenario, "--shared-sdk")
+                with timed("fixture_setup", **labels):
+                    run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", scenario, "--shared-sdk")
                 setup_complete = True
-                run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", scenario, timeout=660)
+                with timed("scenario_execution", **labels):
+                    run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", scenario, timeout=660)
                 (case / "passed").write_text("SDK protocol checks passed\n")
             except Exception as error:
                 print(f"{scenario}: SDK smoke test failed: {error}", flush=True)
@@ -259,17 +412,26 @@ def smoke_sdk_batch(target, artifacts, diagnostics, prepared_image, scenarios):
             finally:
                 try:
                     # Never attribute the preceding case's logs to a failed reset.
-                    collect_diagnostics(name, case, authentication=setup_complete)
+                    with timed("diagnostic_collection", **labels):
+                        collect_diagnostics(name, case, authentication=setup_complete)
+                except BaseException:
+                    if scenario not in failed:
+                        failed.append(scenario)
+                    raise
                 finally:
-                    print(f"smoke-timing: scenario={scenario} seconds={time.monotonic() - started:.1f}", flush=True)
-                    if scenario in failed:
-                        # A timed-out exec or failed reset may leave a client
-                        # running. Discard the entire guest before continuing.
-                        active = False
-                        discard_sdk_guest(name)
+                    try:
+                        if scenario in failed:
+                            # A timed-out exec or failed reset may leave a client
+                            # running. Discard the entire guest before continuing.
+                            active = False
+                            with timed("guest_cleanup", **labels):
+                                discard_sdk_guest(name)
+                    finally:
+                        record_timing("scenario_total", started, success=scenario not in failed, **labels)
     finally:
         if active:
-            discard_sdk_guest(name)
+            with timed("guest_cleanup", target=target, driver="sdk"):
+                discard_sdk_guest(name)
     return failed
 
 
@@ -281,6 +443,7 @@ def smoke_all(target, artifacts, diagnostics):
     prepared = f"localhost/himmelblau-smoke-{target}:prepared-{tag}"
     started = time.monotonic()
     failed = []
+    completed = False
     try:
         prepare_runtime(target, artifacts, diagnostics / "preparation", base, prepared)
         sdk_scenarios = [name for name, profile in SCENARIOS.items() if profile.get("driver") == "sdk"]
@@ -296,30 +459,47 @@ def smoke_all(target, artifacts, diagnostics):
                 print(f"{name}: smoke test failed: {error}", flush=True)
                 failed.append(name)
         failed.extend(smoke_sdk_batch(target, artifacts, diagnostics, prepared, sdk_scenarios))
+        completed = True
     finally:
-        for image in (prepared, base):
-            run("podman", "image", "rm", "-f", image, check=False, timeout=120)
-        print(f"smoke-timing: suite seconds={time.monotonic() - started:.1f}", flush=True)
+        try:
+            for image in (prepared, base):
+                run("podman", "image", "rm", "-f", image, check=False, timeout=120)
+        except BaseException:
+            completed = False
+            raise
+        finally:
+            record_timing("suite", started, target=target, success=completed and not failed)
     if failed:
         raise RuntimeError("Failed smoke scenarios: " + ", ".join(failed))
 
 
 def main():
+    global TIMING_FILE
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["build", "smoke", "smoke-all"])
+    parser.add_argument("command", choices=["prepare-build", "build", "smoke", "smoke-all"])
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("--authentication", action="store_true", help="Test installed authentication mechanisms and protocol edges with fake Entra")
     parser.add_argument("--authentication-scenario", choices=SCENARIOS, default="fallback")
+    parser.add_argument("--builder-cache", type=Path, help="Local BuildKit cache for prepare-build (requires buildx)")
+    parser.add_argument("--cargo-cache", type=Path, help="Cargo registry/git cache mounted into both build containers")
+    parser.add_argument("--reuse-builder", action="store_true", help="Use the image created by prepare-build")
     args = parser.parse_args()
+    TIMING_FILE = ROOT / "smoke-diagnostics" / "timings.jsonl"
     artifacts = (ROOT / "smoke-artifacts").resolve()
-    if args.command == "build":
-        build(args.target, artifacts, args.authentication)
-    elif args.command == "smoke-all":
-        smoke_all(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
-    else:
-        diagnostics = (ROOT / "smoke-diagnostics").resolve()
-        diagnostics /= args.authentication_scenario if args.authentication else "basic"
-        smoke(args.target, artifacts, diagnostics, args.authentication, args.authentication_scenario)
+    try:
+        if args.command == "prepare-build":
+            prepare_builder(args.target, args.builder_cache)
+        elif args.command == "build":
+            build(args.target, artifacts, args.authentication,
+                  reuse_builder=args.reuse_builder, cargo_cache=args.cargo_cache)
+        elif args.command == "smoke-all":
+            smoke_all(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
+        else:
+            diagnostics = (ROOT / "smoke-diagnostics").resolve()
+            diagnostics /= args.authentication_scenario if args.authentication else "basic"
+            smoke(args.target, artifacts, diagnostics, args.authentication, args.authentication_scenario)
+    finally:
+        timing_summary(args.command, args.target)
 
 
 if __name__ == "__main__":

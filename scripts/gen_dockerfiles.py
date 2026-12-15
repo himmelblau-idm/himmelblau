@@ -211,7 +211,9 @@ def build_deb_final_cmd(
             package_dir = f"target/{cross_target}/debian" if cross_target else "target/debian"
             cmd += f" && python3 scripts/patch_apparmor_deb_relationships.py --distro={distro_slug} --package-dir={package_dir}"
         parts.append(cmd)
-    gen_servicefiles = "make deb-servicefiles"
+    # These assets live outside target/release and are deliberately not part
+    # of a compilation cache. Generate them even when build.rs is up to date.
+    gen_servicefiles = "make conf-examples deb-servicefiles"
     return f'CMD ["/bin/sh", "-c", \\\n{CMD_TAB}"{build_manpage_cmd(with_orchestrator)} && {gen_servicefiles} && {CMD_SEP.join(parts)} "]'
 
 
@@ -257,9 +259,9 @@ def build_rpm_final_cmd(
     rpm_cmds.insert(1, 'RPM_INTERNAL_RELEASE=\\"${RPM_PACKAGE_RELEASE:-1}\\"')
     rpms = CMD_SEP.join(rpm_cmds)
     if apparmor:
-        gen_servicefiles = "make rpm-servicefiles ORCHESTRATOR_APPARMOR_PROFILE=himmelblau-orchestrator-container"
+        gen_servicefiles = "make conf-examples rpm-servicefiles ORCHESTRATOR_APPARMOR_PROFILE=himmelblau-orchestrator-container"
     else:
-        gen_servicefiles = "make rpm-servicefiles"
+        gen_servicefiles = "make conf-examples rpm-servicefiles"
     gen_authselect = "(authselect select minimal --force || authselect select local --force) && make authselect"
     return f'CMD ["/bin/sh", "-c", \\\n{CMD_TAB}"{build_manpage_cmd(with_orchestrator)} && {gen_servicefiles} && {build}{strip} && {gen_authselect} && \\\n{CMD_TAB}{rpms}"]'
 

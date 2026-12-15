@@ -27,6 +27,17 @@ class Arm64RpmDockerfileTests(unittest.TestCase):
 
 
 class PackagingToolTests(unittest.TestCase):
+    def test_cached_compilation_still_generates_uncached_configuration_assets(self):
+        for name, config in gen_dockerfiles.DISTS.items():
+            if config["family"] not in ("deb", "rpm", "zypper") or name == "test":
+                continue
+            for arch in gen_dockerfiles.ARCH_MAP:
+                with self.subTest(distro=name, arch=arch):
+                    dockerfile = gen_dockerfiles.render(
+                        name, config, patch_libhimmelblau=False, arch=arch
+                    )
+                    self.assertLess(dockerfile.index("make conf-examples"), dockerfile.index("cargo build "))
+
     def test_rpm_images_install_native_dependency_scanner(self):
         for name, config in gen_dockerfiles.DISTS.items():
             if config["family"] not in ("rpm", "zypper"):
