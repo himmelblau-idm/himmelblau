@@ -40,17 +40,17 @@ uuid = { workspace = true }
 async-trait = { workspace = true }
 kanidm_lib_crypto = { workspace = true }
 libc = { workspace = true }
-bytes = "^1.11.1"
+bytes = "^1.12.2"
 futures = "^0.3.32"
 anyhow = { workspace = true }
 csv = { workspace = true }
 sketching = { workspace = true }
-regex = "1.12.3"
-sha2 = "0.11.1"
+regex = "1.13.2"
+sha2 = "0.11.3"
 base64.workspace = true
 authenticator = { version = "0.5.0", default-features = false, features = ["crypto_openssl"] }
 libwebauthn = "0.10.0"
-rpassword = "7.5.2"
+rpassword = "7.5.5"
 der = "0.8.3"
 openidconnect = "4.0.1"
 oauth2 = "5.0.0"

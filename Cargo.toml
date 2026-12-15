@@ -136,11 +136,11 @@ serde_json = "^1.0.154"
 tracing-subscriber = "^0.3.23"
 tracing = "^0.1.37"
 himmelblau_unix_common = { path = "src/common" }
-libhimmelblau = { version = "0.8.47", features = ["broker", "changepassword", "on_behalf_of", "mfa_method_selection", "optional_mfa", "intune_portal_vers_selection", "redirect_uri", "pop_support", "ipvers", "set_timeout"] }
-clap = { version = "^4.6", features = ["derive", "env"] }
+libhimmelblau = { version = "0.8.51", features = ["broker", "changepassword", "on_behalf_of", "mfa_method_selection", "optional_mfa", "intune_portal_vers_selection", "redirect_uri", "pop_support", "ipvers", "set_timeout"] }
+clap = { version = "^4.6.10", features = ["derive", "env"] }
 clap_complete = "^4.6.2"
 reqwest = { version = "^0.13.1", features = ["json"] }
-anyhow = "^1.0.102"
+anyhow = "^1.0.105"
 tokio = { version = "^1.53.3", features = ["rt", "macros", "sync", "time", "net", "io-util", "signal", "rt-multi-thread"] }
 tokio-util = { version = "^0.7.20", features = ["codec"] }
 zbus = "5.14"
@@ -150,7 +150,7 @@ pem = "^3.0.6"
 chrono = "^0.4.44"
 os-release = "^0.1.0"
 jsonwebtoken = "^9.2.0"
-zeroize = "^1.9.1"
+zeroize = "^1.9.2"
 idmap = { path = "src/idmap" }
 identity_dbus_broker = "0.2.1"
 rustls = ">=0.23.19" # CVE-2024-11738
@@ -180,11 +180,11 @@ tss-esapi = "^7.2.0"
 sketching = "1.10.0"
 tracing-forest = "^0.1.6"
 rusqlite = "^0.37.0"
-hashbrown = { version = "0.17.0", features = ["serde", "inline-more"] }
+hashbrown = { version = "0.17.2", features = ["serde", "inline-more"] }
 lru = "^0.18.0"
 kanidm_lib_crypto = { version = "1.12.1" }
 kanidm_utils_users = { version = "1.12.1" }
-walkdir = "2"
+walkdir = "2.5.1"
 csv = "1.4.0"
 notify-debouncer-full = { version = "0.5" }
 gettextrs = { package = "gettext-rs", version = "0.8", features = ["gettext-system"] }
