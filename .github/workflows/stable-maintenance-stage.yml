@@ -116,6 +116,24 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Checkout trusted default-branch tooling and full history
+        id: checkout-tooling
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          fetch-depth: 0
+          persist-credentials: false
+          set-safe-directory: false
+
+      # checkout's internal retries cover only about 30 seconds. Allow a longer
+      # recovery window before retrying on the same hardened runner.
+      - name: Wait before retrying checkout-tooling connection
+        if: steps.checkout-tooling.outcome == 'failure'
+        run: sleep 60
+
+      - name: Retry trusted tooling checkout after connection failure
+        if: steps.checkout-tooling.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -137,6 +155,24 @@ jobs:
           printf 'MAINTENANCE_TOOLING_SHA256=%s\n' "$tooling_sha" >> "$GITHUB_ENV"
 
       - name: Checkout mutable maintenance source and full history
+        id: checkout-source
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+          set-safe-directory: false
+
+      # checkout's internal retries cover only about 30 seconds. Allow a longer
+      # recovery window before retrying on the same hardened runner.
+      - name: Wait before retrying checkout-source connection
+        if: steps.checkout-source.outcome == 'failure'
+        run: sleep 60
+
+      - name: Retry maintenance source checkout after connection failure
+        if: steps.checkout-source.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.branch }}
