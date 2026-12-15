@@ -36,6 +36,8 @@ SSO_URL = (
     "https://github.com/siemens/linux-entra-sso/releases/download/"
     "v1.13.0/linux_entra_sso-1.13.0.xpi"
 )
+# The upstream release asset is AMO-signed (its internal version is 1.13.0.1).
+SSO_SHA256 = "eed55f36050df53886c28c1e3bbea2274579094bf3af6a842f27bfbc4a37d6dc"
 FIREFOX_VERSIONS = "https://product-details.mozilla.org/1.0/firefox_versions.json"
 RUNTIME_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
@@ -118,7 +120,9 @@ def resolve_sources(state: Path, arch: str, version: str | None, refresh: bool) 
     lock_path = state / "sources.lock.json"
     if lock_path.is_file() and not refresh:
         lock = json.loads(lock_path.read_text())
-        if lock.get("arch") == arch and (not version or lock["firefox"]["version"] == version):
+        sso = lock.get("sso", {})
+        if (lock.get("arch") == arch and (not version or lock["firefox"]["version"] == version)
+                and sso.get("url") == SSO_URL and sso.get("sha256") == SSO_SHA256):
             return lock
     downloads = state / "downloads"
     if not version:
@@ -132,7 +136,7 @@ def resolve_sources(state: Path, arch: str, version: str | None, refresh: bool) 
     download(release + "SHA256SUMS", sums)
     relative, checksum = firefox_checksum(sums.read_text(), version, arch)
     sso_file = downloads / "linux-entra-sso-1.13.0.xpi"
-    sso_checksum = download(SSO_URL, sso_file)
+    sso_checksum = download(SSO_URL, sso_file, SSO_SHA256)
     validate_xpi(sso_file, SSO_ID)
     lock = {
         "schema": 1,
@@ -196,6 +200,31 @@ def require_runtimes(arch: str) -> dict[str, str]:
     return commits
 
 
+def prepare_sdk_network(sdk: Path, host_etc: Path = Path("/etc")) -> None:
+    """Give only the disposable dependency-fetch SDK a resolver snapshot.
+
+    Flatpak's writable SDK makes /etc a symlink to /usr/etc and skips its
+    normal host resolver mounts (FLATPAK_RUN_FLAG_WRITABLE_ETC). Sharing the
+    network namespace alone therefore does not provide DNS configuration.
+    These files never enter the application's build sources or runtime.
+    """
+    sdk_etc = sdk / "usr/etc"
+    sdk_etc.mkdir(parents=True, exist_ok=True)
+    for name in ("resolv.conf", "hosts", "host.conf", "gai.conf"):
+        try:
+            contents = (host_etc / name).read_bytes()
+        except FileNotFoundError:
+            if name == "resolv.conf":
+                raise RuntimeError("The host has no readable /etc/resolv.conf for SDK dependency downloads") from None
+            continue
+        destination = sdk_etc / name
+        # Dereference host symlinks when reading, but replace SDK symlinks or
+        # hardlinks before writing so no host/runtime file can be modified.
+        destination.unlink(missing_ok=True)
+        destination.write_bytes(contents)
+        destination.chmod(0o644)
+
+
 def vendor_dependencies(source: Path, state: Path, arch: str) -> Path:
     lock_digest = sha256(source / "Cargo.lock")
     vendor = state / "vendor" / lock_digest
@@ -210,14 +239,27 @@ def vendor_dependencies(source: Path, state: Path, arch: str) -> Path:
         if (sdk / "metadata").exists():
             init.append("--update")
         run(*init, sdk, APP_ID, "org.gnome.Sdk", "org.gnome.Platform", RUNTIME_VERSION)
+        prepare_sdk_network(sdk)
         cargo_home = state / "cargo-home"
         cargo_home.mkdir(exist_ok=True)
-        config = run(
+        prefetch = [
             "flatpak", "build", "--die-with-parent", "--share=network",
             f"--filesystem={state}", f"--build-dir={source}",
             f"--env=CARGO_HOME={cargo_home}", "--env=CARGO_NET_OFFLINE=false",
             "--env=PATH=/usr/lib/sdk/rust-stable/bin:/usr/bin:/bin",
-            sdk, "/usr/lib/sdk/rust-stable/bin/cargo", "vendor", "--locked",
+            sdk,
+        ]
+        # Check the same sandbox before Cargo retries once for every dependency.
+        # urllib respects proxy settings as well as the copied host resolver.
+        run(*prefetch, "python3", "-c", """import urllib.request
+try:
+    with urllib.request.urlopen('https://index.crates.io/config.json', timeout=20):
+        pass
+except OSError:
+    raise SystemExit('The dependency-download SDK cannot reach crates.io; check DNS, proxy and TLS settings.') from None
+""")
+        config = run(
+            *prefetch, "/usr/lib/sdk/rust-stable/bin/cargo", "vendor", "--locked",
             "--versioned-dirs", vendor, capture=True,
         )
         # cargo vendor also emits the exact git-source replacement, including

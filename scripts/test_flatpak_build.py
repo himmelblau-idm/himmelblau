@@ -58,6 +58,28 @@ class SourceResolutionTests(unittest.TestCase):
                 self.assertEqual(flatpak.download("https://example.org/archive", path, expected), expected)
                 request.assert_not_called()
 
+    def test_source_lock_cannot_override_the_pinned_sso_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            flatpak.write_json(state / "sources.lock.json", {
+                "arch": "x86_64", "firefox": {"version": "162.0.1"},
+                "sso": {"url": flatpak.SSO_URL, "sha256": "0" * 64},
+            })
+
+            def download(url, destination, expected=None):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if url.endswith("SHA256SUMS"):
+                    destination.write_text("a" * 64 + "  linux-x86_64/en-US/firefox-162.0.1.tar.xz\n")
+                    return "unused"
+                self.assertEqual(url, flatpak.SSO_URL)
+                self.assertEqual(expected, flatpak.SSO_SHA256)
+                return expected
+
+            with mock.patch.object(flatpak, "download", side_effect=download), \
+                    mock.patch.object(flatpak, "validate_xpi"):
+                lock = flatpak.resolve_sources(state, "x86_64", "162.0.1", False)
+            self.assertEqual(lock["sso"]["sha256"], flatpak.SSO_SHA256)
+
     def test_signed_extension_input_checks_id_and_signature_container(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "extension.xpi"
@@ -115,6 +137,35 @@ class WorkingTreeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "escapes"):
                 flatpak.snapshot_worktree(source, snapshot)
 
+    def test_writable_sdk_gets_dereferenced_host_dns_without_changing_host_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            host_etc, sdk = root / "host-etc", root / "prefetch-sdk"
+            host_etc.mkdir()
+            (sdk / "usr/etc").mkdir(parents=True)
+            resolver = root / "systemd-resolved.conf"
+            resolver.write_text("nameserver 127.0.0.53\n")
+            (host_etc / "resolv.conf").symlink_to(resolver)
+            (host_etc / "hosts").write_text("127.0.0.1 localhost\n")
+            untouched = root / "untouched-host-file"
+            untouched.write_text("preserve me")
+            (sdk / "usr/etc/resolv.conf").symlink_to(untouched)
+            flatpak.prepare_sdk_network(sdk, host_etc)
+            copied = sdk / "usr/etc/resolv.conf"
+            self.assertFalse(copied.is_symlink())
+            self.assertEqual(copied.read_bytes(), resolver.read_bytes())
+            self.assertEqual((sdk / "usr/etc/hosts").read_bytes(), (host_etc / "hosts").read_bytes())
+            self.assertEqual(untouched.read_text(), "preserve me")
+            resolver.write_text("nameserver 192.0.2.53\n")
+            flatpak.prepare_sdk_network(sdk, host_etc)
+            self.assertEqual(copied.read_bytes(), resolver.read_bytes())
+
+    def test_writable_sdk_missing_host_resolver_fails_without_inventing_dns_servers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(RuntimeError, "resolv.conf"):
+                flatpak.prepare_sdk_network(root / "sdk", root / "missing-etc")
+
     def test_sdk_vendor_preserves_git_source_mapping_and_runs_offline_build_config(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary)
@@ -130,13 +181,17 @@ replace-with = "vendored-sources"
 [source.vendored-sources]
 directory = "/absolute/host/path"
 '''
-            with mock.patch.object(flatpak, "run", side_effect=["", vendor_config]) as run:
+            with mock.patch.object(flatpak, "run", side_effect=["", "", vendor_config]) as run, \
+                    mock.patch.object(flatpak, "prepare_sdk_network") as network:
                 flatpak.vendor_dependencies(source, state, "x86_64")
+            network.assert_called_once_with(state / "prefetch-sdk")
             calls = [list(call.args) for call in run.call_args_list]
             self.assertIn("--writable-sdk", calls[0])
             self.assertIn("--share=network", calls[1])
-            self.assertIn("--locked", calls[1])
-            self.assertIn("/usr/lib/sdk/rust-stable/bin/cargo", calls[1])
+            self.assertIn("python3", calls[1])
+            self.assertIn("--share=network", calls[2])
+            self.assertIn("--locked", calls[2])
+            self.assertIn("/usr/lib/sdk/rust-stable/bin/cargo", calls[2])
             config = (source / ".cargo/config.toml").read_text()
             self.assertIn('git = "https://example.org/RSA.git"', config)
             self.assertIn('directory = "vendor"', config)
