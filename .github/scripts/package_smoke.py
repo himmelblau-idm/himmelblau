@@ -219,6 +219,19 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
             print(f"smoke-timing: scenario={diagnostics.name} seconds={time.monotonic() - started:.1f}", flush=True)
 
 
+def discard_sdk_guest(name):
+    """Retry cleanup once; never continue with an unconfirmed guest removal."""
+    for attempt in range(2):
+        try:
+            # --ignore only tolerates a missing container (e.g. a partial
+            # start or a prior removal that succeeded despite a timeout).
+            run("podman", "rm", "--force", "--ignore", "--time", "10", name, timeout=60)
+            return
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            print(f"SDK guest cleanup attempt {attempt + 1} failed: {error}", flush=True)
+    raise RuntimeError(f"Could not discard SDK guest {name}; refusing to reuse it")
+
+
 def smoke_sdk_batch(target, artifacts, diagnostics, prepared_image, scenarios):
     """Reuse only the SDK-only guest, rotating backend/PKI and client per case."""
     name = "himmelblau-smoke-" + target
@@ -252,11 +265,11 @@ def smoke_sdk_batch(target, artifacts, diagnostics, prepared_image, scenarios):
                     if scenario in failed:
                         # A timed-out exec or failed reset may leave a client
                         # running. Discard the entire guest before continuing.
-                        run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
                         active = False
+                        discard_sdk_guest(name)
     finally:
         if active:
-            run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+            discard_sdk_guest(name)
     return failed
 
 

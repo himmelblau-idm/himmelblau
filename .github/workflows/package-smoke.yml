@@ -27,6 +27,7 @@ jobs:
           persist-credentials: false
       - name: Test smoke tooling
         run: |
+          python3 -m unittest scripts/test_gen_dockerfiles.py scripts/test_gen_dockerfiles_orchestrator.py
           python3 .github/scripts/test_package_smoke.py
           python3 .github/scripts/test_auth_smoke_protocol.py
           python3 -m unittest discover -s tests/authentication -p test_inventory.py

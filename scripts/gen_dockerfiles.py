@@ -6,7 +6,7 @@ Usage:
   python gen_dockerfiles.py [--out ./dockerfiles] [--only debian12,ubuntu22.04] [--arch amd64|arm64]
 
 This follows a config-driven pattern inspired by Samba's bootstrap/config.py:
-- deb family => cargo deb chain with per-package feature flags and --deb-revision=<distro>
+- deb family => one cargo build + cargo deb --no-build chain
 - rpm/zypper family => cargo build + strip + cargo generate-rpm chain
 - ebuild family => generates Gentoo ebuild file via gen_ebuild.py
 - arch family => makepkg via scripts/package_arch.py (platform/arch/PKGBUILD)
@@ -144,22 +144,19 @@ FAMILIES = {
 # ---- Final command builders --------------------------------------------------
 
 PACKAGES = [
-    # (crate name, crate source, needs_tpm_feature)
-    # Only himmelblaud (src/daemon) and src/common define a tpm feature.
-    # All other crates have no [features] section — passing --features tpm
-    # to them causes a build error.
-    ("himmelblaud", "src/daemon", True),
-    ("nss_himmelblau", "src/nss", False),
-    ("pam_himmelblau", "src/pam", False),
-    ("sshd-config", "src/sshd-config", False),
-    ("broker", "src/broker", False),
-    ("sso", "src/sso", False),
-    ("sso-policies", "src/sso-policies", False),
-    ("qr-greeter", "src/qr-greeter", False),
-    ("selinux", "src/selinux", False),
-    ("apparmor", "src/apparmor", False),
-    ("o365", "src/o365", False),
-    ("himmelblau-collabora", "src/collabora", False),
+    # (crate name, crate source)
+    ("himmelblaud", "src/daemon"),
+    ("nss_himmelblau", "src/nss"),
+    ("pam_himmelblau", "src/pam"),
+    ("sshd-config", "src/sshd-config"),
+    ("broker", "src/broker"),
+    ("sso", "src/sso"),
+    ("sso-policies", "src/sso-policies"),
+    ("qr-greeter", "src/qr-greeter"),
+    ("selinux", "src/selinux"),
+    ("apparmor", "src/apparmor"),
+    ("o365", "src/o365"),
+    ("himmelblau-collabora", "src/collabora"),
 ]
 
 RPM_INTERNAL_REQUIRES = {
@@ -181,7 +178,7 @@ GEN_MANPAGE = "python3 src/common/scripts/gen_param_code.py --gen-man --man-outp
 def selected_packages(with_orchestrator: bool) -> list:
     packages = list(PACKAGES)
     if with_orchestrator:
-        packages.append(("himmelblau-orchestrator", "src/orchestrator", False))
+        packages.append(("himmelblau-orchestrator", "src/orchestrator"))
     return packages
 
 
@@ -196,22 +193,20 @@ def build_deb_final_cmd(
     with_orchestrator: bool = False,
 ) -> str:
     target_arg = f" --target={cross_target}" if cross_target else ""
-    parts = []
-    for pkg, _, needs_tpm in selected_packages(with_orchestrator):
-        if pkg == "selinux":  # Debian doesn't use selinux
-            continue
-        # Copy the feature list per-package so that stripping "tpm" for a
-        # package that doesn't need it (e.g. sshd-config) does not mutate the
-        # shared list and accidentally drop the feature for subsequent packages
-        # that DO need it (e.g. sso). Previously this was features.remove()
-        # which permanently modified the caller's list mid-loop.
-        pkg_features = list(features)
-        if not needs_tpm:
-            pkg_features = [f for f in pkg_features if f != "tpm"]
-        feat_str = f" --features {','.join(pkg_features)}" if pkg_features else ""
-        if "pam" in pkg or "nss" in pkg:
-            feat_str += " --multiarch=same"
-        cmd = f"cargo deb ${{CARGO_PATCH_ARG}}{target_arg}{feat_str} --deb-revision={distro_slug}${{DEB_REVISION_APPEND}} -p {pkg}"
+    # Select all Debian package crates together, plus the CLI which is an
+    # asset of the daemon package rather than a separate Debian package.
+    # Avoid unrelated workspace members (fuzz, SELinux, optional orchestrator).
+    packages = [pkg for pkg, _ in selected_packages(with_orchestrator) if pkg != "selinux"]
+    build_packages = packages + ["aad-tool", "himmelblau_unix_common"]
+    package_args = " ".join(f"-p {pkg}" for pkg in build_packages)
+    # All package binaries share the same feature resolution, as with RPM.
+    # Qualify TPM on the crate that actually declares it.
+    build_features = ["himmelblau_unix_common/tpm" if f == "tpm" else f for f in features]
+    feat_str = f" --features {','.join(build_features)}" if build_features else ""
+    parts = [f"cargo build ${{CARGO_PATCH_ARG}} --release{target_arg} {package_args}{feat_str}"]
+    for pkg in packages:
+        multiarch = " --multiarch=same" if "pam" in pkg or "nss" in pkg else ""
+        cmd = f"cargo deb ${{CARGO_PATCH_ARG}} --no-build{target_arg}{multiarch} --deb-revision={distro_slug}${{DEB_REVISION_APPEND}} -p {pkg}"
         if pkg == "apparmor":
             package_dir = f"target/{cross_target}/debian" if cross_target else "target/debian"
             cmd += f" && python3 scripts/patch_apparmor_deb_relationships.py --distro={distro_slug} --package-dir={package_dir}"
@@ -238,7 +233,7 @@ def build_rpm_final_cmd(
             continue
         pkgs.append(pkg)
     rpm_cmds = []
-    for _, s, _ in pkgs:
+    for _, s in pkgs:
         requires = RPM_INTERNAL_REQUIRES.get(s, ())
         requires_arg = ""
         if requires:

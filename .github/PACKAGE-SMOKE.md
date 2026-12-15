@@ -10,6 +10,9 @@ packaging generator. Older stable branches without these distro entries reuse
 their Ubuntu 24.04/Fedora 43 recipe with the requested image substituted in
 memory. No source packaging files are changed. Each job builds the daemon, NSS,
 PAM, broker and SSO candidate packages, plus the CI-only Mittelblau fixture, once.
+The Debian recipe builds the selected package crates and CLI together in one
+release build, then emits each native package with `cargo deb --no-build`,
+matching the RPM recipe's build-once strategy and avoiding feature-set rebuilds.
 Each job installs the five packages once, with the native package manager in
 a normally booted systemd guest. It temporarily masks the packaged daemon,
 task, socket and HSM initialization units before stopping the guest and committing a local,

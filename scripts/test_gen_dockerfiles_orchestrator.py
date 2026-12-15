@@ -51,14 +51,14 @@ class OptionalOrchestratorTests(unittest.TestCase):
 
         packages = list(gen_dockerfiles.PACKAGES)
         if enabled:
-            packages.append(("himmelblau-orchestrator", "src/orchestrator", False))
+            packages.append(("himmelblau-orchestrator", "src/orchestrator"))
         if family == "deb":
             actual = re.findall(r"cargo deb [^&\n]* -p ([\w-]+)", dockerfile)
-            expected = [pkg for pkg, _, _ in packages if pkg != "selinux"]
+            expected = [pkg for pkg, _ in packages if pkg != "selinux"]
         else:
             actual = re.findall(r"cargo generate-rpm -p ([\w/-]+)", dockerfile)
             expected = [
-                source for pkg, source, _ in packages
+                source for pkg, source in packages
                 if (pkg != "selinux" or config.get("selinux", False))
                 and (pkg != "apparmor" or config.get("apparmor", False))
             ]

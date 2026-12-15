@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import unittest
 from pathlib import Path
 
@@ -94,6 +95,50 @@ class PackagingToolTests(unittest.TestCase):
                     + r''' }\"''',
                     dockerfile,
                 )
+
+
+class DebianBuildTests(unittest.TestCase):
+    def test_all_debian_recipes_compile_once_then_package_without_building(self):
+        for name, config in gen_dockerfiles.DISTS.items():
+            if config["family"] != "deb" or name == "test":
+                continue
+            for arch in gen_dockerfiles.ARCH_MAP:
+                for orchestrator in (False, True):
+                    with self.subTest(distro=name, arch=arch, orchestrator=orchestrator):
+                        dockerfile = gen_dockerfiles.render(
+                            name, config, patch_libhimmelblau=False, arch=arch,
+                            with_orchestrator=orchestrator,
+                        )
+                        build, = re.findall(r"cargo build [^&\n]+", dockerfile)
+                        pack = re.findall(r"cargo deb [^&\n]+", dockerfile)
+                        names = [pkg for pkg, _ in gen_dockerfiles.selected_packages(orchestrator)
+                                 if pkg != "selinux"]
+                        self.assertEqual(re.findall(r" -p ([\w-]+)", build),
+                                         names + ["aad-tool", "himmelblau_unix_common"])
+                        self.assertEqual([re.search(r" -p ([\w-]+)", cmd)[1] for cmd in pack], names)
+                        self.assertIn("--release", build)
+                        self.assertEqual("--features himmelblau_unix_common/tpm" in build,
+                                         bool(config.get("tpm")))
+                        self.assertLess(dockerfile.index(build), dockerfile.index(pack[0]))
+                        self.assertIn("${CARGO_PATCH_ARG}", build)
+                        target = gen_dockerfiles.ARCH_MAP[arch]["rust_target"]
+                        target_arg = f"--target={target}"
+                        for cmd in [build, *pack]:
+                            self.assertEqual(target_arg in cmd, arch != "amd64")
+                        for pkg, cmd in zip(names, pack):
+                            self.assertIn("--no-build", cmd)
+                            self.assertIn("${CARGO_PATCH_ARG}", cmd)
+                            self.assertNotIn("--features", cmd)
+                            self.assertIn(f"--deb-revision={name}${{DEB_REVISION_APPEND}}", cmd)
+                            self.assertEqual("--multiarch=same" in cmd, pkg in ("pam_himmelblau", "nss_himmelblau"))
+                        directory = "target/debian" if arch == "amd64" else f"target/{target}/debian"
+                        self.assertIn(f"patch_apparmor_deb_relationships.py --distro={name} --package-dir={directory}",
+                                      dockerfile)
+
+    def test_no_tpm_build_does_not_add_tpm_feature(self):
+        cmd = gen_dockerfiles.build_deb_final_cmd([], "debian12")
+        self.assertNotIn("--features", cmd)
+        self.assertEqual(cmd.count("cargo build "), 1)
 
 
 class SleRepositoryTests(unittest.TestCase):
