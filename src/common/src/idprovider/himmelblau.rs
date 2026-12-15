@@ -5635,6 +5635,7 @@ impl HimmelblauProvider {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic, clippy::unreachable, clippy::unwrap_used)]
 mod tests {
     #[test]
     fn sign_in_frequency_expiration_is_narrowly_classified() {

@@ -175,6 +175,7 @@ pub(crate) fn present(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use image::{DynamicImage, GrayImage, Luma};

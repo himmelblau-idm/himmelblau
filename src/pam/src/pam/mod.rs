@@ -1294,6 +1294,7 @@ impl PamHooks for PamKanidm {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic)]
 mod tests {
     use super::*;
 

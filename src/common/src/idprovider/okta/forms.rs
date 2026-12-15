@@ -1444,7 +1444,7 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)] // Fixture failures should fail the test immediately.
+#[allow(clippy::panic, clippy::unwrap_used)] // Fixture failures should fail the test immediately.
 mod regression_tests {
     use super::*;
     use okta::{AuthOptions, ClientConfig, PublicClientApplication};
