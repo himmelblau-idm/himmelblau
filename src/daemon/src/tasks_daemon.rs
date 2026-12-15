@@ -677,14 +677,21 @@ fn store_tgt(
                         }
                     })
             }),
-            libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => cc
-                .init(tgt.name(), None)
-                .map_err(|e| format!("Failed to init credential cache: {:?}", e))
-                .and_then(|_| {
-                    cc.store(tgt).map_err(|e| {
-                        format!("Failed to store credentials in credential cache: {:?}", e)
+            libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => {
+                if make_primary {
+                    debug!(
+                        ?ccname,
+                        "Not switching the primary cache: the name resolves to a single cache"
+                    );
+                }
+                cc.init(tgt.name(), None)
+                    .map_err(|e| format!("Failed to init credential cache: {:?}", e))
+                    .and_then(|_| {
+                        cc.store(tgt).map_err(|e| {
+                            format!("Failed to store credentials in credential cache: {:?}", e)
+                        })
                     })
-                }),
+            }
         });
 
     drop(guard);
@@ -859,14 +866,16 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
             Some(Ok(TaskRequest::KerberosTGTs(uid, gid, tgt_cloud, tgt_ad))) => {
                 debug!("Received task -> KerberosTGTs({}, {}, ...)", uid, gid);
 
-                // The cloud TGT is stored first, so it becomes the primary cache
-                // by default. With kerberos_primary_ccache = ad, the AD TGT is
-                // switched to primary after it has been stored. This runs on
-                // every authentication, so unlock and renewal are covered too.
+                // The primary cache pointer is persisted in the user's keyring, and
+                // init()/store() do not change it. Enforce the configured choice
+                // explicitly on every authentication (so unlock and renewal are
+                // covered too), in both directions: the cloud TGT is switched to
+                // primary in "cloud" mode, the AD TGT in "ad" mode. The cloud TGT is
+                // stored first, so the AD store cannot take the primary back.
                 let ad_primary = cfg.get_kerberos_primary_ccache() == KerberosPrimaryCcache::Ad;
 
                 let cloud_ret = if let Some(tgt_cloud) = tgt_cloud {
-                    store_tgt(tgt_cloud.as_ref(), uid, gid, false)
+                    store_tgt(tgt_cloud.as_ref(), uid, gid, !ad_primary)
                 } else {
                     Ok(())
                 };
