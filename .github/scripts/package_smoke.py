@@ -216,6 +216,47 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
             print(f"smoke-timing: scenario={diagnostics.name} seconds={time.monotonic() - started:.1f}", flush=True)
 
 
+def smoke_sdk_batch(target, artifacts, diagnostics, prepared_image, scenarios):
+    """Reuse only the SDK-only guest, rotating backend/PKI and client per case."""
+    name = "himmelblau-smoke-" + target
+    active = False
+    failed = []
+    try:
+        for scenario in scenarios:
+            if SCENARIOS[scenario].get("driver") != "sdk":
+                raise ValueError("Non-SDK scenario in shared guest")
+            case = diagnostics / scenario
+            case.mkdir(parents=True, exist_ok=False)
+            started = time.monotonic()
+            setup_complete = False
+            try:
+                if not active:
+                    start_guest(name, prepared_image, artifacts, offline=True, prepared=True)
+                    active = True
+                run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", scenario, "--shared-sdk")
+                setup_complete = True
+                run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", scenario, timeout=660)
+                (case / "passed").write_text("SDK protocol checks passed\n")
+            except Exception as error:
+                print(f"{scenario}: SDK smoke test failed: {error}", flush=True)
+                failed.append(scenario)
+            finally:
+                try:
+                    # Never attribute the preceding case's logs to a failed reset.
+                    collect_diagnostics(name, case, authentication=setup_complete)
+                finally:
+                    print(f"smoke-timing: scenario={scenario} seconds={time.monotonic() - started:.1f}", flush=True)
+                    if scenario in failed:
+                        # A timed-out exec or failed reset may leave a client
+                        # running. Discard the entire guest before continuing.
+                        run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+                        active = False
+    finally:
+        if active:
+            run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+    return failed
+
+
 def smoke_all(target, artifacts, diagnostics):
     # Unique, job-local tags prevent a stale image from being accepted. Never
     # upload them, share them across PRs, or commit a post-authentication guest.
@@ -226,7 +267,9 @@ def smoke_all(target, artifacts, diagnostics):
     failed = []
     try:
         prepare_runtime(target, artifacts, diagnostics / "preparation", base, prepared)
-        for scenario in (None, *SCENARIOS):
+        sdk_scenarios = [name for name, profile in SCENARIOS.items() if profile.get("driver") == "sdk"]
+        installed_scenarios = [name for name in SCENARIOS if name not in sdk_scenarios]
+        for scenario in (None, *installed_scenarios):
             name = scenario or "basic"
             try:
                 smoke(target, artifacts, diagnostics / name, authentication=scenario is not None,
@@ -236,6 +279,7 @@ def smoke_all(target, artifacts, diagnostics):
                 # subsequent scenarios or their request witnesses.
                 print(f"{name}: smoke test failed: {error}", flush=True)
                 failed.append(name)
+        failed.extend(smoke_sdk_batch(target, artifacts, diagnostics, prepared, sdk_scenarios))
     finally:
         for image in (prepared, base):
             run("podman", "image", "rm", "-f", image, check=False, timeout=120)

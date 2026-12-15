@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import package_smoke as smoke
 import package_smoke_guest as guest
+import auth_smoke_setup as setup
 from auth_smoke_assertions import assert_pam_result, assert_new_events
 
 
@@ -162,12 +163,19 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual(len(commits), 1)
                 self.assertEqual(len(installs), 1)
                 self.assertEqual(len(services), 1)
-                self.assertEqual(len(starts), 2 + len(smoke.SCENARIOS))
+                sdk = [name for name, profile in smoke.SCENARIOS.items() if profile.get('driver') == 'sdk']
+                installed = [name for name in smoke.SCENARIOS if name not in sdk]
+                self.assertEqual(len(starts), 3 + len(installed))
                 boots = [c for c in calls if '/smoke/package_smoke_guest.py' in c and 'boot' in c]
                 self.assertEqual(boots[0][-1], 'boot')
                 self.assertTrue(all(c[-2:] == ('boot', 'prepared') for c in boots[1:]))
-                self.assertEqual([c[-1] for c in setups], list(smoke.SCENARIOS))
-                self.assertEqual([c[-1] for c in auth], list(smoke.SCENARIOS))
+                self.assertEqual([c[-1] for c in setups if c[-1] != '--shared-sdk'], installed)
+                self.assertEqual([c[-2] for c in setups if c[-1] == '--shared-sdk'], sdk)
+                self.assertEqual([c[-1] for c in auth], installed + sdk)
+                # Each SDK case is collected before resetting the next case.
+                for case in sdk:
+                    auth_index = next(i for i, c in enumerate(calls) if '/smoke/auth_smoke_guest.py' in c and c[-1] == case)
+                    self.assertIn('events.json', str(calls[auth_index + 1]))
                 self.assertIn('--include-volumes=false', commits[0])
                 self.assertLess(calls.index(installs[0]), calls.index(commits[0]))
                 self.assertEqual(calls[calls.index(commits[0]) - 1][:2], ('podman', 'stop'))
@@ -185,6 +193,50 @@ class SmokeTests(unittest.TestCase):
                 self.assertTrue((diagnostics / 'preparation/passed').exists())
                 self.assertTrue((diagnostics / 'basic/passed').exists())
                 self.assertTrue(all((diagnostics / name / 'passed').exists() for name in smoke.SCENARIOS))
+
+    def test_sdk_fixture_rotation_restores_hosts_and_discards_backend_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'etc/systemd/system').mkdir(parents=True)
+            (root / 'run').mkdir()
+            hosts = root / 'etc/hosts'
+            hosts.write_text('127.0.0.1 localhost\n')
+            with patch.object(setup.subprocess, 'run') as run:
+                setup.reset_sdk_fixture(root)
+                run.assert_not_called()
+                pki = root / 'run/fake-entra'
+                pki.mkdir()
+                for file in ('requests.jsonl', 'events.json', 'clock-offset', 'ca.pem', 'fido.key'):
+                    (pki / file).write_text('old fixture state')
+                hosts.write_text('127.0.0.1 localhost\n127.0.0.1 login.example.test\n')
+                (root / 'etc/systemd/system/blaud.service').touch()
+                setup.reset_sdk_fixture(root)
+                run.assert_called_once_with(['systemctl', 'stop', 'blaud'], check=True, timeout=30)
+                self.assertFalse(pki.exists())
+                self.assertEqual(hosts.read_text(), '127.0.0.1 localhost\n')
+
+    def test_sdk_reset_failure_does_not_reuse_or_collect_old_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = self.suite_artifacts(root, 'ubuntu26.04')
+            scenarios = {'one': {'driver': 'sdk'}, 'two': {'driver': 'sdk'}, 'three': {'driver': 'sdk'}}
+            diagnostics = root / 'diagnostics'
+            calls = []
+            def run(*args, **kwargs):
+                calls.append(args)
+                if args[-2:] == ('two', '--shared-sdk'):
+                    raise subprocess.CalledProcessError(1, args)
+            with patch.object(smoke, 'SCENARIOS', scenarios), patch.object(smoke, 'run', side_effect=run), \
+                 patch.object(smoke, 'start_guest') as start, patch.object(smoke, 'collect_diagnostics') as collect:
+                self.assertEqual(smoke.smoke_sdk_batch('ubuntu26.04', artifacts, diagnostics, 'prepared', scenarios), ['two'])
+                self.assertEqual(start.call_count, 2)
+                self.assertTrue(all(c.kwargs == {'offline': True, 'prepared': True} for c in start.call_args_list))
+                self.assertEqual([c.args[2] if len(c.args) > 2 else c.kwargs['authentication']
+                                  for c in collect.call_args_list], [True, False, True])
+                self.assertEqual([c[-1] for c in calls if '/smoke/auth_smoke_guest.py' in c], ['one', 'three'])
+                self.assertEqual(sum(c[:3] == ('podman', 'rm', '--force') for c in calls), 2)
+                self.assertTrue((diagnostics / 'three/passed').exists())
+                self.assertFalse((diagnostics / 'two/passed').exists())
 
     def test_prepared_guest_rejects_reused_root_and_fixture_state(self):
         with tempfile.TemporaryDirectory() as tmp:

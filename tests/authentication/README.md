@@ -3,8 +3,11 @@
 The package smoke workflow builds the candidate daemon, PAM, NSS, broker and
 native SSO packages once for Ubuntu 26.04 and Fedora 44, then installs them once
 per distro in a booted systemd guest. It snapshots the pristine post-install
-filesystem and starts a **fresh, disconnected systemd guest for each scenario**
-from that run-local image, without repeating package installation. The basic
+filesystem and starts a **fresh, disconnected systemd guest for each installed-stack
+scenario** from that run-local image, without repeating package installation.
+The SDK-only cases share a separate disconnected guest, but rotate the entire
+fixture and PKI and launch a new client process with a private home/cache for
+each case. Failed SDK cases discard the guest. The basic
 package/NSS check still runs separately and retains its unauthenticated live lookup.
 The authentication cases require no tenant credentials or CI secrets. Their
 Entra hostnames resolve to loopback; ordinary TLS
