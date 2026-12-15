@@ -126,13 +126,121 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(set(smoke.TARGETS), {'ubuntu26.04', 'fedora44'})
         self.assertEqual(workflow.count('package_smoke.py build '), 1)
         self.assertIn("build '${{ matrix.target }}' --authentication", workflow)
-        self.assertIn("smoke '${{ matrix.target }}'\n", workflow)
-        self.assertIn('scenarios=$(python3 .github/scripts/auth_smoke_matrix.py)', workflow)
-        self.assertIn('for scenario in $scenarios; do', workflow)
-        self.assertIn('|| failed=1', workflow)
-        self.assertIn('exit "$failed"', workflow)
-        self.assertIn('--authentication --authentication-scenario "$scenario"', workflow)
+        self.assertEqual(workflow.count('package_smoke.py smoke-all '), 1)
+        self.assertIn("smoke-all '${{ matrix.target }}'", workflow)
+        self.assertNotIn('for scenario in', workflow)
+        self.assertIn('Require every inventoried client request witness', workflow)
         self.assertFalse((smoke.ROOT / '.github/workflows/authentication-smoke.yml').exists())
+
+    def suite_artifacts(self, root, target):
+        artifacts = root / 'packages'
+        artifacts.mkdir()
+        fmt = smoke.TARGETS[target][2]
+        for name in smoke.AUTH_PACKAGES:
+            (artifacts / f'{name}.{fmt}').write_bytes(b'candidate')
+        (artifacts / 'blaud').write_bytes(b'CI executable')
+        (artifacts / 'auth-client').write_bytes(b'CI executable')
+        return artifacts
+
+    def test_suite_installs_once_and_runs_all_isolated_guests(self):
+        for target in smoke.TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                artifacts = self.suite_artifacts(root, target)
+                diagnostics = root / 'diagnostics'
+                with patch.object(smoke, 'run') as run, patch.object(smoke.subprocess, 'run'):
+                    smoke.smoke_all(target, artifacts, diagnostics)
+                calls = [c.args for c in run.call_args_list]
+                builds = [c for c in calls if c[:2] == ('podman', 'build')]
+                commits = [c for c in calls if c[:2] == ('podman', 'commit')]
+                installs = [c for c in calls if 'apt-get' in c or 'dnf' in c]
+                starts = [c for c in calls if c[:2] == ('podman', 'run')]
+                setups = [c for c in calls if '/smoke/auth_smoke_setup.py' in c]
+                auth = [c for c in calls if '/smoke/auth_smoke_guest.py' in c]
+                services = [c for c in calls if '/smoke/package_smoke_guest.py' in c and 'services' in c]
+                self.assertEqual(len(builds), 1)
+                self.assertEqual(len(commits), 1)
+                self.assertEqual(len(installs), 1)
+                self.assertEqual(len(services), 1)
+                self.assertEqual(len(starts), 2 + len(smoke.SCENARIOS))
+                boots = [c for c in calls if '/smoke/package_smoke_guest.py' in c and 'boot' in c]
+                self.assertEqual(boots[0][-1], 'boot')
+                self.assertTrue(all(c[-2:] == ('boot', 'prepared') for c in boots[1:]))
+                self.assertEqual([c[-1] for c in setups], list(smoke.SCENARIOS))
+                self.assertEqual([c[-1] for c in auth], list(smoke.SCENARIOS))
+                self.assertIn('--include-volumes=false', commits[0])
+                self.assertLess(calls.index(installs[0]), calls.index(commits[0]))
+                self.assertEqual(calls[calls.index(commits[0]) - 1][:2], ('podman', 'stop'))
+                self.assertLess(calls.index(commits[0]), calls.index(services[0]))
+                self.assertLess(calls.index(commits[0]), calls.index(setups[0]))
+                self.assertEqual(starts[0][-1], builds[0][3])
+                self.assertEqual({c[-1] for c in starts[1:]}, {commits[0][-1]})
+                self.assertTrue(all('--pull=never' in c for c in starts))
+                self.assertNotIn('--network=none', starts[0])
+                self.assertNotIn('--network=none', starts[1])
+                self.assertTrue(all('--network=none' in c for c in starts[2:]))
+                self.assertEqual(sum(c[:3] == ('podman', 'rm', '--force') for c in calls), len(starts))
+                self.assertEqual([c[-1] for c in calls if c[:3] == ('podman', 'image', 'rm')],
+                                 [commits[0][-1], builds[0][3]])
+                self.assertTrue((diagnostics / 'preparation/passed').exists())
+                self.assertTrue((diagnostics / 'basic/passed').exists())
+                self.assertTrue(all((diagnostics / name / 'passed').exists() for name in smoke.SCENARIOS))
+
+    def test_prepared_guest_rejects_reused_root_and_fixture_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "var/tmp").mkdir(parents=True)
+            guest.check_fresh_prepared_guest(root)
+            with self.assertRaises(FileExistsError):
+                guest.check_fresh_prepared_guest(root)
+            (root / "var/tmp/himmelblau-smoke-instance-marker").unlink()
+            (root / "run/fake-entra").mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "authentication fixture state"):
+                guest.check_fresh_prepared_guest(root)
+
+    def test_prepared_suite_runs_remaining_cases_after_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = self.suite_artifacts(root, 'ubuntu26.04')
+            with patch.object(smoke, 'prepare_runtime') as prepare, patch.object(smoke, 'smoke') as probe, \
+                 patch.object(smoke, 'run') as run, patch.object(smoke, 'SCENARIOS', {'normal': {}, 'fallback': {}}):
+                probe.side_effect = [None, subprocess.CalledProcessError(1, 'guest'), None]
+                with self.assertRaisesRegex(RuntimeError, 'Failed smoke scenarios: normal'):
+                    smoke.smoke_all('ubuntu26.04', artifacts, root / 'diagnostics')
+                self.assertEqual(probe.call_count, 3)
+                self.assertEqual([c.kwargs['authentication_scenario'] for c in probe.call_args_list],
+                                 ['fallback', 'normal', 'fallback'])
+                image = prepare.call_args.args[-1]
+                self.assertTrue(all(c.kwargs['prepared_image'] == image for c in probe.call_args_list))
+                self.assertEqual(run.call_count, 2)
+
+    def test_failed_preparation_never_runs_stale_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = self.suite_artifacts(root, 'fedora44')
+            with patch.object(smoke, 'prepare_runtime', side_effect=subprocess.CalledProcessError(1, 'commit')), \
+                 patch.object(smoke, 'smoke') as probe, patch.object(smoke, 'run') as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    smoke.smoke_all('fedora44', artifacts, root / 'diagnostics')
+                probe.assert_not_called()
+                self.assertEqual(run.call_count, 2)
+
+    def test_preparation_failure_collects_diagnostics_without_committing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = self.suite_artifacts(root, 'fedora44')
+            calls = []
+            def run(*args, **kwargs):
+                calls.append(args)
+                if 'dnf' in args:
+                    raise subprocess.CalledProcessError(1, args)
+            with patch.object(smoke, 'run', side_effect=run), patch.object(smoke, 'collect_diagnostics') as collect:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    smoke.prepare_runtime('fedora44', artifacts, root / 'preparation', 'base', 'prepared')
+                self.assertFalse(any(c[:2] == ('podman', 'commit') for c in calls))
+                self.assertEqual(calls[-1][:3], ('podman', 'rm', '--force'))
+                collect.assert_called_once()
+                self.assertFalse((root / 'preparation/passed').exists())
 
     def test_basic_and_authentication_reuse_the_same_candidate_packages(self):
         for target, (_, _, fmt) in smoke.TARGETS.items():
