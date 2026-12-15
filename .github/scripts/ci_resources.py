@@ -90,16 +90,34 @@ def resource_snapshot(proc=Path("/proc"), cgroup_root=Path("/sys/fs/cgroup")):
     return snapshot
 
 
+def redirect_broken_stdout():
+    """Prevent Python's final buffered flush from replacing the command status."""
+    try:
+        stdout_fd = sys.stdout.fileno()
+        null_fd = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null_fd, stdout_fd)
+        finally:
+            os.close(null_fd)
+    except (OSError, ValueError):
+        # Error reporting must not write to the failed stream again.
+        pass
+
+
 def sample(stage, started, **extra):
     try:
         record = {"timestamp": datetime.now(timezone.utc).isoformat(),
                   "elapsed_seconds": round(time.monotonic() - started, 1),
                   "stage": stage, **resource_snapshot(), **extra}
         print("ci-resources: " + json.dumps(record, sort_keys=True), flush=True)
+    except BrokenPipeError:
+        redirect_broken_stdout()
     except (OSError, ValueError) as error:
         # A diagnostic must never replace the compiler/test result.
         try:
             print(f"ci-resources: sample unavailable ({type(error).__name__})", flush=True)
+        except BrokenPipeError:
+            redirect_broken_stdout()
         except OSError:
             pass
 
