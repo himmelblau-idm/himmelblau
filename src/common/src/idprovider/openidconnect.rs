@@ -3972,6 +3972,15 @@ impl IdProvider for OidcProvider {
                         IdpError::Tpm
                     })?;
 
+                // A Hello TOTP secret is sealed under the previous key and can
+                // never be unsealed with the new one; drop it so TOTP enrolls
+                // again (as the Entra provider does). Only now that the new key
+                // is stored, so a failed setup keeps a working TOTP.
+                let hello_totp_tag = self.fetch_hello_totp_key_tag(account_id);
+                if let Err(e) = keystore.delete_tagged_hsm_key(&hello_totp_tag) {
+                    error!("Failed to delete hello TOTP: {:?}", e);
+                }
+
                 // A failed exchange other than a network outage must not leave
                 // this new key without its sealed refresh token.
                 auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp, true)
