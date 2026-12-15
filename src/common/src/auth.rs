@@ -407,6 +407,52 @@ fn fido_auth_inner(
     Ok(result_str)
 }
 
+/// HID report descriptor bytes for "Usage Page (FIDO Alliance, 0xF1D0)".
+const FIDO_USAGE_PAGE: [u8; 3] = [0x06, 0xD0, 0xF1];
+
+fn report_descriptor_is_fido(descriptor: &[u8]) -> bool {
+    descriptor
+        .windows(FIDO_USAGE_PAGE.len())
+        .any(|w| w == FIDO_USAGE_PAGE)
+}
+
+/// Whether a USB FIDO authenticator is plugged in, from the HID
+/// report descriptors in sysfs. Reports true when sysfs can't be read, so
+/// the caller keeps waiting for a key as before.
+fn fido_hid_device_present() -> bool {
+    let entries = match std::fs::read_dir("/sys/class/hidraw") {
+        Ok(entries) => entries,
+        // No hidraw class: no HID device is plugged in at all.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            debug!("Cannot list hidraw devices: {:?}", e);
+            return true;
+        }
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read(entry.path().join("device/report_descriptor"))
+            .map(|descriptor| report_descriptor_is_fido(&descriptor))
+            .unwrap_or(false)
+    })
+}
+
+/// Wait up to `timeout_ms` for a FIDO key to be plugged in, showing the insert
+/// prompt meanwhile. Returns at once when one is already present.
+fn wait_for_fido_key(msg_printer: &dyn MessagePrinter, prompt: &str, timeout_ms: u64) -> bool {
+    if fido_hid_device_present() {
+        return true;
+    }
+    msg_printer.print_text(&format!("[FIDO_INSERT] {}", prompt));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if fido_hid_device_present() {
+            return true;
+        }
+    }
+    false
+}
+
 enum BluetoothState {
     PoweredOn,
     PoweredOff,
@@ -1248,13 +1294,24 @@ fn handle_pam_auth_response_fido(
     let has_bt = matches!(bt_state, BluetoothState::PoweredOn);
     let bt_off = matches!(bt_state, BluetoothState::PoweredOff);
     let mut can_qr_bluetooth = has_cross_device && has_bt;
+    // When the security key is the only way in, wait up to fido_timeout for one
+    // to be plugged in. Without one, FidoUnavailable lets the daemon restart
+    // the sign-in with a method that needs no key.
+    let account_has_key = has_physical_security_key;
+    let has_physical_security_key = has_physical_security_key
+        && (can_qr_bluetooth
+            || wait_for_fido_key(state.msg_printer.as_ref(), &fido_prompt, timeout_ms));
+    if account_has_key && !has_physical_security_key {
+        debug!("FIDO auth: no security key was plugged in within fido_timeout");
+    }
     debug!(
         "FIDO auth: has_physical_security_key={}, has_cross_device={}, is_graphical={}, has_bluetooth={}",
         has_physical_security_key, has_cross_device, is_graphical, has_bt
     );
 
     if !has_physical_security_key && !can_qr_bluetooth {
-        if has_cross_device && bt_off && is_graphical {
+        // Not after waiting for a key: that wait already used fido_timeout.
+        if has_cross_device && bt_off && is_graphical && !account_has_key {
             state
                 .msg_printer
                 .print_text(&tr("Enable Bluetooth to sign in with your phone."));
@@ -1779,6 +1836,19 @@ mod tests {
     use std::fs;
     use std::io::Error as IoError;
     use std::sync::Mutex;
+
+    #[test]
+    fn report_descriptor_detects_fido_usage_page() {
+        // Usage Page (FIDO Alliance), Usage (CTAPHID), Collection (Application)
+        assert!(report_descriptor_is_fido(&[
+            0x06, 0xD0, 0xF1, 0x09, 0x01, 0xA1, 0x01
+        ]));
+        // Usage Page (Generic Desktop), Usage (Keyboard), Collection (Application)
+        assert!(!report_descriptor_is_fido(&[
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01
+        ]));
+        assert!(!report_descriptor_is_fido(&[]));
+    }
 
     #[test]
     fn mfa_dispatch_prompts_for_emailotp_and_preserves_other_channels() {

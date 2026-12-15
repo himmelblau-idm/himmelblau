@@ -639,6 +639,41 @@ impl HimmelblauProvider {
             Err(e) => Err(e),
         }
     }
+
+    /// Auth options for restarting a sign-in after the client reported that
+    /// no FIDO device is usable: as for the first attempt, but without any
+    /// FIDO option, so Entra offers a method that needs no security key.
+    async fn auth_options_without_fido(
+        &self,
+        service: &str,
+        with_password: bool,
+        hello_reauth: bool,
+    ) -> Vec<AuthOption> {
+        let cfg = self.config.lock().await;
+        let remote_services = cfg.get_password_only_remote_services_deny_list();
+        let is_remote_service = service.starts_with("remote:")
+            || remote_services
+                .iter()
+                .any(|s| !s.is_empty() && service.contains(s));
+        let mut opts = vec![];
+        if !with_password && cfg.get_enable_passwordless() {
+            opts.push(AuthOption::Passwordless);
+        }
+        if is_remote_service || !cfg.get_allow_console_password_only() {
+            opts.push(AuthOption::ForceMFA);
+        }
+        if is_remote_service {
+            opts.push(AuthOption::RemoteSession);
+        }
+        // As on the password path: no SFA fallback during Hello re-auth.
+        if with_password && !hello_reauth && cfg.get_enable_sfa_fallback() {
+            opts.push(AuthOption::NoDAGFallback);
+        }
+        if cfg.get_use_intune_auth_resource() {
+            opts.push(AuthOption::IntuneEnable);
+        }
+        opts
+    }
 }
 
 enum TokenOrObj {
@@ -4174,13 +4209,65 @@ impl IdProvider for HimmelblauProvider {
             }
             (
                 AuthCredHandler::MFA {
+                    ref password,
                     ref reauth_hello_pin,
                     ..
                 },
                 PamAuthRequest::FidoUnavailable,
             ) => {
+                let password = password.clone();
+                let reauth_hello_pin = reauth_hello_pin.clone();
+                // Restart the sign-in without FIDO, so a user without the
+                // security key at hand gets e.g. Authenticator instead. Entra
+                // still decides: a policy that requires FIDO denies the other
+                // methods.
+                let opts = self
+                    .auth_options_without_fido(
+                        service,
+                        password.is_some(),
+                        reauth_hello_pin.is_some(),
+                    )
+                    .await;
+                let mfa_method = self.config.lock().await.get_mfa_method();
+                let restarted = net_down_check!(
+                    self.initiate_mfa_flow_with_fallback(
+                        account_id,
+                        password.as_deref(),
+                        &opts,
+                        None,
+                        mfa_method,
+                    )
+                    .await,
+                    Ok(flow) => Some(flow),
+                    Err(e) => {
+                        debug!("Restarting sign-in without FIDO failed: {:?}", e);
+                        None
+                    }
+                );
+                // A flow that still asks for FIDO would loop back here.
+                let restarted = restarted.filter(|flow| {
+                    flow.fido_challenge.is_none()
+                        && flow
+                            .get_default_mfa_method_details()
+                            .is_none_or(|method| method.auth_method_id != "FidoKey")
+                });
+                if let Some(flow) = restarted {
+                    debug!("FIDO hardware unavailable on client, restarted sign-in without FIDO");
+                    let (request, mut handler) = passwordless_mfa_response(flow)?;
+                    if let AuthCredHandler::MFA {
+                        password: ref mut handler_password,
+                        reauth_hello_pin: ref mut handler_pin,
+                        ..
+                    } = handler
+                    {
+                        *handler_password = password;
+                        *handler_pin = reauth_hello_pin;
+                    }
+                    *cred_handler = handler;
+                    return Ok((AuthResult::Next(request), AuthCacheAction::None));
+                }
                 debug!("FIDO hardware unavailable on client, falling back to password");
-                *cred_handler = fido_unavailable_handler(reauth_hello_pin.clone());
+                *cred_handler = fido_unavailable_handler(reauth_hello_pin);
                 Ok((
                     AuthResult::Next(AuthRequest::Password {
                         prompt: None,
