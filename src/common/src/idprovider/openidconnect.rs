@@ -2178,7 +2178,7 @@ impl OidcApplication {
     pub async fn initiate_device_flow(
         &self,
     ) -> Result<DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields>, MsalError> {
-        let scopes = vec![
+        let scopes = [
             Scope::new("openid".to_string()),
             Scope::new("profile".to_string()),
             Scope::new("email".to_string()),
