@@ -1,0 +1,7 @@
+{
+  "name": "linux_entra_sso",
+  "description": "Himmelblau Workspace SSO",
+  "path": "/app/bin/linux-entra-sso",
+  "type": "stdio",
+  "allowed_extensions": ["linux-entra-sso@example.com"]
+}

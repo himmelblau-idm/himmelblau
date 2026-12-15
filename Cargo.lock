@@ -651,6 +651,7 @@ dependencies = [
 name = "broker"
 version = "5.0.0"
 dependencies = [
+ "clap",
  "dbus",
  "himmelblau_unix_common",
  "identity_dbus_broker",

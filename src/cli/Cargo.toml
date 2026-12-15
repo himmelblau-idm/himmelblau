@@ -12,10 +12,16 @@ repository.workspace = true
 [features]
 default = ["donation-messages"]
 donation-messages = []
+workspace-auth = []
 
 [[bin]]
 name = "aad-tool"
 path = "src/main.rs"
+
+[[bin]]
+name = "himmelblau-workspace-auth"
+path = "src/bin/himmelblau-workspace-auth.rs"
+required-features = ["workspace-auth"]
 
 [dependencies]
 himmelblau_unix_common = { workspace = true }

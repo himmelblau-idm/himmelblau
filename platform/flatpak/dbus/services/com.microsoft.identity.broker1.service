@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=com.microsoft.identity.broker1
+Exec=/app/bin/himmelblau_broker --interactive-helper /app/bin/himmelblau-workspace

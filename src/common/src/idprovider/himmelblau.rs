@@ -1863,12 +1863,31 @@ impl IdProvider for HimmelblauProvider {
             };
         }
         macro_rules! enroll_and_obtain_enrolled_token {
-            ($token:ident, $cred:expr) => {{
+            ($token:ident, $cred:expr) => {
+                enroll_and_obtain_enrolled_token!($token, $cred, None)
+            };
+            ($token:ident, $cred:expr, $reauth_pin:expr) => {{
                 if !self.is_domain_joined(keystore).await {
                     debug!("Device is not enrolled. Enrolling now.");
                     if let Err(e) = self.join_domain(tpm, &$token, keystore, machine_key).await {
                         if is_mfa_required_for_enrollment(&e) {
                             info!("Device enrollment requires MFA; restarting authentication with ForceMFA.");
+
+                            if service == "workspace-browser"
+                                && std::env::var("HIMMELBLAU_WORKSPACE_MODE").as_deref() == Ok("1")
+                            {
+                                if let Some((request, handler)) = self
+                                    .begin_browser_auth(account_id, true, $reauth_pin)
+                                    .await
+                                {
+                                    *cred_handler = handler;
+                                    return Ok((AuthResult::Next(request), AuthCacheAction::None));
+                                }
+                                return Ok((
+                                    AuthResult::Denied(tr("Unable to start browser authentication. Please try again.")),
+                                    AuthCacheAction::None,
+                                ));
+                            }
 
                             let (
                                 console_password_only,
@@ -3372,7 +3391,11 @@ impl IdProvider for HimmelblauProvider {
                 let token2 = if msa_tenant {
                     $token.clone()
                 } else {
-                    enroll_and_obtain_enrolled_token!($token, $password.clone())
+                    enroll_and_obtain_enrolled_token!(
+                        $token,
+                        $password.clone(),
+                        $reauth_hello_pin.clone()
+                    )
                 };
                 match self
                     .token_validate(account_id, &token2, None, PrtCacheUpdate::Fresh)

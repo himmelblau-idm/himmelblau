@@ -1,0 +1,18 @@
+{
+  "policies": {
+    "DisableAppUpdate": true,
+    "DisableFirefoxAccounts": true,
+    "DisableProfileImport": true,
+    "DontCheckDefaultBrowser": true,
+    "ExtensionSettings": {
+      "linux-entra-sso@example.com": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///app/share/himmelblau-workspace/linux-entra-sso.xpi"
+      }
+    },
+    "Preferences": {
+      "widget.use-xdg-desktop-portal.native-messaging": {"Value": 0, "Status": "locked"},
+      "widget.use-xdg-desktop-portal.native-messaging-proxy": {"Value": 0, "Status": "locked"}
+    }
+  }
+}

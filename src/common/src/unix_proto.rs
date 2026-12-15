@@ -238,6 +238,8 @@ pub enum ClientRequest {
     NssInitgroups(String),
     PamAuthenticateInit(String, String, bool, bool),
     PamAuthenticateInitGdm(String, bool, bool),
+    /// Browser presentation by the owner of an explicitly enabled private workspace daemon.
+    PamAuthenticateInitWorkspace(String, bool, bool),
     PamAuthenticateStep(PamAuthRequest),
     PamAccountAllowed(String),
     PamAccountBeginSession(String),
@@ -268,6 +270,9 @@ impl ClientRequest {
                 )
             }
             ClientRequest::PamAuthenticateInitGdm(..) => "PamAuthenticateInitGdm".to_string(),
+            ClientRequest::PamAuthenticateInitWorkspace(..) => {
+                "PamAuthenticateInitWorkspace".to_string()
+            }
             ClientRequest::PamAuthenticateStep(_) => "PamAuthenticateStep".to_string(),
             ClientRequest::PamAccountAllowed(id) => {
                 format!("PamAccountAllowed({})", id)

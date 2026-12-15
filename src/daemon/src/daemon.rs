@@ -330,6 +330,10 @@ fn peer_may_begin_pam_session(peer_uid: u32) -> bool {
     peer_uid == 0
 }
 
+fn peer_may_start_workspace_auth(enabled: bool, daemon_uid: u32, peer_uid: u32) -> bool {
+    enabled && daemon_uid != 0 && peer_uid == daemon_uid
+}
+
 fn peer_may_invalidate_cache(peer_uid: u32) -> bool {
     peer_uid == 0
 }
@@ -623,7 +627,8 @@ async fn handle_client(
                     })
             }
             request @ (ClientRequest::PamAuthenticateInit(..)
-            | ClientRequest::PamAuthenticateInitGdm(..)) => {
+            | ClientRequest::PamAuthenticateInitGdm(..)
+            | ClientRequest::PamAuthenticateInitWorkspace(..)) => {
                 let (account_id, service, no_hello_pin, force_reauth, browser) = match request {
                     ClientRequest::PamAuthenticateInit(account, service, no_pin, reauth) => {
                         (account, service, no_pin, reauth, false)
@@ -633,7 +638,27 @@ async fn handle_client(
                     {
                         (account, "gdm-password".to_string(), no_pin, reauth, true)
                     }
-                    _ => return Err(Box::new(IoError::other("Invalid GDM authentication peer"))),
+                    ClientRequest::PamAuthenticateInitWorkspace(account, no_pin, reauth)
+                        if peer_may_start_workspace_auth(
+                            std::env::var("HIMMELBLAU_WORKSPACE_MODE").as_deref() == Ok("1"),
+                            // SAFETY: geteuid has no arguments or preconditions.
+                            unsafe { libc::geteuid() },
+                            ucred.uid(),
+                        ) =>
+                    {
+                        (
+                            account,
+                            "workspace-browser".to_string(),
+                            no_pin,
+                            reauth,
+                            true,
+                        )
+                    }
+                    _ => {
+                        return Err(Box::new(IoError::other(
+                            "Invalid browser authentication peer",
+                        )))
+                    }
                 };
                 let account_id = account_id.to_lowercase();
                 let span = span!(Level::INFO, "pam authenticate init");
@@ -1941,6 +1966,15 @@ mod tests {
     #[test]
     fn pam_session_setup_denies_unprivileged_peers() {
         assert!(!peer_may_begin_pam_session(1000));
+    }
+
+    #[test]
+    fn workspace_auth_requires_explicit_mode_and_the_non_root_owner() {
+        assert!(peer_may_start_workspace_auth(true, 1000, 1000));
+        assert!(!peer_may_start_workspace_auth(false, 1000, 1000));
+        assert!(!peer_may_start_workspace_auth(true, 1000, 1001));
+        assert!(!peer_may_start_workspace_auth(true, 1000, 0));
+        assert!(!peer_may_start_workspace_auth(true, 0, 0));
     }
 
     #[test]

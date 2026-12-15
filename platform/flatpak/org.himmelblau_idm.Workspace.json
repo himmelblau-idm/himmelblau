@@ -1,0 +1,25 @@
+{
+  "app-id": "org.himmelblau_idm.Workspace",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "command": "himmelblau-workspace",
+  "separate-locales": false,
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {"CARGO_NET_OFFLINE": "true"}
+  },
+  "finish-args": [
+    "--share=network",
+    "--socket=wayland",
+    "--nosocket=x11",
+    "--nosocket=fallback-x11",
+    "--nosocket=system-bus",
+    "--nosocket=session-bus",
+    "--device=dri",
+    "--env=MOZ_ENABLE_WAYLAND=1",
+    "--env=GDK_BACKEND=wayland"
+  ],
+  "modules": []
+}
