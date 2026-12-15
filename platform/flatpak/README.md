@@ -15,8 +15,13 @@ helper. The tasks daemon and Intune enrollment/policy execution are excluded.
 Install your distribution's `git`, `make`, Python 3.11 or newer, `flatpak`, and
 `flatpak-builder` packages on the build machine. Rust and GTK development
 packages on the host are unnecessary: compilation runs in the Flatpak SDK.
-The current locked Rust dependencies require Rust 1.99 or newer, supplied by an
-up-to-date `rust-stable` SDK extension.
+The SDK's `rust-stable` extension supplies Cargo for downloading and vendoring
+dependencies. Application compilation uses the official Rust **1.99.0**
+standalone toolchain, pinned by SHA-256 for each supported architecture. This
+avoids depending on the SDK extension having caught up with the locked
+dependencies' compiler requirement. Only `rustc`, Cargo, and the native Rust
+standard library are installed for the build; Flatpak cleanup removes this
+toolchain before producing the application bundle.
 
 Install the build runtimes once:
 
@@ -35,7 +40,7 @@ This snapshots the current working tree, including tracked edits and new
 non-ignored files, vendors the locked Cargo dependencies inside the SDK, and
 builds the application offline. It resolves the latest stable Firefox on the
 first build and verifies the archive against Mozilla's published SHA-256
-checksum. It downloads the AMO-signed Siemens SSO extension, records its hash,
+checksum. It downloads the AMO-signed Siemens SSO extension, verifies its pinned hash,
 and leaves Firefox's extension-signature verification enabled.
 
 The build performs a runtime dependency check and produces:
@@ -86,7 +91,9 @@ make flatpak FLATPAK_ARGS='--firefox-version 162.0.1'
 The explicit version is an example, not a promise that this release is available
 for every architecture. The resolver rejects missing archives and checksum
 mismatches. `build-info.json` records the Himmelblau commit, working-tree digest,
-Cargo lock digest, Firefox/extension hashes, and installed runtime commits.
+Cargo lock digest, Firefox/extension hashes, the Rust build-toolchain version,
+target, archive URL and hash, and installed runtime commits. The same compiler
+inputs are retained in `target/flatpak/<arch>/sources.lock.json`.
 
 ## First sign-in and later launches
 

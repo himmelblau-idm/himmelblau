@@ -30,6 +30,13 @@ APP_ID = "org.himmelblau_idm.Workspace"
 RUNTIME_VERSION = "51"
 SDK_EXTENSION_VERSION = "26.08"
 RUST_EXTENSION = "org.freedesktop.Sdk.Extension.rust-stable"
+RUST_TOOLCHAIN_VERSION = "1.99.0"
+RUST_TOOLCHAIN_PREFIX = "/app/lib/himmelblau-build-rust"
+# Published alongside the official standalone installers at static.rust-lang.org.
+RUST_TOOLCHAIN_SHA256 = {
+    "x86_64": "891c6366d7100feda0bca4c03ce63f3c9ac827cbebbc283e7433061d42c6a376",
+    "aarch64": "5a30ce742be0835d9b23fc862db5cbbbc71464e1c9b1fca22917e10e4ba32a92",
+}
 SSO_ID = "linux-entra-sso@example.com"
 CALLBACK_ID = "workspace-auth@himmelblau-idm.org"
 SSO_URL = (
@@ -116,13 +123,25 @@ def validate_xpi(path: Path, expected_id: str) -> None:
             raise ValueError(f"{path.name} is not an AMO-signed XPI; unsigned source ZIPs are not accepted")
 
 
+def rust_toolchain_source(arch: str) -> dict[str, str]:
+    target = f"{arch}-unknown-linux-gnu"
+    return {
+        "version": RUST_TOOLCHAIN_VERSION,
+        "target": target,
+        "url": f"https://static.rust-lang.org/dist/rust-{RUST_TOOLCHAIN_VERSION}-{target}.tar.xz",
+        "sha256": RUST_TOOLCHAIN_SHA256[arch],
+    }
+
+
 def resolve_sources(state: Path, arch: str, version: str | None, refresh: bool) -> dict:
     lock_path = state / "sources.lock.json"
+    toolchain = rust_toolchain_source(arch)
     if lock_path.is_file() and not refresh:
         lock = json.loads(lock_path.read_text())
         sso = lock.get("sso", {})
         if (lock.get("arch") == arch and (not version or lock["firefox"]["version"] == version)
-                and sso.get("url") == SSO_URL and sso.get("sha256") == SSO_SHA256):
+                and sso.get("url") == SSO_URL and sso.get("sha256") == SSO_SHA256
+                and lock.get("rust_toolchain") == toolchain):
             return lock
     downloads = state / "downloads"
     if not version:
@@ -139,9 +158,10 @@ def resolve_sources(state: Path, arch: str, version: str | None, refresh: bool) 
     sso_checksum = download(SSO_URL, sso_file, SSO_SHA256)
     validate_xpi(sso_file, SSO_ID)
     lock = {
-        "schema": 1,
+        "schema": 2,
         "arch": arch,
         "runtime": f"org.gnome.Platform//{RUNTIME_VERSION}",
+        "rust_toolchain": toolchain,
         "firefox": {"version": version, "url": release + relative, "sha256": checksum},
         "sso": {"version": "1.13.0", "url": SSO_URL, "sha256": sso_checksum},
     }
@@ -282,10 +302,11 @@ def render_manifest(source: Path, vendor: Path, state: Path, lock: dict,
     manifest = json.loads((platform / f"{APP_ID}.json").read_text())
     manifest["branch"] = branch
     firefox = lock["firefox"]
+    toolchain = lock["rust_toolchain"]
     commands = [
         "pkg-config --exists openssl dbus-1 libudev sqlite3",
-        "command -v cc && command -v msgfmt && rustc --version",
-        "python3 -c 'import subprocess; version = subprocess.check_output([\"rustc\", \"--version\"], text=True).split()[1]; assert tuple(map(int, version.split(\".\")[:2])) >= (1, 99), \"Current nightly dependencies require Rust 1.99 or newer; update the SDK Rust extension\"'",
+        "command -v cc && command -v msgfmt && command -v rustc && command -v cargo && rustc --version",
+        f"python3 -c 'import subprocess; version = subprocess.check_output([\"rustc\", \"--version\"], text=True).split()[1]; assert version == \"{RUST_TOOLCHAIN_VERSION}\", \"Expected the packaged Rust {RUST_TOOLCHAIN_VERSION} build toolchain\"'",
         "cargo build --offline --locked --release -p himmelblaud --bin himmelblaud -p broker --bin broker -p sso --bin linux-entra-sso",
         "cargo build --offline --locked --release -p aad-tool --bin himmelblau-workspace-auth --no-default-features --features workspace-auth",
         "install -Dm755 target/release/himmelblaud /app/bin/himmelblaud",
@@ -307,6 +328,13 @@ def render_manifest(source: Path, vendor: Path, state: Path, lock: dict,
         "if test -d target/release/locale; then cp -a target/release/locale /app/share/; fi",
     ]
     manifest["modules"] = [
+        {"name": "rust-toolchain", "buildsystem": "simple",
+         "build-options": {"no-debuginfo": True},
+         "build-commands": [
+             f"./install.sh --prefix={RUST_TOOLCHAIN_PREFIX} --components=rustc,cargo,rust-std-{toolchain['target']} --disable-ldconfig",
+         ],
+         "cleanup": [RUST_TOOLCHAIN_PREFIX.removeprefix("/app")],
+         "sources": [{"type": "archive", "url": toolchain["url"], "sha256": toolchain["sha256"]}]},
         {"name": "firefox", "buildsystem": "simple",
          "build-commands": ["mkdir -p /app/lib/firefox", "cp -a . /app/lib/firefox/"],
          "sources": [{"type": "archive", "url": firefox["url"], "sha256": firefox["sha256"]}]},
@@ -345,6 +373,7 @@ for binary in paths:
     assert result.returncode == 0, result.stderr or result.stdout
     assert 'not found' not in result.stdout, result.stdout
 assert not pathlib.Path('/app/bin/himmelblaud_tasks').exists()
+assert not pathlib.Path('/app/lib/himmelblau-build-rust').exists(), 'Build toolchain was not cleaned up'
 subprocess.run(['dbus-daemon', '--version'], check=True)
 print('Packaged Python/GTK, native libraries, private broker and Firefox are present.')
 """

@@ -23,6 +23,18 @@ SPEC.loader.exec_module(flatpak)
 
 
 class SourceResolutionTests(unittest.TestCase):
+    def test_build_toolchain_inputs_are_pinned_for_each_native_architecture(self):
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                source = flatpak.rust_toolchain_source(arch)
+                self.assertEqual(source["version"], "1.99.0")
+                self.assertEqual(source["target"], f"{arch}-unknown-linux-gnu")
+                self.assertEqual(source["url"],
+                                 f"https://static.rust-lang.org/dist/rust-1.99.0-{arch}-unknown-linux-gnu.tar.xz")
+                self.assertRegex(source["sha256"], r"^[a-f0-9]{64}$")
+        self.assertNotEqual(flatpak.rust_toolchain_source("x86_64")["sha256"],
+                            flatpak.rust_toolchain_source("aarch64")["sha256"])
+
     def test_selects_exact_stable_version_and_architecture(self):
         sums = (
             "a" * 64 + "  linux-x86_64/en-US/firefox-162.0.1.tar.xz\n"
@@ -64,6 +76,7 @@ class SourceResolutionTests(unittest.TestCase):
             flatpak.write_json(state / "sources.lock.json", {
                 "arch": "x86_64", "firefox": {"version": "162.0.1"},
                 "sso": {"url": flatpak.SSO_URL, "sha256": "0" * 64},
+                "rust_toolchain": flatpak.rust_toolchain_source("x86_64"),
             })
 
             def download(url, destination, expected=None):
@@ -79,6 +92,7 @@ class SourceResolutionTests(unittest.TestCase):
                     mock.patch.object(flatpak, "validate_xpi"):
                 lock = flatpak.resolve_sources(state, "x86_64", "162.0.1", False)
             self.assertEqual(lock["sso"]["sha256"], flatpak.SSO_SHA256)
+            self.assertEqual(lock["rust_toolchain"], flatpak.rust_toolchain_source("x86_64"))
 
     def test_signed_extension_input_checks_id_and_signature_container(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -199,9 +213,10 @@ directory = "/absolute/host/path"
 
 
 class ManifestBoundaryTests(unittest.TestCase):
-    def manifest(self, callback=None):
+    def manifest(self, callback=None, arch="x86_64"):
         lock = {"firefox": {"url": "https://example.org/firefox.tar.xz", "sha256": "a" * 64},
-                "sso": {"url": "https://example.org/sso.xpi", "sha256": "b" * 64}}
+                "sso": {"url": "https://example.org/sso.xpi", "sha256": "b" * 64},
+                "rust_toolchain": flatpak.rust_toolchain_source(arch)}
         return flatpak.render_manifest(flatpak.ROOT, Path("/vendor"), Path("/state"),
                                        lock, "test", callback)
 
@@ -217,7 +232,8 @@ class ManifestBoundaryTests(unittest.TestCase):
         self.assertEqual(manifest["build-options"]["env"]["CARGO_NET_OFFLINE"], "true")
 
     def test_build_installs_selected_binaries_without_tasks_pam_nss_or_systemd(self):
-        commands = "\n".join(self.manifest()["modules"][1]["build-commands"])
+        module = next(module for module in self.manifest()["modules"] if module["name"] == "himmelblau")
+        commands = "\n".join(module["build-commands"])
         self.assertIn("cargo build --offline --locked", commands)
         self.assertIn("--features workspace-auth", commands)
         self.assertIn("target/release/broker /app/bin/himmelblau_broker", commands)
@@ -227,6 +243,27 @@ class ManifestBoundaryTests(unittest.TestCase):
         self.assertNotIn("/pam", commands)
         self.assertNotIn("/nss", commands)
         self.assertNotIn("/systemd", commands)
+
+    def test_build_prioritizes_the_pinned_compiler_over_the_sdk(self):
+        options = self.manifest()["build-options"]
+        self.assertEqual(options["prepend-path"],
+                         flatpak.RUST_TOOLCHAIN_PREFIX + "/bin:/usr/lib/sdk/rust-stable/bin")
+        self.assertNotIn("append-path", options)
+
+    def test_toolchain_installs_only_build_components_and_is_removed_at_cleanup(self):
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                manifest = self.manifest(arch=arch)
+                toolchain = manifest["modules"][0]
+                source = flatpak.rust_toolchain_source(arch)
+                self.assertEqual(toolchain["name"], "rust-toolchain")
+                self.assertEqual(toolchain["sources"], [{
+                    "type": "archive", "url": source["url"], "sha256": source["sha256"]}])
+                self.assertEqual(toolchain["build-commands"], [
+                    f"./install.sh --prefix={flatpak.RUST_TOOLCHAIN_PREFIX} "
+                    f"--components=rustc,cargo,rust-std-{source['target']} --disable-ldconfig"])
+                self.assertEqual(toolchain["cleanup"], ["/lib/himmelblau-build-rust"])
+                self.assertTrue(toolchain["build-options"]["no-debuginfo"])
 
     def test_signed_callback_is_optional_and_not_installed_into_work_profile_by_policy(self):
         ordinary = self.manifest()
