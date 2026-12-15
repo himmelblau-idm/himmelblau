@@ -446,8 +446,8 @@ user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
 
 [[publisher.libhimmelblau]]
-version = "0.8.47"
-when = "2026-11-18"
+version = "0.8.51"
+when = "2026-12-14"
 user-id = 247655
 user-login = "dmulder"
 user-name = "David Mulder"
