@@ -142,6 +142,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The cross-platform default is /bin/bash, which does not exist on NixOS.
+    # Use a stable path so cached identities survive Bash upgrades and store GC.
+    # Keep this override weaker than an explicit user setting.
+    services.himmelblau.settings.shell = lib.mkDefault "/run/current-system/sw/bin/bash";
+    # Keep Bash in the system profile independently of environment.corePackages.
+    environment.systemPackages = [ pkgs.bashInteractive ];
+    environment.shells = [ "/run/current-system/sw/bin/bash" ];
+
     # The default HSM mode uses the TPM when available. Configure its udev
     # permissions as well as compiling support, unless explicitly disabled.
     security.tpm2.enable = lib.mkDefault (cfg.settings.hsm_type != "soft");
