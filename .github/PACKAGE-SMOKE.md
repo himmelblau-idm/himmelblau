@@ -10,9 +10,18 @@ packaging generator. Older stable branches without these distro entries reuse
 their Ubuntu 24.04/Fedora 43 recipe with the requested image substituted in
 memory. No source packaging files are changed. Each job builds the daemon, NSS,
 PAM, broker and SSO candidate packages, plus the CI-only Mittelblau fixture, once.
-The same packages are installed with the native package manager in three fresh
-runtime containers: basic service/NSS checks, normal authentication provisioning,
-and forced Hello fallback. No package rebuild occurs between probes.
+Each job installs the five packages once, with the native package manager in
+a normally booted systemd guest. It stops the guest and commits a local,
+pre-probe filesystem image, excluding bind mounts. No authentication fixture,
+user lookup or login is executed before the snapshot. The basic service/NSS
+probe boots a fresh guest from that image with networking. All authentication
+scenarios boot independent, writable containers from the same local image with
+networking disabled from startup. Each prepared guest checks for prior fixture
+files and creates an exclusive writable-layer marker to reject reused roots.
+The immutable starting layer retains only the native installation's initial
+state (including machine-local installation credentials), never scenario data.
+The per-job image is not exported, cached or shared across runs. The installed
+packages, fixture binaries, and smoke scripts are the same for every scenario.
 
 The sections below describe the basic probe. See
 [`tests/authentication/README.md`](../tests/authentication/README.md) for the
@@ -65,21 +74,22 @@ python3 -m py_compile .github/scripts/package_smoke.py .github/scripts/package_s
 
 Full smoke runs require a disposable Linux x86_64 host with Docker and rootful
 Podman. They execute candidate package scripts and should not run on a personal
-workstation. To build once and run all three probes manually:
+workstation. To build once, install once, and run all probes manually:
 
 ```sh
 python3 .github/scripts/package_smoke.py build ubuntu26.04 --authentication
-sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04
-sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04 --authentication --authentication-scenario normal
-sudo python3 .github/scripts/package_smoke.py smoke ubuntu26.04 --authentication --authentication-scenario fallback
+sudo python3 .github/scripts/package_smoke.py smoke-all ubuntu26.04
 ```
 
 Use `fedora44` for the RPM target. Diagnostics are kept separately under
-`smoke-diagnostics/basic/`, `smoke-diagnostics/normal/` and
-`smoke-diagnostics/fallback/`. A standalone build without `--authentication`
+`smoke-diagnostics/preparation/`, `smoke-diagnostics/basic/`, and
+`smoke-diagnostics/<scenario>/`. The suite continues after individual probe
+failures, then fails if any probe failed; the workflow still checks request
+coverage. Logs report preparation, per-probe, and total suite elapsed time.
+The standalone `smoke <target> [--authentication --authentication-scenario
+<name>]` command remains available for an independent native installation and
+single-probe reproduction. A standalone build without `--authentication`
 still produces the two packages needed by the basic probe alone.
-
-
 
 The full authentication inventory now comes from `.github/scripts/auth_smoke_scenarios.json`.
 See [authentication coverage](../tests/authentication/README.md) for drivers,

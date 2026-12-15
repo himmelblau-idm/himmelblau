@@ -9,6 +9,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
+import uuid
 
 from auth_smoke_matrix import SCENARIOS
 
@@ -97,37 +99,108 @@ def runtime_containerfile(target, authentication=False):
             "STOPSIGNAL SIGRTMIN+3\nCMD [\"/usr/lib/systemd/systemd\"]\n")
 
 
-def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback"):
-    if authentication_scenario not in SCENARIOS:
-        raise ValueError("Unknown authentication scenario")
+def candidate_packages(target, artifacts, authentication):
     _, _, fmt = TARGETS[target]
-    name = "himmelblau-smoke-" + target
-    image = name + ":runtime"
-    diagnostics.mkdir(parents=True, exist_ok=True)
-    context = diagnostics / "image"
-    context.mkdir()
-    (context / "Containerfile").write_text(runtime_containerfile(target, authentication))
     packages = sorted(artifacts.glob("*." + fmt))
     if authentication and not all((artifacts / binary).is_file() for binary in ("blaud", "auth-client")):
         raise ValueError("Missing CI-only authentication executables")
-    # The basic probe can reuse the five-package authentication build. Install
-    # that same set in a fresh guest, without enrollment or fixture setup.
     allowed_counts = {len(AUTH_PACKAGES)} if authentication else {len(PACKAGES), len(AUTH_PACKAGES)}
     if len(packages) not in allowed_counts:
         if authentication:
             raise ValueError("Expected exactly the five authentication candidate packages")
         raise ValueError("Expected exactly the two candidate packages or the five authentication candidate packages")
+    return packages
+
+
+def build_runtime(target, diagnostics, image, authentication):
+    context = diagnostics / "image"
+    context.mkdir()
+    (context / "Containerfile").write_text(runtime_containerfile(target, authentication))
+    run("podman", "build", "-t", image, context)
+
+
+def start_guest(name, image, artifacts, *, offline=False, prepared=False):
+    # The suite's prepared image is local and never pulled from a registry.
+    # Authentication instances never have external networking, even at boot.
+    network = ["--network=none"] if offline else []
+    run("podman", "run", "--detach", "--name", name, "--pull=never", *network,
+        "--privileged", "--systemd=always", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp",
+        "--tmpfs", "/run/lock", "-v", str(artifacts) + ":/packages:ro",
+        "-v", str(ROOT / '.github/scripts') + ":/smoke:ro", image)
+    boot = ["boot", "prepared"] if prepared else ["boot"]
+    run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", *boot, timeout=150)
+
+
+def install_packages(target, name, packages):
+    _, _, fmt = TARGETS[target]
+    paths = ["/packages/" + p.name for p in packages]
+    command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *paths] if fmt == "deb" else ["dnf", "install", "-y", *paths]
+    run("podman", "exec", name, *command)
+
+
+def collect_diagnostics(name, diagnostics, authentication):
+    if authentication:
+        try:
+            for source, dest in (("events.json", "auth-events.json"), ("requests.jsonl", "auth-requests.jsonl")):
+                run("podman", "cp", name + ":/run/fake-entra/" + source, diagnostics / dest, check=False, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print("Authentication diagnostic collection failed:", error)
+    for label, args in [("container", ["inspect", name]), ("logs", ["logs", name]),
+                        ("journal", ["exec", name, "journalctl", "--no-pager", "-b", "-n", "2000"]),
+                        ("units", ["exec", name, "systemctl", "--no-pager", "status", "himmelblaud", "himmelblaud-tasks"])]:
+        try:
+            with (diagnostics / (label + ".log")).open("w") as log:
+                subprocess.run(["podman", *args], stdout=log, stderr=subprocess.STDOUT, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print("Diagnostic collection failed:", error)
+
+
+def prepare_runtime(target, artifacts, diagnostics, base_image, prepared_image):
+    """Install once in a normally booted guest, then freeze the pre-probe filesystem."""
+    packages = candidate_packages(target, artifacts, authentication=True)
+    diagnostics.mkdir(parents=True, exist_ok=False)
+    name = "himmelblau-smoke-" + target
+    started = time.monotonic()
     try:
-        run("podman", "build", "-t", image, context)
-        run("podman", "run", "--detach", "--name", name, "--privileged", "--systemd=always", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", "/run/lock", "-v", str(artifacts) + ":/packages:ro", "-v", str(ROOT / '.github/scripts') + ":/smoke:ro", image)
-        run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "boot", timeout=150)
-        paths = ["/packages/" + p.name for p in packages]
-        command = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *paths] if fmt == "deb" else ["dnf", "install", "-y", *paths]
-        run("podman", "exec", name, *command)
+        build_runtime(target, diagnostics, base_image, authentication=True)
+        start_guest(name, base_image, artifacts)
+        install_packages(target, name, packages)
+        # Stop systemd and all services before committing; never snapshot a live
+        # database. This occurs before the basic probe or any fixture setup,
+        # account lookup, TLS fixture CA, or login. Bind mounts and volatile
+        # tmpfs contents are not included. Keep image-local machine identity
+        # consistent with any credentials created by the native postinst.
+        run("podman", "stop", "--time", "30", name, timeout=60)
+        run("podman", "commit", "--include-volumes=false", name, prepared_image, timeout=900)
+        (diagnostics / "passed").write_text("Native package installation and image preparation passed\n")
+    except Exception:
+        collect_diagnostics(name, diagnostics, authentication=False)
+        raise
+    finally:
+        run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+    print(f"smoke-timing: preparation seconds={time.monotonic() - started:.1f}", flush=True)
+
+
+def smoke(target, artifacts, diagnostics, authentication=False, authentication_scenario="fallback",
+          *, prepared_image=None):
+    if authentication_scenario not in SCENARIOS:
+        raise ValueError("Unknown authentication scenario")
+    packages = candidate_packages(target, artifacts, authentication)
+    name = "himmelblau-smoke-" + target
+    image = prepared_image or name + ":runtime"
+    diagnostics.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    try:
+        if prepared_image is None:
+            build_runtime(target, diagnostics, image, authentication)
+        start_guest(name, image, artifacts, offline=authentication and prepared_image is not None,
+                    prepared=prepared_image is not None)
+        if prepared_image is None:
+            install_packages(target, name, packages)
         if authentication:
-            # Install dependencies before removing all external networking. All
-            # Entra hosts resolve to loopback, with normal TLS validation.
-            run("podman", "network", "disconnect", "podman", name)
+            if prepared_image is None:
+                # Standalone smoke still needs the network for native installation.
+                run("podman", "network", "disconnect", "podman", name)
             run("podman", "exec", name, "python3", "/smoke/auth_smoke_setup.py", authentication_scenario)
             run("podman", "exec", name, "python3", "/smoke/auth_smoke_guest.py", "test", authentication_scenario, timeout=660)
             message = "Authentication integration checks passed\n"
@@ -136,24 +209,44 @@ def smoke(target, artifacts, diagnostics, authentication=False, authentication_s
             message = "Package installation, service lifecycle and basic NSS checks passed\n"
         (diagnostics / "passed").write_text(message)
     finally:
-        if authentication:
+        try:
+            collect_diagnostics(name, diagnostics, authentication)
+        finally:
+            run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+            print(f"smoke-timing: scenario={diagnostics.name} seconds={time.monotonic() - started:.1f}", flush=True)
+
+
+def smoke_all(target, artifacts, diagnostics):
+    # Unique, job-local tags prevent a stale image from being accepted. Never
+    # upload them, share them across PRs, or commit a post-authentication guest.
+    tag = uuid.uuid4().hex
+    base = f"localhost/himmelblau-smoke-{target}:base-{tag}"
+    prepared = f"localhost/himmelblau-smoke-{target}:prepared-{tag}"
+    started = time.monotonic()
+    failed = []
+    try:
+        prepare_runtime(target, artifacts, diagnostics / "preparation", base, prepared)
+        for scenario in (None, *SCENARIOS):
+            name = scenario or "basic"
             try:
-                for source, dest in (("events.json", "auth-events.json"), ("requests.jsonl", "auth-requests.jsonl")):
-                    run("podman", "cp", name + ":/run/fake-entra/" + source, diagnostics / dest, check=False, timeout=30)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                print("Authentication diagnostic collection failed:", error)
-        for label, args in [("container", ["inspect", name]), ("logs", ["logs", name]), ("journal", ["exec", name, "journalctl", "--no-pager", "-b", "-n", "2000"]), ("units", ["exec", name, "systemctl", "--no-pager", "status", "himmelblaud", "himmelblaud-tasks"])]:
-            try:
-                with (diagnostics / (label + ".log")).open("w") as log:
-                    subprocess.run(["podman", *args], stdout=log, stderr=subprocess.STDOUT, timeout=30, check=False)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                print("Diagnostic collection failed:", error)
-        run("podman", "rm", "--force", "--time", "10", name, check=False, timeout=60)
+                smoke(target, artifacts, diagnostics / name, authentication=scenario is not None,
+                      authentication_scenario=scenario or "fallback", prepared_image=prepared)
+            except Exception as error:
+                # Match the previous shell loop: a failed case must not hide
+                # subsequent scenarios or their request witnesses.
+                print(f"{name}: smoke test failed: {error}", flush=True)
+                failed.append(name)
+    finally:
+        for image in (prepared, base):
+            run("podman", "image", "rm", "-f", image, check=False, timeout=120)
+        print(f"smoke-timing: suite seconds={time.monotonic() - started:.1f}", flush=True)
+    if failed:
+        raise RuntimeError("Failed smoke scenarios: " + ", ".join(failed))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["build", "smoke"])
+    parser.add_argument("command", choices=["build", "smoke", "smoke-all"])
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("--authentication", action="store_true", help="Test installed authentication mechanisms and protocol edges with fake Entra")
     parser.add_argument("--authentication-scenario", choices=SCENARIOS, default="fallback")
@@ -161,6 +254,8 @@ def main():
     artifacts = (ROOT / "smoke-artifacts").resolve()
     if args.command == "build":
         build(args.target, artifacts, args.authentication)
+    elif args.command == "smoke-all":
+        smoke_all(args.target, artifacts, (ROOT / "smoke-diagnostics").resolve())
     else:
         diagnostics = (ROOT / "smoke-diagnostics").resolve()
         diagnostics /= args.authentication_scenario if args.authentication else "basic"

@@ -36,17 +36,9 @@ jobs:
       - name: Check runner Podman
         id: podman
         run: sudo podman --version
-      - name: Install packages and test services and NSS
-        run: sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}'
-      - name: Test installed authentication stack
+      - name: Install packages once and run all isolated smoke scenarios
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.podman.outcome == 'success' }}
-        run: |
-          failed=0
-          scenarios=$(python3 .github/scripts/auth_smoke_matrix.py)
-          for scenario in $scenarios; do
-            sudo python3 .github/scripts/package_smoke.py smoke '${{ matrix.target }}' --authentication --authentication-scenario "$scenario" || failed=1
-          done
-          exit "$failed"
+        run: sudo python3 .github/scripts/package_smoke.py smoke-all '${{ matrix.target }}'
       - name: Require every inventoried client request witness
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.podman.outcome == 'success' }}
         run: |

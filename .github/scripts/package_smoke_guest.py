@@ -67,11 +67,25 @@ def nss():
     # Unauthenticated Entra lookups are LookupOnly: neither the user nor its
     # synthetic group is cached. Group lookup requires an authenticated fixture.
 
+def check_fresh_prepared_guest(root=Path("/")):
+    # This is a real writable-layer sentinel, not a /run or /tmp tmpfs check.
+    # Every cloned root must start without previous probe changes or fixture CA.
+    for relative in ("run/fake-entra", "etc/systemd/system/blaud.service",
+                     "usr/local/share/ca-certificates/himmelblau-ci.crt",
+                     "etc/pki/ca-trust/source/anchors/himmelblau-ci.crt"):
+        if (root / relative).exists():
+            raise RuntimeError("Prepared guest already contains authentication fixture state: " + relative)
+    with (root / "var/tmp/himmelblau-smoke-instance-marker").open("x") as marker:
+        marker.write("Fresh isolated smoke guest\n")
+
+
 def main():
     if sys.argv[1] == "boot":
         if Path("/proc/1/comm").read_text().strip() != "systemd":
             raise RuntimeError("PID 1 is not systemd")
         wait_for(lambda: command("systemctl", "is-system-running", check=False).stdout.strip() in ("running", "degraded"))
+        if len(sys.argv) > 2 and sys.argv[2] == "prepared":
+            check_fresh_prepared_guest()
     elif sys.argv[1] == "services":
         config = Path("/etc/himmelblau/himmelblau.conf")
         config.parent.mkdir(parents=True, exist_ok=True)
