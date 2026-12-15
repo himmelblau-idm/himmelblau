@@ -7,10 +7,40 @@ import sys
 import time
 
 SERVICES = ["himmelblaud.service", "himmelblaud-tasks.service"]
+HELD_UNITS = SERVICES + ["himmelblaud.socket", "himmelblaud-tasks.socket",
+                         "himmelblaud-broker.socket", "himmelblau-hsm-pin-init.service"]
+PREPARED_MARKER = Path("var/tmp/himmelblau-smoke-instance-marker")
 
 
 def command(*args, check=True, timeout=30):
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=check)
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=check)
+    except subprocess.CalledProcessError as error:
+        if args[0] == "systemctl":
+            print(error.stdout or "", error.stderr or "", file=sys.stderr, flush=True)
+        raise
+
+
+def hold_packaged_services():
+    # Package installation enables units. Clones must not start them before
+    # configuration: repeated unconfigured starts exhaust systemd start limits.
+    # Mask rather than disable so the package's enablement links remain intact.
+    command("systemctl", "mask", "--now", *HELD_UNITS, timeout=120)
+
+
+def check_held_units(root=Path("/")):
+    for unit in HELD_UNITS:
+        mask = root / "etc/systemd/system" / unit
+        if not mask.is_symlink() or mask.readlink() != Path("/dev/null"):
+            raise RuntimeError("Prepared image lacks boot-time mask for " + unit)
+
+
+def release_packaged_services(root=Path("/")):
+    # Standalone smoke still installs directly into the scenario guest.
+    if (root / PREPARED_MARKER).exists():
+        check_held_units(root)
+        command("systemctl", "unmask", *HELD_UNITS, timeout=120)
+        command("systemctl", "daemon-reload")
 
 
 def wait_for(predicate, seconds=120):
@@ -75,7 +105,7 @@ def check_fresh_prepared_guest(root=Path("/")):
                      "etc/pki/ca-trust/source/anchors/himmelblau-ci.crt"):
         if (root / relative).exists():
             raise RuntimeError("Prepared guest already contains authentication fixture state: " + relative)
-    with (root / "var/tmp/himmelblau-smoke-instance-marker").open("x") as marker:
+    with (root / PREPARED_MARKER).open("x") as marker:
         marker.write("Fresh isolated smoke guest\n")
 
 
@@ -85,11 +115,16 @@ def main():
             raise RuntimeError("PID 1 is not systemd")
         wait_for(lambda: command("systemctl", "is-system-running", check=False).stdout.strip() in ("running", "degraded"))
         if len(sys.argv) > 2 and sys.argv[2] == "prepared":
+            check_held_units()
             check_fresh_prepared_guest()
+    elif sys.argv[1] == "hold":
+        hold_packaged_services()
+        check_held_units()
     elif sys.argv[1] == "services":
         config = Path("/etc/himmelblau/himmelblau.conf")
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\ncn_name_mapping = false\n")
+        release_packaged_services()
         command("systemctl", "daemon-reload")
         command("systemctl", "start", *SERVICES, timeout=120)
         healthy()

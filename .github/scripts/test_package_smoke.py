@@ -177,7 +177,9 @@ class SmokeTests(unittest.TestCase):
                     auth_index = next(i for i, c in enumerate(calls) if '/smoke/auth_smoke_guest.py' in c and c[-1] == case)
                     self.assertIn('events.json', str(calls[auth_index + 1]))
                 self.assertIn('--include-volumes=false', commits[0])
-                self.assertLess(calls.index(installs[0]), calls.index(commits[0]))
+                hold = next(c for c in calls if '/smoke/package_smoke_guest.py' in c and c[-1] == 'hold')
+                self.assertLess(calls.index(installs[0]), calls.index(hold))
+                self.assertLess(calls.index(hold), calls.index(commits[0]))
                 self.assertEqual(calls[calls.index(commits[0]) - 1][:2], ('podman', 'stop'))
                 self.assertLess(calls.index(commits[0]), calls.index(services[0]))
                 self.assertLess(calls.index(commits[0]), calls.index(setups[0]))
@@ -237,6 +239,29 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual(sum(c[:3] == ('podman', 'rm', '--force') for c in calls), 2)
                 self.assertTrue((diagnostics / 'three/passed').exists())
                 self.assertFalse((diagnostics / 'two/passed').exists())
+
+    def test_prepared_service_masks_block_boot_until_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "var/tmp").mkdir(parents=True)
+            units = root / "etc/systemd/system"
+            units.mkdir(parents=True)
+            with patch.object(guest, "command") as command:
+                guest.hold_packaged_services()
+                command.assert_called_once_with("systemctl", "mask", "--now", *guest.HELD_UNITS, timeout=120)
+                command.reset_mock()
+                guest.release_packaged_services(root)
+                command.assert_not_called()
+                for unit in guest.HELD_UNITS:
+                    (units / unit).symlink_to("/dev/null")
+                guest.check_held_units(root)
+                guest.check_fresh_prepared_guest(root)
+                guest.release_packaged_services(root)
+                self.assertEqual(command.call_args_list[0].args, ("systemctl", "unmask", *guest.HELD_UNITS))
+                self.assertEqual(command.call_args_list[1].args, ("systemctl", "daemon-reload"))
+                (units / guest.HELD_UNITS[0]).unlink()
+                with self.assertRaisesRegex(RuntimeError, "lacks boot-time mask"):
+                    guest.check_held_units(root)
 
     def test_prepared_guest_rejects_reused_root_and_fixture_state(self):
         with tempfile.TemporaryDirectory() as tmp:

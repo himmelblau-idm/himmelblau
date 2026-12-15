@@ -11,7 +11,8 @@ their Ubuntu 24.04/Fedora 43 recipe with the requested image substituted in
 memory. No source packaging files are changed. Each job builds the daemon, NSS,
 PAM, broker and SSO candidate packages, plus the CI-only Mittelblau fixture, once.
 Each job installs the five packages once, with the native package manager in
-a normally booted systemd guest. It stops the guest and commits a local,
+a normally booted systemd guest. It temporarily masks the packaged daemon,
+task, socket and HSM initialization units before stopping the guest and committing a local,
 pre-probe filesystem image, excluding bind mounts. No authentication fixture,
 user lookup or login is executed before the snapshot. The basic service/NSS
 probe boots a fresh guest from that image with networking. Installed-stack
@@ -32,8 +33,9 @@ The sections below describe the basic probe. See
 authentication scenarios and fixture boundary.
 
 Rootful Podman boots real systemd as PID 1 using a privileged, disposable runner
-container with private cgroups and runtime tmpfs mounts. No service overrides
-are supplied. The probe uses software-backed keys without enrollment or login,
+container with private cgroups and runtime tmpfs mounts. The prepared image's temporary masks prevent premature starts with an empty configuration;
+installed-stack probes remove them after configuration, preserving package enablement.
+SDK-only guests retain the masks. No service definition overrides are supplied. The probe uses software-backed keys without enrollment or login,
 starts the daemon/tasks service, checks `aad-tool status` for `working!`, rejects
 automatic restarts, and exercises restart and stop/start. Before and after the
 lifecycle checks it runs this exact lookup through the installed NSS configuration:

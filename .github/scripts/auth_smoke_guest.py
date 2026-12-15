@@ -26,7 +26,7 @@ from collections import Counter
 _FIXTURE = json.loads(Path("/run/fake-entra/fixture.json").read_text())
 DOMAIN, GROUP, HOSTS, OID, TAP, TENANT, USER = (
     _FIXTURE[k] for k in ("domain", "group", "hosts", "oid", "tap", "tenant", "user"))
-from package_smoke_guest import command, wait_for, ready
+from package_smoke_guest import command, wait_for, ready, release_packaged_services
 from auth_smoke_assertions import (
     assert_authenticator_retry_witnesses, assert_authorization_callback, assert_factor_witnesses,
     assert_new_events, assert_pam_result, assert_rejection_witnesses, assert_startup_failure,
@@ -537,6 +537,7 @@ def main():
     Path('/etc/pam.d/' + service).write_text("auth required pam_himmelblau.so\naccount required pam_himmelblau.so\n")
     global PAM_SERVICE
     PAM_SERVICE = service
+    release_packaged_services()
     command("systemctl", "restart", "himmelblaud", "himmelblaud-tasks", timeout=120)
     wait_for(ready)
     if legacy_lifecycle:
