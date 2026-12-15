@@ -165,6 +165,9 @@ def prepare_runtime(target, artifacts, diagnostics, base_image, prepared_image):
         build_runtime(target, diagnostics, base_image, authentication=True)
         start_guest(name, base_image, artifacts)
         install_packages(target, name, packages)
+        # Persist temporary masks in the snapshot, so clones cannot start
+        # unconfigured daemons before their scenario is ready.
+        run("podman", "exec", name, "python3", "/smoke/package_smoke_guest.py", "hold", timeout=150)
         # Stop systemd and all services before committing; never snapshot a live
         # database. This occurs before the basic probe or any fixture setup,
         # account lookup, TLS fixture CA, or login. Bind mounts and volatile
