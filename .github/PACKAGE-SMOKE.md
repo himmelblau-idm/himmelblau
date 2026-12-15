@@ -14,10 +14,14 @@ Each job installs the five packages once, with the native package manager in
 a normally booted systemd guest. It stops the guest and commits a local,
 pre-probe filesystem image, excluding bind mounts. No authentication fixture,
 user lookup or login is executed before the snapshot. The basic service/NSS
-probe boots a fresh guest from that image with networking. All authentication
-scenarios boot independent, writable containers from the same local image with
-networking disabled from startup. Each prepared guest checks for prior fixture
-files and creates an exclusive writable-layer marker to reject reused roots.
+probe boots a fresh guest from that image with networking. Installed-stack
+authentication scenarios boot independent writable containers with networking
+disabled from startup. SDK-only scenarios share a separate disconnected guest:
+each case stops the previous backend, discards its fixture files, restores the
+original hosts file, generates a fresh PKI and backend, and runs a new client
+process with a disposable home/cache directory. A failed SDK case destroys the
+guest before the next case. Each newly started prepared guest checks for prior
+fixture files and creates an exclusive writable-layer marker to reject reused roots.
 The immutable starting layer retains only the native installation's initial
 state (including machine-local installation credentials), never scenario data.
 The per-job image is not exported, cached or shared across runs. The installed

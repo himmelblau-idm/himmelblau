@@ -16,6 +16,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import urllib.error
@@ -508,7 +509,12 @@ def main():
     os.environ["LC_ALL"] = "C"
     signal.alarm(600)
     if profile.get('driver') == 'sdk':
-        command('/packages/auth-client', '/run/fake-entra', scenario, timeout=300)
+        # No client process, home, temporary directory or cache is reused
+        # across protocol scenarios, including in the shared SDK guest.
+        with tempfile.TemporaryDirectory(prefix="himmelblau-sdk-") as home:
+            command("env", f"HOME={home}", f"XDG_CACHE_HOME={home}", f"XDG_CONFIG_HOME={home}",
+                    f"XDG_DATA_HOME={home}", f"XDG_STATE_HOME={home}", f"XDG_RUNTIME_DIR={home}", f"TMPDIR={home}",
+                    "/packages/auth-client", "/run/fake-entra", scenario, timeout=300)
         print(scenario + ': pinned-client protocol checks passed')
         return
     config = Path("/etc/himmelblau/himmelblau.conf")
