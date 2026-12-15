@@ -87,6 +87,8 @@ jobs:
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
+      # This job also received runner shutdowns during dependency checking.
+      CARGO_BUILD_JOBS: "2"
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -136,7 +138,7 @@ jobs:
       - name: "Fetch submodules"
         run: git submodule init && git submodule update
       - name: "Run clippy"
-        run: cargo clippy --all-features --all-targets
+        run: python3 .github/scripts/ci_resources.py -- cargo clippy --all-features --all-targets
         continue-on-error: false
 
   test:
