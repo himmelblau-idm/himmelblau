@@ -31,6 +31,62 @@ state (including machine-local installation credentials), never scenario data.
 The per-job image is not exported, cached or shared across runs. The installed
 packages, fixture binaries, and smoke scripts are the same for every scenario.
 
+## Build caches
+
+The workflow caches three kinds of build input separately:
+
+- BuildKit layers for the distro dependencies, Rust toolchain, and packaging
+  tools. These use a local BuildKit export stored in the Actions cache, separate
+  from the authenticated registry caches used by stable and nightly publishing.
+- Cargo registry and Git downloads, mounted at the same paths in both the
+  package builder and authentication-fixture builder.
+- Package and fixture release compilation directories. Their cache identity
+  includes the distro, architecture, actual builder image ID, and Rust compiler.
+
+Save keys rotate by run and attempt, with restore prefixes that retain the
+environment identity. Successful builds are saved before the long scenario
+suite. The builder checks for updated base images, and a changed image/compiler
+starts a new compilation cache. The first run fills these caches; a subsequent
+run with the same environment is needed to measure reuse.
+After saving, the workflow reclaims this job's temporary builder-cache storage
+and compilation/download directories. Only the copied packages/fixtures and
+diagnostics are needed for the scenario suite.
+
+Native package output directories, copied candidate packages, source inventory
+reports, and prepared/authenticated guest images are never restored from these
+caches. Pre-existing package candidates still fail validation. Configuration
+examples outside the release compilation directories are regenerated before
+packaging, even when Cargo considers the build scripts up to date. The source
+request inventory is regenerated in the fixture build container on every run.
+
+The standalone build command still works without caching. To use the same
+two-step builder flow on a disposable host, select separate cache directories:
+
+```sh
+python3 .github/scripts/package_smoke.py prepare-build ubuntu26.04 --builder-cache /tmp/smoke-buildkit
+python3 .github/scripts/package_smoke.py build ubuntu26.04 --authentication --reuse-builder --cargo-cache /tmp/smoke-cargo
+```
+
+`prepare-build --builder-cache` requires a Buildx builder with external-cache
+support; the workflow sets up the `docker-container` driver. Only download
+subdirectories are mounted under Cargo home, so restored downloads cannot hide
+the Rust and packaging executables installed in the builder image.
+
+## Timings
+
+Each command appends structured records to `smoke-diagnostics/timings.jsonl`
+and writes a phase summary to the job summary. Measurements separate builder
+preparation, package compilation, fixture compilation, candidate validation,
+runtime preparation, guest startup, fixture setup, scenario execution,
+diagnostics, and cleanup. Suite and scenario totals include their component
+phases; do not add them to the components. The summary also lists the slowest
+scenarios. Cache transfer time is visible in the separate restore/save steps.
+
+Execution remains sequential for the initial cache measurement. Both distros
+retain all installed-stack and SDK cases. Readiness checks poll every 250 ms
+with the existing success predicate and timeout; service-stability observation
+windows and authentication retry/backoff assertions remain unchanged.
+
 The sections below describe the basic probe. See
 [`tests/authentication/README.md`](../tests/authentication/README.md) for the
 authentication scenarios and fixture boundary.

@@ -1,6 +1,8 @@
 """Cheap smoke-tooling checks; no containers, root, network, or credentials."""
 
 import copy
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,6 +17,129 @@ from auth_smoke_assertions import assert_pam_result, assert_new_events
 
 
 class SmokeTests(unittest.TestCase):
+    def test_cached_build_shares_downloads_and_target_without_restoring_packages(self):
+        for target, (_, _, fmt) in smoke.TARGETS.items():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = root / "target" / ("debian" if fmt == "deb" else "generate-rpm")
+                release = root / "target/release"
+                release.mkdir(parents=True)
+                (release / "reusable-dependency").write_text("compiled dependency")
+                def run(*args, **kwargs):
+                    if args[:2] != ("docker", "run"):
+                        return
+                    if args[-1] == smoke.builder_image(target):
+                        output.mkdir()
+                        for name in smoke.AUTH_PACKAGES:
+                            (output / f"{name}.{fmt}").write_text("candidate from this build")
+                    elif args[-1] == "tests/blaud/build.py":
+                        fixture = root / "target/blaud/release"
+                        fixture.mkdir(parents=True)
+                        (fixture / "blaud").write_text("new fixture")
+                        (fixture / "auth-client").write_text("new client")
+                        (fixture.parent / "client-source-inventory.json").write_text("new inventory")
+                with patch.object(smoke, "ROOT", root), patch.object(smoke, "prepare_builder") as prepare, \
+                     patch.object(smoke, "run", side_effect=run) as commands, \
+                     patch.object(smoke.subprocess, "check_output", side_effect=lambda args, **kwargs: Path(args[-2] if fmt == "deb" else args[-1]).stem):
+                    smoke.build(target, root / "artifacts", True,
+                                reuse_builder=True, cargo_cache=root / "cargo")
+                prepare.assert_not_called()
+                builds = [c.args for c in commands.call_args_list if c.args[:2] == ("docker", "run")]
+                self.assertEqual(len(builds), 2)
+                expected = {f"{root}:/himmelblau", f"{root / 'target'}:/himmelblau/target",
+                            f"{root / 'cargo/registry'}:/root/.cargo/registry",
+                            f"{root / 'cargo/git'}:/root/.cargo/git"}
+                for command in builds:
+                    self.assertEqual({command[i + 1] for i, arg in enumerate(command) if arg == "-v"}, expected)
+                self.assertEqual((release / "reusable-dependency").read_text(), "compiled dependency")
+                self.assertEqual(len(list((root / "artifacts").glob(f"*.{fmt}"))), 5)
+                self.assertEqual((root / "artifacts/client-source-inventory.json").read_text(), "new inventory")
+                self.assertEqual(commands.call_args_list[-1].args[:3], ("docker", "image", "rm"))
+
+    def test_cache_does_not_bypass_stale_candidate_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "target/debian"
+            output.mkdir(parents=True)
+            (output / "old.deb").write_text("stale")
+            with patch.object(smoke, "ROOT", root), patch.object(smoke, "run") as run:
+                with self.assertRaisesRegex(ValueError, "pre-existing package"):
+                    smoke.build("ubuntu26.04", root / "artifacts", reuse_builder=True, cargo_cache=root / "cache")
+                run.assert_not_called()
+
+    def test_builder_cache_rotates_layers_and_identifies_actual_toolchain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            cache.mkdir()
+            (cache / "index.json").write_text("old manifest")
+            (cache / "unused-blob").write_text("old layer")
+            next_cache = root / "cache-new"
+            output = root / "outputs"
+            def run(*args, **kwargs):
+                if args[:3] == ("docker", "buildx", "build"):
+                    next_cache.mkdir()
+                    (next_cache / "index.json").write_text("new manifest")
+                    (next_cache / "current-blob").write_text("new layer")
+            with patch.object(smoke, "load_generator"), patch.object(smoke, "render_builder", return_value="FROM test\n"), \
+                 patch.object(smoke, "run", side_effect=run) as commands, \
+                 patch.object(smoke.subprocess, "check_output", side_effect=["rustc toolchain\n", "sha256:image\n"]), \
+                 patch.dict(smoke.os.environ, {"GITHUB_OUTPUT": str(output)}):
+                image = smoke.prepare_builder("fedora44", cache)
+            command = commands.call_args.args
+            self.assertIn(f"type=local,src={cache}", command)
+            self.assertIn(f"type=local,dest={next_cache},mode=max,ignore-error=true", command)
+            self.assertIn("--pull", command)
+            self.assertIn("--load", command)
+            self.assertEqual(image, "himmelblau-smoke-build-fedora44")
+            self.assertEqual((cache / "index.json").read_text(), "new manifest")
+            self.assertFalse((cache / "unused-blob").exists())
+            self.assertFalse(next_cache.exists())
+            expected = hashlib.sha256(b"fedora44\nlinux/amd64\nsha256:image\nrustc toolchain").hexdigest()
+            self.assertEqual(output.read_text(), f"cache-identity={expected}\n")
+
+    def test_builder_cache_miss_and_export_failure_keep_build_usable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "missing-cache"
+            with patch.object(smoke, "load_generator"), patch.object(smoke, "render_builder", return_value="FROM test\n"), \
+                 patch.object(smoke, "run") as commands, \
+                 patch.object(smoke.subprocess, "check_output", side_effect=["rustc toolchain", "sha256:image"]), \
+                 patch.dict(smoke.os.environ, {}, clear=True):
+                smoke.prepare_builder("ubuntu26.04", cache)
+            self.assertNotIn("--cache-from", commands.call_args.args)
+            self.assertFalse(cache.exists())
+
+    def test_timing_records_failures_and_writes_a_phase_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(smoke, "TIMING_FILE", root / "timings.jsonl"), \
+                 patch.object(smoke, "TIMING_RECORDS", []), \
+                 patch.object(smoke.time, "monotonic", side_effect=[10.0, 12.5]), \
+                 patch.dict(smoke.os.environ, {"GITHUB_STEP_SUMMARY": str(root / "summary")}):
+                with self.assertRaisesRegex(RuntimeError, "failed build"):
+                    with smoke.timed("package_build", target="fedora44"):
+                        raise RuntimeError("failed build")
+                smoke.timing_summary("build", "fedora44")
+            self.assertEqual(json.loads((root / "timings.jsonl").read_text()), {
+                "phase": "package_build", "target": "fedora44", "seconds": 2.5, "result": "failure",
+            })
+            self.assertIn("| package_build | 1 | 2.5 | 1 |", (root / "summary").read_text())
+
+    def test_cleanup_timeout_is_included_in_failed_scenario_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = self.suite_artifacts(root, "fedora44")
+            def run(*args, **kwargs):
+                if args[:3] == ("podman", "rm", "--force"):
+                    raise subprocess.TimeoutExpired(args, 60)
+            records = []
+            with patch.object(smoke, "TIMING_RECORDS", records), patch.object(smoke, "run", side_effect=run), \
+                 patch.object(smoke, "collect_diagnostics"):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    smoke.smoke("fedora44", artifacts, root / "case", prepared_image="prepared")
+            self.assertEqual(records[-1]["phase"], "scenario_total")
+            self.assertEqual(records[-1]["result"], "failure")
+
     def test_pam_failure_requires_authentication_denial(self):
         for result in (6, 7):
             assert_pam_result(result, False, False, False)
@@ -132,6 +257,27 @@ class SmokeTests(unittest.TestCase):
         self.assertNotIn('for scenario in', workflow)
         self.assertIn('Require every inventoried client request witness', workflow)
         self.assertFalse((smoke.ROOT / '.github/workflows/authentication-smoke.yml').exists())
+
+    def test_workflow_saves_only_build_caches_before_the_smoke_suite(self):
+        import re
+        workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
+        suite = workflow.index('name: Install packages once and run all isolated smoke scenarios')
+        for label in ('builder layers', 'Cargo downloads', 'release compilation'):
+            save = workflow.index('name: Save smoke ' + label)
+            self.assertLess(save, suite)
+        cleanup = workflow.index('name: Release saved compilation cache storage')
+        self.assertGreater(cleanup, workflow.index('name: Save smoke release compilation'))
+        self.assertLess(cleanup, suite)
+        self.assertIn('--builder "$SMOKE_BUILDER"', workflow)
+        self.assertIn('SMOKE_BUILDER: ${{ steps.buildx.outputs.name }}', workflow)
+        for path in ('target/debian', 'target/generate-rpm', 'smoke-artifacts', 'smoke-diagnostics'):
+            self.assertNotRegex(workflow, rf'(?m)^\s+{re.escape(path)}/?\s*$')
+        release = workflow.split('name: Restore smoke release compilation', 1)[1].split('name: Build candidate packages', 1)[0]
+        self.assertIn('target/release', release)
+        self.assertIn('target/blaud/release', release)
+        self.assertIn('${{ steps.builder.outputs.cache-identity }}', release)
+        self.assertIn('${{ github.run_id }}-${{ github.run_attempt }}', release)
+        self.assertNotIn('ghcr.io/', workflow)
 
     def suite_artifacts(self, root, target):
         artifacts = root / 'packages'

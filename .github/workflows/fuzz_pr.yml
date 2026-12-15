@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   fuzz_pr_setup:
     runs-on: ubuntu-latest
@@ -49,6 +53,7 @@ jobs:
       ASAN_OPTIONS: detect_leaks=0
       RUST_BACKTRACE: 1
       MAX_TIME: 300  # ~5 minutes/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/fuzz
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -67,29 +72,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm libpam0g-dev libudev-dev libssl-dev pkg-config tpm-udev libtss2-dev libcap-dev libdhash-dev libkrb5-dev libpcre2-dev libclang-dev autoconf gettext libdbus-1-dev libunistring-dev
       - name: Restore cargo cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          workload: fuzz-${{ matrix.target }}
+          profile: release-asan
+          target-dir: target/fuzz
 
       - name: Restore fuzz corpora cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            fuzz/corpus
-            fuzz/artifacts
-          key: fuzz-pr-corpus-${{ runner.os }}-${{ github.sha }}
+            fuzz/corpus/${{ matrix.target }}
+            fuzz/artifacts/${{ matrix.target }}
+          key: fuzz-pr-corpus-${{ runner.os }}-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
-            fuzz-pr-corpus-${{ runner.os }}-
-            fuzz-weekly-corpus-${{ runner.os }}-
+            fuzz-pr-corpus-${{ runner.os }}-${{ matrix.target }}-
+            fuzz-weekly-corpus-${{ runner.os }}-${{ matrix.target }}-
 
-      - name: Install cargo-fuzz
-        run: |
-          sfw rustup toolchain install stable --profile minimal
-          sfw cargo +stable install cargo-fuzz --version 0.13.1
+      - name: Install stable toolchain for cargo-fuzz
+        run: sfw rustup toolchain install stable --profile minimal
+
+      - name: Install cached cargo-fuzz
+        uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-fuzz
+          version: '0.13.1'
+          toolchain: stable
+          firewall: 'true'
 
       - name: Run ${{ matrix.target }} (ASan quick)
         run: |

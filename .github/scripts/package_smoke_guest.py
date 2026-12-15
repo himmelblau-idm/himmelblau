@@ -51,7 +51,7 @@ def wait_for(predicate, seconds=120):
                 return
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
-        time.sleep(2)
+        time.sleep(.25)
     raise RuntimeError("Timed out waiting for systemd/service readiness")
 
 
