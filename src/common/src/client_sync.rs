@@ -58,9 +58,8 @@ fn should_skip_daemon_call_for(
 
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
+#[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
-    #![allow(clippy::panic, clippy::unwrap_used)]
-
     use super::{should_skip_daemon_call_for, DaemonClientBlocking};
     use crate::unix_proto::{ClientRequest, ClientResponse, PamAuthResponse};
     use std::ffi::OsStr;
