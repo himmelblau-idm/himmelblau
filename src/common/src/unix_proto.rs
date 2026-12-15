@@ -387,6 +387,7 @@ fn test_clientrequest_as_safe_string() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_legacy_mfa_code_response_defaults_to_hidden_input() {
     let response: PamAuthResponse = serde_json::from_str(r#"{"MFACode":{"msg":"Code:"}}"#).unwrap();
 
@@ -404,6 +405,7 @@ fn test_legacy_mfa_code_response_defaults_to_hidden_input() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_password_response_preserves_prompt() {
     let response = PamAuthResponse::Password {
         prompt: Some("New password".to_string()),
@@ -425,6 +427,7 @@ fn test_password_response_preserves_prompt() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
     let response: PamAuthResponse =
         serde_json::from_str(r#"{"MFAPoll":{"msg":"Approve","polling_interval":5}}"#).unwrap();
@@ -445,6 +448,7 @@ fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_mfa_poll_response_preserves_push_hint_opt_out() {
     let response = PamAuthResponse::MFAPoll {
         enrollment: None,
@@ -471,6 +475,7 @@ fn test_mfa_poll_response_preserves_push_hint_opt_out() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_legacy_mfa_code_request_aliases_to_input() {
     let request: PamAuthRequest = serde_json::from_str(r#"{"MFACode":{"cred":"123456"}}"#).unwrap();
 
@@ -481,6 +486,7 @@ fn test_legacy_mfa_code_request_aliases_to_input() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn enrollment_round_trip_and_translation_preserve_redacted_material() {
     let response = PamAuthResponse::Input {
         msg: "Enter code".into(),

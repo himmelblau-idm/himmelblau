@@ -3720,6 +3720,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::expect_used)]
     fn donation_message_is_not_in_subcommand_help() {
         let command = HimmelblauUnixParser::command();
         let mut status = command

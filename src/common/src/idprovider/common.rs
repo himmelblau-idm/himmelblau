@@ -1522,6 +1522,7 @@ macro_rules! impl_setup_hello_totp_with_storage_key {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::{
         cache_refresh_token_with_loaded_hello_key, oidc_issuer_matches, sealed_refresh_token_or,

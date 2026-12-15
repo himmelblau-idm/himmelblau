@@ -343,6 +343,7 @@ impl HimmelblauBroker for Broker {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{validate_account_username, AccountReq, SsoCookieReq, TokenReq};
     use serde_json::json;
