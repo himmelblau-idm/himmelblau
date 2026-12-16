@@ -669,12 +669,16 @@ fn store_tgt(
                         if make_primary {
                             debug!("Switching primary credential cache to the stored ticket");
                             let mut collection = collection;
-                            collection.switch(&*cc).map_err(|e| {
-                                format!("Failed to switch primary credential cache: {:?}", e)
-                            })
-                        } else {
-                            Ok(())
+                            // The ticket is already stored at this point, so failing to
+                            // make it the primary cache does not fail the whole store.
+                            if let Err(e) = collection.switch(&*cc) {
+                                warn!(
+                                    ?e,
+                                    "Ticket stored, but switching the primary credential cache failed"
+                                );
+                            }
                         }
+                        Ok(())
                     })
             }),
             libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => {

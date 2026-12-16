@@ -1086,7 +1086,7 @@ in
       type = types.nullOr (types.enum [ "cloud" "ad" ]);
       default = "cloud";
       description = ''
-        Controls which Kerberos TGT is the primary (default) credential cache in the user's KEYRING:persistent collection when Cloud Kerberos Trust provides both a cloud TGT and an on-premises AD TGT. The choice is applied on every authentication, including unlock, and is enforced in both directions, so changing the option takes effect at the next authentication. The tasks daemon reads the option at startup, so himmelblaud-tasks must be restarted after changing it.
+        Controls which Kerberos TGT is the primary (default) credential cache in the user's KEYRING:persistent collection when Cloud Kerberos Trust provides both a cloud TGT and an on-premises AD TGT. The choice is applied only when an authentication retrieves and stores the selected TGT. An offline unlock stores no TGT and leaves the primary cache unchanged. If switching the primary cache fails, a warning is logged and the current primary cache is kept. A primary cache chosen manually with kswitch is therefore reset only when the selected TGT is stored and the switch succeeds. The tasks daemon reads the option at startup, so himmelblaud-tasks must be restarted after changing it.
         
         - cloud -- whenever the cloud TGT is stored, it is made the primary cache, as if kswitch had been run (default). Choose this for Azure Files and other services that authenticate against Entra ID.
         
