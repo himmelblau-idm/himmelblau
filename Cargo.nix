@@ -301,6 +301,11 @@ rec {
             path = "src/main.rs";
             requiredFeatures = [ ];
           }
+          {
+            name = "himmelblau-workspace-auth";
+            path = "src/bin/himmelblau-workspace-auth.rs";
+            requiredFeatures = [ "workspace-auth" ];
+          }
         ];
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/cli; };
         authors = [
@@ -381,7 +386,7 @@ rec {
         features = {
           "default" = [ "donation-messages" ];
         };
-        resolvedDefaultFeatures = [ "default" "donation-messages" ];
+        resolvedDefaultFeatures = [ "default" "donation-messages" "workspace-auth" ];
       };
       "adler2" = rec {
         crateName = "adler2";
@@ -2367,6 +2372,11 @@ rec {
           "David Mulder <dmulder@suse.com>"
         ];
         dependencies = [
+          {
+            name = "clap";
+            packageId = "clap";
+            features = [ "derive" "env" ];
+          }
           {
             name = "dbus";
             packageId = "dbus";
