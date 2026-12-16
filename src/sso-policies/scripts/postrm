@@ -8,6 +8,38 @@ set -e
 FIREFOX_EXTENSION_URL="https://github.com/siemens/linux-entra-sso/releases/download/v1.9.1/linux_entra_sso-1.9.1.xpi"
 THUNDERBIRD_EXTENSION_URL="https://github.com/siemens/linux-entra-sso/releases/download/v1.9.1/linux_entra_sso-1.9.1.thunderbird.xpi"
 
+# Browsers run as the user, so the policy file must stay world-readable even
+# when it was written through mktemp (0600) or under a restrictive umask.
+make_policy_readable() {
+    if [ -f "$1" ]; then
+        chmod 0644 "$1"
+    fi
+}
+
+# Rewrite a policy file with jq. The temporary file sits next to the policy
+# so the final mv is a rename on the same filesystem. If jq fails or
+# produces nothing (invalid or empty JSON), the policy is left unchanged.
+update_policy() {
+    UPDATE_FILE="$1"
+    shift
+    if ! UPDATE_TMP=$(mktemp "$UPDATE_FILE.XXXXXX"); then
+        echo "Warning: could not create a temporary file next to $UPDATE_FILE; left it unchanged" >&2
+        return 1
+    fi
+    # jq exits 0 with no output for an empty file; never replace with nothing
+    if ! jq "$@" "$UPDATE_FILE" > "$UPDATE_TMP" || [ ! -s "$UPDATE_TMP" ]; then
+        rm -f "$UPDATE_TMP"
+        echo "Warning: could not update $UPDATE_FILE (empty or invalid JSON); left it unchanged" >&2
+        return 1
+    fi
+    # The rename can fail too, for example when the policy is a bind mount
+    if ! mv "$UPDATE_TMP" "$UPDATE_FILE"; then
+        rm -f "$UPDATE_TMP"
+        echo "Warning: could not replace $UPDATE_FILE; left it unchanged" >&2
+        return 1
+    fi
+}
+
 # Function to remove a Mozilla extension from policies.json
 remove_mozilla_policy() {
     POLICY_FILE="$1"
@@ -16,23 +48,23 @@ remove_mozilla_policy() {
     if [ -f "$POLICY_FILE" ]; then
         if command -v jq >/dev/null 2>&1; then
             # Remove the extension URL from the Install array
-            TEMP_FILE=$(mktemp)
-            jq --arg url "$EXTENSION_URL" '
+            update_policy "$POLICY_FILE" --arg url "$EXTENSION_URL" '
                 if .policies.Extensions.Install then
                     .policies.Extensions.Install = [.policies.Extensions.Install[] | select(. != $url)]
                 else
                     .
                 end
-            ' "$POLICY_FILE" > "$TEMP_FILE" && mv "$TEMP_FILE" "$POLICY_FILE"
+            ' || return 0
+            make_policy_readable "$POLICY_FILE"
             echo "Removed Mozilla SSO extension from $POLICY_FILE"
 
             # If the Install array is now empty, clean up the structure
             if jq -e '.policies.Extensions.Install == []' "$POLICY_FILE" >/dev/null 2>&1; then
-                jq 'del(.policies.Extensions.Install)' "$POLICY_FILE" > "$TEMP_FILE" && mv "$TEMP_FILE" "$POLICY_FILE"
+                update_policy "$POLICY_FILE" 'del(.policies.Extensions.Install)' || return 0
             fi
             # If Extensions is now empty, clean it up
             if jq -e '.policies.Extensions == {}' "$POLICY_FILE" >/dev/null 2>&1; then
-                jq 'del(.policies.Extensions)' "$POLICY_FILE" > "$TEMP_FILE" && mv "$TEMP_FILE" "$POLICY_FILE"
+                update_policy "$POLICY_FILE" 'del(.policies.Extensions)' || return 0
             fi
             # If policies is now empty, remove the file
             if jq -e '.policies == {}' "$POLICY_FILE" >/dev/null 2>&1; then

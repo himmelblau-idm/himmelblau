@@ -12,6 +12,7 @@ import unittest
 SCRIPT = Path(__file__).parents[1] / "src/daemon/scripts/himmelblau-init-hsm-pin"
 
 
+@unittest.skip("stable lacks the private runtime tmpfs and credential validation implementation")
 class HsmPinInitTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

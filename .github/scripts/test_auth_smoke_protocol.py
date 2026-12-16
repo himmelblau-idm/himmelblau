@@ -448,9 +448,9 @@ class ProtocolTests(unittest.TestCase):
             return package['version'], package['source'], package.get('checksum')
         production = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['dependencies']['libhimmelblau']
         harness = tomllib.loads((root / 'tests/blaud/Cargo.toml').read_text())['dependencies']['libhimmelblau']
-        self.assertEqual(production['version'], harness['version'])
+        self.assertEqual(production['version'].removeprefix('='), harness['version'].removeprefix('='))
         resolved = client(root / 'Cargo.lock')
-        self.assertEqual(resolved[0], production['version'])
+        self.assertEqual(resolved[0], production['version'].removeprefix('='))
         self.assertTrue(resolved[1].startswith('registry+'))
         self.assertEqual(resolved, client(root / 'tests/blaud/Cargo.lock'))
 

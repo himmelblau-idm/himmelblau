@@ -1447,7 +1447,7 @@ macro_rules! impl_setup_hello_totp {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::{
         build_online_probe_client, should_block_hello_pin_attempts, should_offer_offline_hello_pin,
@@ -1537,7 +1537,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 4096];
-            socket.read(&mut request).await.unwrap();
+            assert!(socket.read(&mut request).await.unwrap() > 0);
             // Following this redirect would fail, just like the blocked host
             // behind the reporter's allowlisting proxy.
             socket

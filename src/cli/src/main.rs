@@ -2774,6 +2774,7 @@ async fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::{
         canonical, configure_pam_in, detect_pam_files, included_pam_files, insert_module_line,

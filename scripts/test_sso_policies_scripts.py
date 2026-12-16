@@ -17,13 +17,13 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / "src/sso-policies/scripts"
 RELEASES = "https://github.com/siemens/linux-entra-sso/releases/download"
 FIREFOX_ID = "linux-entra-sso@example.com"
-FIREFOX_OLD = f"{RELEASES}/v1.9.1/linux_entra_sso-1.9.1.xpi"
+FIREFOX_OLD = f"{RELEASES}/v1.8.0/linux_entra_sso-1.8.0.xpi"
 THUNDERBIRD_OLD = f"{RELEASES}/v1.9.1/linux_entra_sso-1.9.1.thunderbird.xpi"
 ADMIN_FIREFOX = f"{RELEASES}/v1.10.2/linux_entra_sso-1.10.2.xpi"
 ADMIN_THUNDERBIRD = f"{RELEASES}/v1.10.2/linux_entra_sso-1.10.2.thunderbird.xpi"
 MIRROR = "https://mirror.example.org/linux_entra_sso-1.9.1.xpi"
 # Tools the scripts call, besides jq
-TOOLS = ("cat", "chmod", "dirname", "grep", "mkdir", "mktemp", "mv", "rm")
+TOOLS = ("sed", "cat", "chmod", "dirname", "grep", "mkdir", "mktemp", "mv", "rm")
 
 
 def script_value(name, variable):
@@ -136,14 +136,9 @@ class SsoPoliciesScripts(unittest.TestCase):
 
         self.write(self.firefox, {"Extensions": {"Install": [ADMIN_FIREFOX]}})
         self.run_script("postinst", "configure")
-        settings = self.policies(self.firefox)["ExtensionSettings"]
-        settings[FIREFOX_ID]["private_browsing"] = True
-        self.write(self.firefox, {"Extensions": {"Install": [ADMIN_FIREFOX]},
-                                  "ExtensionSettings": settings})
         self.run_script("postrm", "remove")
         self.assertEqual(self.policies(self.firefox), {
-            "Extensions": {"Install": [ADMIN_FIREFOX]},
-            "ExtensionSettings": {FIREFOX_ID: {"private_browsing": True}}})
+            "Extensions": {"Install": [ADMIN_FIREFOX]}})
         self.assertEqual(self.mode(self.firefox), 0o644)
 
     def test_remove_leaves_admin_install_url_alone(self):

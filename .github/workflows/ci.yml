@@ -62,9 +62,8 @@ jobs:
       - name: Test SSO browser policy scripts
         if: ${{ !cancelled() }}
         run: python3 scripts/test_sso_policies_scripts.py -v
-      - name: Test SELinux home labeling helpers
-        if: ${{ !cancelled() }}
-        run: python3 scripts/test_selinux_home_labels.py -v
+      # test_selinux_home_labels.py requires a disposable enforcing Fedora VM,
+      # installed packages, and private mounts; it is not a runner unit test.
       - name: Test CI resource diagnostics
         if: ${{ !cancelled() }}
         run: python3 .github/scripts/test_ci_resources.py

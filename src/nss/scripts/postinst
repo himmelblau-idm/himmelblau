@@ -4,10 +4,23 @@ set -eu
 
 handle_nsswitch_conf() {
   conf=$1
-  sed -i '/^passwd:/ {/himmelblau/! s/$/ himmelblau/}' $conf
-  sed -i '/^group:/ {/himmelblau/! s/$/ himmelblau/}' $conf
-  sed -i '/^shadow:/ {/himmelblau/! s/$/ himmelblau/}' $conf
-  sed -i '/^initgroups:/ {/himmelblau/! s/$/ himmelblau/}' $conf
+  tmp=$(mktemp "${conf}.himmelblau.XXXXXX")
+  awk '
+    $1 == "passwd:" || $1 == "group:" || $1 == "shadow:" || $1 == "initgroups:" {
+      h = index($0, "#")
+      code = h ? substr($0, 1, h - 1) : $0
+      comment = h ? substr($0, h) : ""
+      n = split(code, fields, /[[:blank:]]+/)
+      for (i = 1; i <= n; i++) if (fields[i] == "himmelblau") { print; next }
+      sub(/[[:blank:]]+$/, "", code)
+      print code " himmelblau" (h ? " " comment : "")
+      next
+    }
+    { print }
+  ' "$conf" > "$tmp"
+  chmod --reference="$conf" "$tmp"
+  chown --reference="$conf" "$tmp"
+  mv "$tmp" "$conf"
 }
 
 etc_nsswitch_conf="/etc/nsswitch.conf"
