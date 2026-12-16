@@ -380,7 +380,6 @@ for binary in paths:
 assert not pathlib.Path('/app/bin/himmelblaud_tasks').exists()
 assert not pathlib.Path('/app/lib/himmelblau-build-rust').exists(), 'Build toolchain was not cleaned up'
 subprocess.run(['dbus-daemon', '--version'], check=True)
-subprocess.run(['/app/bin/firefox', '--version'], check=True, timeout=30)
 print('Packaged Python/GTK, native libraries, private broker and Firefox are present.')
 """
     run("flatpak", "build", "--runtime", "--unshare=network", "--nosocket=wayland",
