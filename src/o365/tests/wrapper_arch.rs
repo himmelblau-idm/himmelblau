@@ -16,12 +16,15 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-//! Architecture selection tests for the teams-for-linux AppImage wrapper.
+//! Release selection and launch tests for the teams-for-linux AppImage wrapper.
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const VERSION: &str = "2.35.0";
+const RELEASES: &str = "https://github.com/IsmaelMartinez/teams-for-linux/releases/download";
 
 struct Harness {
     dir: PathBuf,
@@ -66,9 +69,10 @@ elif [[ -n "$out" ]]; then
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" > "$APP_LOG"' > "$out"
 else
   printf 'GET %s\n' "$url" >> '@CALLS@'
-  printf 'version: 2.6.19\n'
+  printf 'version: @VERSION@\n'
 fi
 "#
+        .replace("@VERSION@", VERSION)
         .replace("@CALLS@", &dir.join("calls.log").display().to_string());
         write_executable(&dir.join("curl"), &curl);
 
@@ -139,30 +143,55 @@ fn x86_64_uses_unsuffixed_assets() {
     let h = Harness::new("x86");
     let calls = h.run("x86_64");
 
-    assert!(calls.contains("teams-for-linux-2.6.19.AppImage"));
+    assert!(calls.contains(&format!("teams-for-linux-{VERSION}.AppImage")));
     assert!(calls.contains("latest-linux.yml"));
     assert!(!calls.contains("arm64"));
-    assert_eq!(h.linked_asset(), "Teams-for-Linux-2.6.19.AppImage");
+    assert_eq!(
+        h.linked_asset(),
+        format!("Teams-for-Linux-{VERSION}.AppImage")
+    );
+}
+
+#[test]
+fn upgrades_previous_pin_and_enables_intune_sso() {
+    let h = Harness::new("upgrade");
+    h.install_cached("Teams-for-Linux-2.6.19.AppImage");
+    h.run("x86_64");
+
+    assert_eq!(
+        h.linked_asset(),
+        format!("Teams-for-Linux-{VERSION}.AppImage")
+    );
+    let args = fs::read_to_string(h.dir.join("app.log")).expect("read AppImage arguments");
+    assert!(args.lines().any(|arg| arg == "--auth.intune.enabled=true"));
+    assert!(!args.contains("--ssoInTuneEnabled"));
 }
 
 #[test]
 fn arm64_replaces_same_version_x86_64_cache() {
     let h = Harness::new("arm64-migrate");
-    h.install_cached("Teams-for-Linux-2.6.19.AppImage");
+    h.install_cached(&format!("Teams-for-Linux-{VERSION}.AppImage"));
     let calls = h.run("aarch64");
 
-    assert!(calls.contains("DOWNLOAD https://github.com/IsmaelMartinez/teams-for-linux/releases/download/v2.6.19/teams-for-linux-2.6.19-arm64.AppImage"));
-    assert!(calls.contains("GET https://github.com/IsmaelMartinez/teams-for-linux/releases/download/v2.6.19/latest-linux-arm64.yml"));
-    assert_eq!(h.linked_asset(), "Teams-for-Linux-2.6.19-arm64.AppImage");
+    assert!(calls.contains(&format!(
+        "DOWNLOAD {RELEASES}/v{VERSION}/teams-for-linux-{VERSION}-arm64.AppImage"
+    )));
+    assert!(calls.contains(&format!("GET {RELEASES}/v{VERSION}/latest-linux-arm64.yml")));
+    assert_eq!(
+        h.linked_asset(),
+        format!("Teams-for-Linux-{VERSION}-arm64.AppImage")
+    );
 }
 
 #[test]
 fn matching_arm64_cache_is_not_downloaded_again() {
     let h = Harness::new("arm64-current");
-    h.install_cached("Teams-for-Linux-2.6.19-arm64.AppImage");
+    h.install_cached(&format!("Teams-for-Linux-{VERSION}-arm64.AppImage"));
     let calls = h.run("arm64");
 
-    assert!(calls.contains("HEAD https://github.com/IsmaelMartinez/teams-for-linux/releases/download/v2.6.19/teams-for-linux-2.6.19-arm64.AppImage"));
+    assert!(calls.contains(&format!(
+        "HEAD {RELEASES}/v{VERSION}/teams-for-linux-{VERSION}-arm64.AppImage"
+    )));
     assert!(!calls.contains("DOWNLOAD"));
     assert!(!calls.contains("GET "));
 }

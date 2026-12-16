@@ -9,7 +9,7 @@ set -Eeuo pipefail
 
 ########## configurable bits (edit in-place) ##########
 GITHUB_REPO="IsmaelMartinez/teams-for-linux"
-PINNED_VERSION="2.6.19"
+PINNED_VERSION="2.35.0"
 SYSTEM_INSTALL_DIR="/opt/teams-for-linux"
 : "${TEAMSL_APP_DIR:=}"
 : "${GITHUB_TOKEN:=}"
@@ -254,7 +254,7 @@ maybe_update_then_run() {
   fi
 
   if [[ -x "$app" ]]; then
-    exec "$app" --ssoInTuneEnabled=true "${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}"
+    exec "$app" --auth.intune.enabled=true "${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}"
   else
     die "No cached AppImage found at $app and update attempt failed."
   fi
