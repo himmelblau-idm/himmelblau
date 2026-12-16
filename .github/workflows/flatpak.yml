@@ -39,7 +39,8 @@ jobs:
       - name: Install Flatpak build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y flatpak flatpak-builder
+          sudo apt-get install --no-install-recommends -y flatpak flatpak-builder librsvg2-common
+          # AppStream composes the SVG app icon using the host GdkPixbuf loader.
           # GitHub's disposable Ubuntu 24.04 runners require this for nested
           # bubblewrap sandboxes, as does Flatpak's own CI. Local make targets
           # never change the host's security settings.

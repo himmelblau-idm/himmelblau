@@ -13,7 +13,9 @@ helper. The tasks daemon and Intune enrollment/policy execution are excluded.
 ## Build and try it
 
 Install your distribution's `git`, `make`, Python 3.11 or newer, `flatpak`, and
-`flatpak-builder` packages on the build machine. Rust and GTK development
+`flatpak-builder` packages on the build machine. AppStream also needs the host's
+SVG image loader to compose the application icon (`librsvg2-common` on Debian
+and Ubuntu, especially when installing with `--no-install-recommends`). Rust and GTK development
 packages on the host are unnecessary: compilation runs in the Flatpak SDK.
 The SDK's `rust-stable` extension supplies Cargo for downloading and vendoring
 dependencies. Application compilation uses the official Rust **1.99.0**
