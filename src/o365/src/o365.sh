@@ -3,7 +3,7 @@
 # - If update detection fails for ANY reason, it just tries to run the currently cached AppImage.
 # - On first run (no cached AppImage), it attempts a download; if that fails, you'll see an error.
 # - With --profile=<slug>, map to teams-for-linux's supported flags:
-#     --user-data-dir=<abs path> and --class=<name> so multiple apps can run at once.
+#     --user-data-dir=<abs path> and --window.class=<name> (formerly --class).
 
 set -Eeuo pipefail
 
@@ -18,6 +18,7 @@ SYSTEM_INSTALL_DIR="/opt/teams-for-linux"
 
 APP_BASENAME="Teams-for-Linux"
 readonly NESTED_INTUNE_SINCE="2.7.2"
+readonly NESTED_LAUNCH_OPTIONS_SINCE="2.29.0"
 CURL_BIN="${CURL_BIN:-curl}"
 SHA512SUM_BIN="${SHA512SUM_BIN:-sha512sum}"
 
@@ -102,12 +103,34 @@ need_update() {
   [[ "$(basename "$(readlink -f "$app")")" != "$expected" ]]
 }
 
-needs_legacy_intune_flag() {
-  local name="${1##*/}"
+appimage_older_than() {
+  local name="${1##*/}" version="$2"
   [[ "$name" =~ ^"$APP_BASENAME"-([0-9]+\.[0-9]+\.[0-9]+)(-arm64)?\.AppImage$ ]] || return 1
 
   # With -u, sort -C requires strictly increasing versions.
-  printf '%s\n' "${BASH_REMATCH[1]}" "$NESTED_INTUNE_SINCE" | sort -V -C -u
+  printf '%s\n' "${BASH_REMATCH[1]}" "$version" | sort -V -C -u
+}
+
+# Desktop entries and the URL handler use the same o365 interface for all versions.
+# Teams honors nested CLI options from 2.29.0 and drops the flat names in 2.36.0.
+use_nested_launch_options() {
+  local -n args="$1"
+  local i key replacement
+  for i in "${!args[@]}"; do
+    key="${args[i]%%=*}"
+    case "$key" in
+      --appIcon)           replacement=--tray.icon ;;
+      --appTitle)          replacement=--app.title ;;
+      --class)             replacement=--window.class ;;
+      --closeAppOnCross)   replacement=--window.closeOnCross ;;
+      --defaultURLHandler) replacement=--urlHandling.defaultHandler ;;
+      --trayIconEnabled)   replacement=--tray.enabled ;;
+      --url)               replacement=--app.url ;;
+      --) break ;;
+      *) continue ;;
+    esac
+    args[i]="$replacement${args[i]#"$key"}"
+  done
 }
 
 download_and_switch() {
@@ -266,11 +289,14 @@ maybe_update_then_run() {
   if ! target="$(readlink -f -- "$app")" || [[ ! -x "$target" ]]; then
     die "No cached AppImage found at $app and update attempt failed."
   fi
-  # Keep the legacy flag while a failed or skipped update can launch a cached pre-2.7.2 AppImage.
-  if needs_legacy_intune_flag "$target"; then
+  # A failed or skipped update can leave us running an older cached AppImage.
+  local -a launch_args=("${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}")
+  if ! appimage_older_than "$target" "$NESTED_LAUNCH_OPTIONS_SINCE"; then
+    use_nested_launch_options launch_args
+  elif appimage_older_than "$target" "$NESTED_INTUNE_SINCE"; then
     intune_arg="--ssoInTuneEnabled=true"
   fi
-  exec "$target" "$intune_arg" "${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}"
+  exec "$target" "$intune_arg" "${launch_args[@]}"
 }
 
 main() {

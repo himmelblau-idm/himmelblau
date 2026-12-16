@@ -94,8 +94,13 @@ fi
     }
 
     fn run(&self, arch: &str) -> String {
+        self.run_with_args(arch, &[])
+    }
+
+    fn run_with_args(&self, arch: &str, args: &[&str]) -> String {
         let out = Command::new("bash")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/o365.sh"))
+            .args(args)
             .env("TEST_MACHINE_ARCH", arch)
             .env("TEAMSL_APP_DIR", &self.cache)
             .env("HOME", self.dir.join("home"))
@@ -119,8 +124,12 @@ fi
         fs::read_to_string(self.dir.join("calls.log")).expect("read curl calls")
     }
 
+    fn app_args(&self) -> String {
+        fs::read_to_string(self.dir.join("app.log")).expect("read AppImage arguments")
+    }
+
     fn assert_intune_arg(&self, expected: &str) {
-        let args = fs::read_to_string(self.dir.join("app.log")).expect("read AppImage arguments");
+        let args = self.app_args();
         let flags: Vec<_> = args
             .lines()
             .filter(|arg| {
@@ -210,6 +219,58 @@ fn busy_updater_selects_intune_flag_by_cached_version() {
 
         assert!(h.run("aarch64").is_empty());
         h.assert_intune_arg(expected);
+    }
+}
+
+#[test]
+fn desktop_options_follow_the_cached_appimage_version() {
+    let flat = [
+        "--url=https://teams.microsoft.com/?debug=false",
+        "--appIcon=/usr/share/icons/hicolor/256x256/apps/o365-teams.png",
+        "--appTitle=Microsoft Teams",
+        "--closeAppOnCross=false",
+        "--trayIconEnabled=true",
+        "--defaultURLHandler",
+        "/usr/bin/o365-url-handler",
+        "--",
+        "--url=literal",
+    ];
+    let nested = [
+        "--app.url=https://teams.microsoft.com/?debug=false",
+        "--tray.icon=/usr/share/icons/hicolor/256x256/apps/o365-teams.png",
+        "--app.title=Microsoft Teams",
+        "--window.closeOnCross=false",
+        "--tray.enabled=true",
+        "--urlHandling.defaultHandler",
+        "/usr/bin/o365-url-handler",
+        "--",
+        "--url=literal",
+    ];
+    let mut shortcut = vec!["--profile=Teams"];
+    shortcut.extend(flat);
+
+    for (version, class, expected) in [
+        ("2.6.19", "--class=o365-Teams", flat),
+        ("2.28.0", "--class=o365-Teams", flat),
+        ("2.29.0", "--window.class=o365-Teams", nested),
+        (VERSION, "--window.class=o365-Teams", nested),
+    ] {
+        let h = Harness::new("desktop-options");
+        h.install_cached(&format!("Teams-for-Linux-{version}.AppImage"));
+        fs::write(h.cache.join("fail-head"), "").expect("simulate failed HEAD");
+        h.run_with_args("x86_64", &shortcut);
+
+        let log = h.app_args();
+        let args: Vec<_> = log.lines().collect();
+        let classes: Vec<_> = log
+            .lines()
+            .filter(|arg| arg.starts_with("--class=") || arg.starts_with("--window.class="))
+            .collect();
+        assert_eq!(classes, [class], "window class for {version}");
+        assert!(
+            args.ends_with(&expected),
+            "arguments for {version}: {args:?}"
+        );
     }
 }
 
