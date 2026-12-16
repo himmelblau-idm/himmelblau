@@ -92,8 +92,12 @@ def host():
                         '--env=SSL_CERT_FILE=' + str(pki / 'ca.pem'),
                         APP_ID, str(Path(__file__).resolve()), '--inside'], check=True, timeout=120)
         requests = [json.loads(line) for line in (pki / 'requests.jsonl').read_text().splitlines()]
-        assert any(row['path'].endswith('/.well-known/openid-configuration')
-                   and row['status'] == 200 for row in requests), 'no successful discovery request'
+        # The daemon's startup Status probe discovers the federation provider
+        # and checks the authority root; OIDC discovery is deferred until auth.
+        assert any(row['path'].lower() == '/odc/v2.1/federationprovider'
+                   and row['status'] == 200 for row in requests), 'no successful tenant discovery request'
+        assert any(row['path'] == '/' and row['status'] == 200
+                   for row in requests), 'no successful authority probe'
     finally:
         if server is not None:
             subprocess.run(['sudo', '-n', 'kill', '-TERM', '--', '-' + str(server.pid)], check=False)
