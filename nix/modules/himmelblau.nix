@@ -286,7 +286,7 @@ in
             "ntpd.service"
             "network-online.target"
           ] ++ lib.optional config.security.tpm2.enable "tpm2-udev-trigger.service";
-          after = lib.optional config.security.tpm2.enable "tpm2-udev-trigger.service";
+          after = [ "nscd.service" ] ++ lib.optional config.security.tpm2.enable "tpm2-udev-trigger.service";
           before = [ "accounts-daemon.service" ];
           wantedBy = [
             "multi-user.target"

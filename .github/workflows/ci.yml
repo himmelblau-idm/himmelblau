@@ -227,7 +227,7 @@ jobs:
         continue-on-error: false
       - name: "Test time compatibility overrides"
         run: |
-          python3 .github/scripts/ci_resources.py -- cargo test -p humantime@2.2.0
+          # humantime is absent from stable's active Linux dependency graph.
           python3 .github/scripts/ci_resources.py -- cargo test -p chrono@0.4.45 --features chrono/serde
         continue-on-error: false
       - name: "Test aad-tool without donation messages"
@@ -262,6 +262,7 @@ jobs:
             echo "::error::Test and its native-link checks did not succeed ($TEST_RESULT)." >&2
             exit 1
           fi
+
 
   license:
     name: License
