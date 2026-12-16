@@ -357,7 +357,7 @@ def render_manifest(source: Path, vendor: Path, state: Path, lock: dict,
 
 def smoke(build_dir: Path) -> None:
     # Use the runtime, not the SDK, so missing runtime dependencies are detected.
-    check = """import pathlib, subprocess
+    check = """import os, pathlib, subprocess
 import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk
@@ -369,12 +369,18 @@ paths = ['/app/bin/' + name for name in (
 paths += ['/app/lib/firefox/firefox', '/app/lib/firefox/libxul.so']
 for binary in paths:
     assert pathlib.Path(binary).is_file(), binary
-    result = subprocess.run(['ldd', binary], text=True, capture_output=True)
+    environment = dict(os.environ)
+    if binary.startswith('/app/lib/firefox/'):
+        # Mozilla's launcher loads its private libraries beside libxul. ldd
+        # inspects libxul directly and otherwise selects the runtime's NSS.
+        environment['LD_LIBRARY_PATH'] = '/app/lib/firefox:' + environment.get('LD_LIBRARY_PATH', '')
+    result = subprocess.run(['ldd', binary], text=True, capture_output=True, env=environment)
     assert result.returncode == 0, result.stderr or result.stdout
     assert 'not found' not in result.stdout, result.stdout
 assert not pathlib.Path('/app/bin/himmelblaud_tasks').exists()
 assert not pathlib.Path('/app/lib/himmelblau-build-rust').exists(), 'Build toolchain was not cleaned up'
 subprocess.run(['dbus-daemon', '--version'], check=True)
+subprocess.run(['/app/bin/firefox', '--version'], check=True, timeout=30)
 print('Packaged Python/GTK, native libraries, private broker and Firefox are present.')
 """
     run("flatpak", "build", "--runtime", "--unshare=network", "--nosocket=wayland",
