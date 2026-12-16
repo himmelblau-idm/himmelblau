@@ -190,6 +190,35 @@ impl IdProviderProxy {
 
         Ok(proxy)
     }
+    /// Run the device-only operation directly in the provisioning CLI process.
+    pub async fn enroll_device_with_password<D: KeyStoreTxn + Send>(
+        &self,
+        account: &str,
+        password: &himmelblau::DeviceEnrollmentPassword,
+        keystore: &mut D,
+        tpm: &mut tpm::provider::BoxedDynTpm,
+        machine_key: &tpm::structures::StorageKey,
+        ownership: (u32, u32),
+    ) -> Result<uuid::Uuid, String> {
+        match self.provider.as_ref() {
+            Providers::Himmelblau(provider) => {
+                provider
+                    .enroll_device_with_password(
+                        account,
+                        password,
+                        keystore,
+                        tpm,
+                        machine_key,
+                        ownership,
+                    )
+                    .await
+            }
+            Providers::Oidc(_) => {
+                Err("Device enrollment requires a Microsoft Entra provider".into())
+            }
+        }
+    }
+
     async fn find_provider(&self, domain: Option<&str>) -> Result<&Providers, IdpError> {
         let provider = self.provider.as_ref();
         let found = match (domain, provider) {
