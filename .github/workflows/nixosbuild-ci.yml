@@ -29,5 +29,13 @@ jobs:
           extra_nix_config: experimental-features = nix-command flakes
 
       - uses: DeterminateSystems/magic-nix-cache-action@908b263ff629f4cc17666315b7fd3ec127c6244d
+      - name: Check NixOS service definitions
+        run: |
+          command -v nix-instantiate
+          NIX_PATH="nixpkgs=$(nix eval --impure --raw --expr '(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath')"
+          export NIX_PATH
+          python3 -B scripts/test_nixos_services.py -v
       - run: nix flake check
+        if: ${{ !cancelled() }}
       - run: nix build .#daemon .#sso .#broker .#pam .#nss .#aad-tool .#o365 2>&1
+        if: ${{ !cancelled() }}

@@ -1,4 +1,3 @@
-from unittest import mock
 import tempfile
 import subprocess
 import re

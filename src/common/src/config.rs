@@ -1885,10 +1885,7 @@ mod tests {
 
         // Test fallback default (false) when config is missing
         let config_empty = create_empty_config();
-        assert_eq!(
-            config_empty.get_enable_experimental_passwordless_fido(),
-            false
-        );
+        assert!(!config_empty.get_enable_experimental_passwordless_fido());
     }
 
     #[test]

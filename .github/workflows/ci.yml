@@ -30,6 +30,62 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  stable-tooling:
+    name: Stable packaging and service regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tooling dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+      - name: Test package generators and daemon packaging
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest -v scripts/test_gen_dockerfiles.py scripts/test_daemon_packaging.py
+      - name: Test daemon post-install compatibility
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_daemon_postinst.py -v
+      - name: Test HSM credential initialization
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_hsm_pin_init.py -v
+      - name: Test generated systemd units and FD-store policies
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_systemd_fdstore.py -v
+      - name: Test SSO browser policy scripts
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_sso_policies_scripts.py -v
+      - name: Test SELinux home labeling helpers
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_selinux_home_labels.py -v
+      - name: Test CI resource diagnostics
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/test_ci_resources.py
+      - name: Test release automation
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/test_release_automation.py
+
+  nss-helper:
+    name: NSS helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test stable NSS maintainer scripts
+        run: python3 -B scripts/test_nss_scripts.py -v
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
