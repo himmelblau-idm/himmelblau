@@ -23,8 +23,6 @@ on:
       - stable-4.x
 
 env:
-  SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: "sccache"
   HIMMELBLAU_ALLOW_MISSING_SELINUX: "1"
 
 concurrency:
@@ -32,64 +30,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    needs: dependency-firewall
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
-        with:
-          egress-policy: audit
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.10.0"
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update && \
-          sudo apt-get install -y \
-            libpam0g-dev \
-            libudev-dev \
-            libssl-dev \
-            pkg-config \
-            tpm-udev \
-            libtss2-dev \
-            libcap-dev \
-            libdhash-dev \
-            libkrb5-dev \
-            libpcre2-dev \
-            libclang-dev \
-            autoconf \
-            gettext \
-            libdbus-1-dev \
-            libunistring-dev \
-            libgirepository1.0-dev \
-            libcairo2-dev \
-            libgdk-pixbuf-2.0-dev \
-            libsoup-3.0-dev \
-            libpango1.0-dev \
-            libatk1.0-dev \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev
-      - name: "Fetch submodules"
-        run: git submodule init && git submodule update
-      - name: "Run build"
-        run: cargo build --all-features --all-targets
-        continue-on-error: false
-
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -103,20 +43,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@5d458579430fc14a04a08a1e7d3694f545e91ce6 # stable
         with:
           components: rustfmt
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.10.0"
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
       - name: "Run cargo fmt"
         run: cargo fmt --all -- --check
         continue-on-error: false
@@ -124,7 +50,12 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    needs: build
+    needs: dependency-firewall
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: "sccache"
+      # Concurrent clippy-driver processes exhausted runner memory (oom_kill=1).
+      CARGO_BUILD_JOBS: "1"
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -132,23 +63,18 @@ jobs:
           egress-policy: audit
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@5d458579430fc14a04a08a1e7d3694f545e91ce6 # stable
+        with:
+          components: clippy
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.10.0"
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Cargo downloads and clippy outputs
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-      - uses: dtolnay/rust-toolchain@5d458579430fc14a04a08a1e7d3694f545e91ce6 # stable
-        with:
-          components: clippy
+          workload: clippy
+          profile: dev-check
       - name: Install dependencies
         run: |
           sudo apt-get update && \
@@ -179,13 +105,20 @@ jobs:
       - name: "Fetch submodules"
         run: git submodule init && git submodule update
       - name: "Run clippy"
-        run: cargo clippy --all-features
+        # Report failures from independent targets in the same run.
+        run: python3 .github/scripts/ci_resources.py -- cargo clippy --all-features --all-targets --keep-going
         continue-on-error: false
 
   test:
     name: Test
     runs-on: ubuntu-latest
     needs: dependency-firewall
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: "sccache"
+      # Two large rustc processes exhausted runner RAM and swap (oom_kill=1).
+      # Serialize compilation; test execution keeps its normal concurrency.
+      CARGO_BUILD_JOBS: "1"
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -193,20 +126,16 @@ jobs:
           egress-policy: audit
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@5d458579430fc14a04a08a1e7d3694f545e91ce6 # stable
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.10.0"
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Cargo downloads and test outputs
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          workload: test
+          profile: dev-test
       - name: Install dependencies
         run: |
           sudo apt-get update && \
@@ -235,15 +164,49 @@ jobs:
             libatk1.0-dev \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev
+      - name: "Fetch submodules"
+        run: git submodule init && git submodule update
       - name: "Run tests"
-        run: cargo test
+        run: |
+          python3 .github/scripts/ci_resources.py -- cargo test
+        continue-on-error: false
+      - name: "Test time compatibility overrides"
+        run: |
+          python3 .github/scripts/ci_resources.py -- cargo test -p humantime@2.2.0
+          python3 .github/scripts/ci_resources.py -- cargo test -p chrono@0.4.45 --features chrono/serde
         continue-on-error: false
       - name: "Test aad-tool without donation messages"
-        run: cargo test -p aad-tool --no-default-features
+        run: python3 .github/scripts/ci_resources.py -- cargo test -p aad-tool --no-default-features
         continue-on-error: false
+      # Keep Build's exact native-link coverage (including test=false fuzz
+      # binaries, cdylibs, and daemon/console) on every CI branch. Clippy and
+      # release smoke packages alone do not cover this. Reuse this job's
+      # dependency builds and runner instead of a separate Build job.
+      - name: "Link all features and targets"
+        run: python3 .github/scripts/ci_resources.py -- cargo build --all-features --all-targets
       - name: "Check translations"
         run: scripts/i18n-check
         continue-on-error: false
+
+  # Existing branch rules require a check named Build. Native linking now runs
+  # in Test and reuses its compiled dependencies; this job only preserves that
+  # required status and must fail if Test failed or was skipped upstream.
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: test
+    if: ${{ !cancelled() }}
+    timeout-minutes: 2
+    steps:
+      - name: Require the tests and native-link checks
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        shell: bash
+        run: |
+          if [ "$TEST_RESULT" != success ]; then
+            echo "::error::Test and its native-link checks did not succeed ($TEST_RESULT)." >&2
+            exit 1
+          fi
 
   license:
     name: License
@@ -256,25 +219,18 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Optional but consistent with your other jobs (helps compile cargo-deny faster)
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - uses: dtolnay/rust-toolchain@5d458579430fc14a04a08a1e7d3694f545e91ce6 # stable
+      - name: Cache Cargo downloads
+        uses: ./.github/actions/cargo-cache
         with:
-          version: "v0.10.0"
-
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          workload: license
+          cache-target: 'false'
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-deny
+          version: '0.22.3'
 
       - name: Run cargo-deny (licenses)
         run: cargo deny --all-features check licenses
@@ -282,9 +238,6 @@ jobs:
   vet:
     name: Vet Dependencies
     runs-on: ubuntu-latest
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -293,17 +246,27 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@5d458579430fc14a04a08a1e7d3694f545e91ce6 # stable
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Cargo downloads
+        uses: ./.github/actions/cargo-cache
         with:
-          version: "v0.10.0"
+          workload: vet
+          cache-target: 'false'
       - name: Install cargo-vet
-        run: cargo install --git https://github.com/mozilla/cargo-vet cargo-vet
+        uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-vet
+          git: https://github.com/mozilla/cargo-vet
+          # Same source used by the successful baseline, including its locked-suggestion fix.
+          rev: 540fa98fcd22e9a4b5af77fc8be75ddaa4408145
       - name: Vet
         run: cargo vet --locked
 
   machete:
     name: Unused Dependencies
     runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: "sccache"
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -319,22 +282,23 @@ jobs:
         with:
           version: "v0.10.0"
 
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache Cargo downloads and machete outputs
+        uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          workload: machete
+          profile: dev-udeps
 
       - name: Install cargo-machete
-        run: cargo install cargo-machete --locked
+        uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-machete
+          version: '0.10.1'
 
       - name: Install cargo-udeps
-        run: cargo install cargo-udeps --locked
+        uses: ./.github/actions/cargo-tool
+        with:
+          tool: cargo-udeps
+          version: '0.1.61'
 
       - name: Check for unused dependencies
         run: cargo machete --with-metadata

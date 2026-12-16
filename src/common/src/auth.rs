@@ -1651,6 +1651,7 @@ pub async fn authenticate_async(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::fs;

@@ -335,6 +335,7 @@ impl HimmelblauBroker for Broker {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::SsoCookieReq;
     use serde_json::json;

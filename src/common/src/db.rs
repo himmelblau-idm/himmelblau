@@ -1356,6 +1356,7 @@ impl DbReadTxn<'_> {
 pub(crate) struct TestDbFile(pub(crate) String);
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 impl TestDbFile {
     pub(crate) fn new() -> Self {
         let path =
@@ -1378,6 +1379,7 @@ impl Drop for TestDbFile {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
 
     use super::{Cache, CacheError, CacheTxn, Db, KeyStoreTxn, TestDbFile, DBV_MAIN};

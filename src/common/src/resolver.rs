@@ -216,6 +216,13 @@ impl Display for Id {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
 mod tests {
     use super::{AuthSession, CacheUpdateResult, CacheUserTokenError, OnExpiry, Resolver};
     use crate::config::InitgroupsMode;

@@ -1103,6 +1103,7 @@ impl fmt::Debug for HimmelblauConfig {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::env;
@@ -1573,9 +1574,9 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_apply_policy(), true);
+        assert!(config.get_apply_policy());
         let config_empty = create_empty_config();
-        assert_eq!(config_empty.get_apply_policy(), false);
+        assert!(!config_empty.get_apply_policy());
     }
 
     #[test]
@@ -1781,10 +1782,10 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_use_etc_skel(), true);
+        assert!(config.get_use_etc_skel());
 
         let config_empty = create_empty_config();
-        assert_eq!(config_empty.get_use_etc_skel(), false);
+        assert!(!config_empty.get_use_etc_skel());
     }
 
     #[test]
@@ -1832,7 +1833,7 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_enable_hello(), false);
+        assert!(!config.get_enable_hello());
         let config_empty = create_empty_config();
         assert_eq!(config_empty.get_enable_hello(), DEFAULT_HELLO_ENABLED);
     }
@@ -1847,11 +1848,11 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_enable_passwordless(), false);
+        assert!(!config.get_enable_passwordless());
 
         // Test that default is true (backward compat)
         let config_empty = create_empty_config();
-        assert_eq!(config_empty.get_enable_passwordless(), true);
+        assert!(config_empty.get_enable_passwordless());
     }
 
     #[test]
@@ -1864,9 +1865,9 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_enable_experimental_mfa(), false);
+        assert!(!config.get_enable_experimental_mfa());
         let config_empty = create_empty_config();
-        assert_eq!(config_empty.get_enable_experimental_mfa(), true);
+        assert!(config_empty.get_enable_experimental_mfa());
     }
 
     #[test]
@@ -1880,7 +1881,7 @@ mod tests {
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
         // Test when explicitly set to true
-        assert_eq!(config.get_enable_experimental_passwordless_fido(), true);
+        assert!(config.get_enable_experimental_passwordless_fido());
 
         // Test fallback default (false) when config is missing
         let config_empty = create_empty_config();
@@ -1900,9 +1901,9 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_debug(), true);
+        assert!(config.get_debug());
         let config_empty = create_empty_config();
-        assert_eq!(config_empty.get_debug(), false);
+        assert!(!config_empty.get_debug());
     }
 
     #[test]
@@ -1915,7 +1916,7 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_cn_name_mapping(), false);
+        assert!(!config.get_cn_name_mapping());
         let config_empty = create_empty_config();
         assert_eq!(config_empty.get_cn_name_mapping(), CN_NAME_MAPPING);
     }
@@ -2037,7 +2038,7 @@ mod tests {
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
 
-        assert_eq!(config.get_selinux(), true);
+        assert!(config.get_selinux());
         let config_empty = create_empty_config();
         assert_eq!(config_empty.get_selinux(), DEFAULT_SELINUX);
     }
@@ -2541,7 +2542,7 @@ mod tests {
         "#;
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
-        assert_eq!(config.get_offline_breakglass_enabled(), false);
+        assert!(!config.get_offline_breakglass_enabled());
 
         // Explicitly enabled
         let config_data = r#"
@@ -2550,7 +2551,7 @@ mod tests {
         "#;
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
-        assert_eq!(config.get_offline_breakglass_enabled(), true);
+        assert!(config.get_offline_breakglass_enabled());
 
         // Missing value → default (false)
         let config_data = r#"
@@ -2558,7 +2559,7 @@ mod tests {
         "#;
         let temp_file = create_temp_config(config_data);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
-        assert_eq!(config.get_offline_breakglass_enabled(), false);
+        assert!(!config.get_offline_breakglass_enabled());
     }
 
     #[test]

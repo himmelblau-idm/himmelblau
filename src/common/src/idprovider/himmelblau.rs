@@ -5856,6 +5856,7 @@ impl HimmelblauProvider {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic, clippy::unreachable, clippy::unwrap_used)]
 mod tests {
     use super::{
         cached_prt_or_refresh_token, enrollment_error_to_user_message,

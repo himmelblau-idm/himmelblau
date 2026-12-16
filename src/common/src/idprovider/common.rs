@@ -1447,6 +1447,7 @@ macro_rules! impl_setup_hello_totp {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::{
         build_online_probe_client, should_block_hello_pin_attempts, should_offer_offline_hello_pin,
