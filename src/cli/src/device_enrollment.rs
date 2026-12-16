@@ -7,6 +7,7 @@ use himmelblau_unix_common::idprovider::himmelblau::{
 };
 use himmelblau_unix_common::idprovider::IdProviderProxy;
 use himmelblau_unix_common::{tpm_init, tpm_loadable_machine_key, tpm_machine_key};
+use kanidm_hsm_crypto::provider::Tpm;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, IsTerminal};
 use std::os::fd::AsRawFd;

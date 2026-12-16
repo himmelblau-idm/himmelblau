@@ -355,14 +355,15 @@ fn device_enrollment_password_reads_one_bounded_line() -> io::Result<()> {
 
 #[cfg(test)]
 #[test]
-fn bulk_enrollment_secret_reads_one_bounded_line() {
+fn bulk_enrollment_secret_reads_one_bounded_line() -> io::Result<()> {
     let input = vec![b'a'; 65536];
     assert!(DeviceEnrollmentSecret::read_bulk_from(input.as_slice()).is_ok());
     assert!(DeviceEnrollmentSecret::read_bulk_from(vec![b'a'; 65537].as_slice()).is_err());
-    let secret = DeviceEnrollmentSecret::read_bulk_from(&b"bulk-secret\r\nignored"[..]).unwrap();
+    let secret = DeviceEnrollmentSecret::read_bulk_from(&b"bulk-secret\r\nignored"[..])?;
     assert_eq!(secret.0.as_str(), "bulk-secret");
     assert!(DeviceEnrollmentSecret::read_bulk_from(&b"\n"[..]).is_err());
     assert!(DeviceEnrollmentSecret::read_bulk_from(&b"\xff"[..]).is_err());
+    Ok(())
 }
 
 fn certificate_tag(domain: &str) -> String {
@@ -842,7 +843,6 @@ impl HimmelblauProvider {
                     .initiate_acquire_token_by_mfa_flow_for_device_enrollment(
                         account_id,
                         password,
-                        package,
                         auth_options,
                         auth_init,
                         None, // Retry without specifying MFA method
@@ -3433,7 +3433,6 @@ impl IdProvider for HimmelblauProvider {
                         *cred_handler = AuthCredHandler::MFA {
                             flow: Box::new($resp),
                             password,
-                        package,
                             extra_data: None,
                             reauth_hello_pin: reauth_hello_pin.clone(),
                         };
@@ -3454,7 +3453,6 @@ impl IdProvider for HimmelblauProvider {
                         *cred_handler = AuthCredHandler::MFA {
                             flow: Box::new($resp),
                             password,
-                        package,
                             extra_data: None,
                             reauth_hello_pin: reauth_hello_pin.clone(),
                         };
@@ -3475,7 +3473,6 @@ impl IdProvider for HimmelblauProvider {
                         *cred_handler = AuthCredHandler::MFA {
                             flow: Box::new($resp),
                             password,
-                        package,
                             extra_data: None,
                             reauth_hello_pin: reauth_hello_pin.clone(),
                         };
