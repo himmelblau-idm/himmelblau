@@ -54,3 +54,10 @@ platform/arch/*.pkg.tar.*
 .claude/
 
 .cargo-vet-review-*.review/
+
+# Disposable CI authentication fixtures and reports
+smoke-artifacts/
+smoke-diagnostics/
+tests/blaud/target/
+tests/authentication/__pycache__/
+.github/scripts/__pycache__/
