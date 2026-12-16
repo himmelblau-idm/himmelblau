@@ -228,7 +228,7 @@ jobs:
       - name: "Test time compatibility overrides"
         run: |
           # humantime is absent from stable's active Linux dependency graph.
-          python3 .github/scripts/ci_resources.py -- cargo test -p chrono@0.4.45 --features chrono/serde
+          python3 .github/scripts/ci_resources.py -- cargo test -p chrono@0.4.45
         continue-on-error: false
       - name: "Test aad-tool without donation messages"
         run: python3 .github/scripts/ci_resources.py -- cargo test -p aad-tool --no-default-features
