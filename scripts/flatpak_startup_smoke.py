@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def inside():
+    # Match the packaged launcher for the supervisor's fresh child interpreters.
+    os.environ['PYTHONPATH'] = '/app/lib/himmelblau-workspace'
     sys.path.insert(0, '/app/lib/himmelblau-workspace')
     from himmelblau_workspace.config import Paths, Settings, load_settings, ConfigurationError
     from himmelblau_workspace.supervisor import Supervisor
