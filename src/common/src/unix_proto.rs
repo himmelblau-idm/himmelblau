@@ -304,6 +304,9 @@ pub enum ClientResponse {
     NotAuthenticated,
     /// Non-compliant verdict with rule details passed through from Intune.
     NonCompliant(Vec<NoncompliantRule>),
+    /// The compliance check does not apply to the current configuration
+    /// (for example a generic OIDC provider, or `apply_policy = false`).
+    NotApplicable,
 }
 
 impl From<PamAuthResponse> for ClientResponse {
