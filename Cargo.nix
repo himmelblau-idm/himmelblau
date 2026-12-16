@@ -335,7 +335,7 @@ rec {
           {
             name = "libhimmelblau";
             packageId = "libhimmelblau";
-            features = [ "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
+            features = [ "bulk_enrollment" "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
           }
           {
             name = "reqwest";
@@ -8137,7 +8137,7 @@ rec {
           {
             name = "libhimmelblau";
             packageId = "libhimmelblau";
-            features = [ "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
+            features = [ "bulk_enrollment" "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
           }
           {
             name = "os-release";
@@ -8271,7 +8271,7 @@ rec {
           {
             name = "libhimmelblau";
             packageId = "libhimmelblau";
-            features = [ "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
+            features = [ "bulk_enrollment" "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
           }
           {
             name = "libkrimes";
@@ -8486,7 +8486,7 @@ rec {
           {
             name = "libhimmelblau";
             packageId = "libhimmelblau";
-            features = [ "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
+            features = [ "bulk_enrollment" "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
           }
           {
             name = "libkrimes";
@@ -10710,9 +10710,9 @@ rec {
       };
       "libhimmelblau" = rec {
         crateName = "libhimmelblau";
-        version = "0.8.48";
+        version = "0.8.51";
         edition = "2021";
-        sha256 = "0s8y4xapmd1vddaqn57kc76vhnmqyay4p7nbsd0b6nsli9w97dhn";
+        sha256 = "1x4vbn29v8vqnlml3n4ylfpwzhfxswibg8dk1z4pxyh0id8ac9ki";
         libName = "himmelblau";type = [ "rlib" "cdylib" ];
         authors = [
           "David Mulder <dmulder@suse.com>"
@@ -10765,10 +10765,6 @@ rec {
           {
             name = "os-release";
             packageId = "os-release";
-          }
-          {
-            name = "pastey";
-            packageId = "pastey 0.2.1";
           }
           {
             name = "pem-rfc7468";
@@ -10853,16 +10849,18 @@ rec {
         ];
         features = {
           "broker" = [ "dep:compact_jwt" "compact_jwt/msextensions" "dep:kanidm-hsm-crypto" ];
-          "capi" = [ "broker" "on_behalf_of" ];
+          "bulk_enrollment" = [ "broker" "reqwest/query" ];
+          "capi" = [ "broker" "dep:pastey" "on_behalf_of" ];
           "default" = [ "broker" ];
           "developer" = [ "broker" "proxyable" "custom_oidc_discovery_url" ];
+          "interactive" = [ "dep:gtk" "dep:webkit2gtk" ];
           "on_behalf_of" = [ "broker" ];
           "pop_support" = [ "broker" ];
-          "pyapi" = [ "broker" "dep:pyo3" ];
+          "pyapi" = [ "broker" "dep:pastey" "dep:pyo3" ];
           "redirect_uri" = [ "broker" ];
           "tpm" = [ "broker" "kanidm-hsm-crypto/tpm" ];
         };
-        resolvedDefaultFeatures = [ "broker" "changepassword" "default" "intune_portal_vers_selection" "ipvers" "mfa_method_selection" "on_behalf_of" "optional_mfa" "pop_support" "redirect_uri" "set_timeout" "tpm" ];
+        resolvedDefaultFeatures = [ "broker" "bulk_enrollment" "changepassword" "default" "intune_portal_vers_selection" "ipvers" "mfa_method_selection" "on_behalf_of" "optional_mfa" "pop_support" "redirect_uri" "set_timeout" "tpm" ];
       };
       "libkrimes" = rec {
         crateName = "libkrimes";
@@ -13939,7 +13937,7 @@ rec {
           {
             name = "libhimmelblau";
             packageId = "libhimmelblau";
-            features = [ "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
+            features = [ "bulk_enrollment" "broker" "changepassword" "on_behalf_of" "mfa_method_selection" "optional_mfa" "intune_portal_vers_selection" "redirect_uri" "pop_support" "ipvers" "set_timeout" ];
           }
           {
             name = "tokio";
@@ -16305,7 +16303,7 @@ rec {
           "system-proxy" = [ "hyper-util/client-proxy-system" ];
           "zstd" = [ "tower-http/decompression-zstd" ];
         };
-        resolvedDefaultFeatures = [ "__rustls" "__rustls-aws-lc-rs" "__tls" "charset" "cookies" "default" "default-tls" "form" "http2" "json" "rustls" "system-proxy" ];
+        resolvedDefaultFeatures = [ "__rustls" "__rustls-aws-lc-rs" "__tls" "charset" "cookies" "default" "default-tls" "form" "http2" "json" "query" "rustls" "system-proxy" ];
       };
       "reqwest_cookie_store" = rec {
         crateName = "reqwest_cookie_store";
