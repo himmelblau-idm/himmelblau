@@ -892,6 +892,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn oidc_device_endpoint_requires_https() {
+        for (url, accepted) in [
+            ("https://idp.example/device", true),
+            ("http://idp.example/device", false),
+            ("ftp://idp.example/device", false),
+        ] {
+            let endpoint = super::DeviceAuthorizationUrl::new(url.into()).unwrap();
+            assert_eq!(
+                super::require_https_device_endpoint(endpoint).is_ok(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
     fn oidc_group_claims_extract_keycloak_groups_and_roles() {
         let claims = json!({
             "groups": ["/linux-users", "/admins"],
@@ -1544,6 +1559,16 @@ struct DeviceEndpointProviderMetadata {
 
 impl AdditionalProviderMetadata for DeviceEndpointProviderMetadata {}
 
+fn require_https_device_endpoint(
+    endpoint: DeviceAuthorizationUrl,
+) -> Result<DeviceAuthorizationUrl, IdpError> {
+    if endpoint.url().scheme() != "https" {
+        error!("OIDC device authorization endpoint must use HTTPS");
+        return Err(IdpError::BadRequest);
+    }
+    Ok(endpoint)
+}
+
 type DeviceProviderMetadata = ProviderMetadata<
     DeviceEndpointProviderMetadata,
     CoreAuthDisplay,
@@ -2111,10 +2136,12 @@ impl OidcApplication {
                 .map(|grants| grants.contains(&CoreGrantType::Password))
                 .unwrap_or(false);
 
-            let device_endpoint = provider_metadata
-                .additional_metadata()
-                .device_authorization_endpoint
-                .clone();
+            let device_endpoint = require_https_device_endpoint(
+                provider_metadata
+                    .additional_metadata()
+                    .device_authorization_endpoint
+                    .clone(),
+            )?;
 
             // Create a public client: pass None for the client secret.
             // Whether this works depends on provider configuration. Many support it.
