@@ -2,8 +2,8 @@
 # teams-for-linux: single-file wrapper that updates an AppImage (best-effort) then runs it.
 # - If update detection fails for ANY reason, it just tries to run the currently cached AppImage.
 # - On first run (no cached AppImage), it attempts a download; if that fails, you'll see an error.
-# - With --profile=<slug>, map to teams-for-linux's supported flags:
-#     --user-data-dir=<abs path> and --window.class=<name> (formerly --class).
+# - With --profile=<slug>, emit --user-data-dir=<abs path> and --class=<name>.
+#   At launch, rewrite --class to --window.class for Teams >= 2.29.0.
 
 set -Eeuo pipefail
 
@@ -17,8 +17,15 @@ SYSTEM_INSTALL_DIR="/opt/teams-for-linux"
 #######################################################
 
 APP_BASENAME="Teams-for-Linux"
+
+# Teams 2.7.2 introduced auth.intune.enabled and deprecated ssoInTuneEnabled.
+# https://github.com/IsmaelMartinez/teams-for-linux/blob/v2.7.2/app/config/index.js#L433-L438
 readonly NESTED_INTUNE_SINCE="2.7.2"
+
+# Teams 2.29.0 began honoring nested CLI options. Flat names are due for removal in 2.36.0.
+# https://github.com/IsmaelMartinez/teams-for-linux/releases/tag/v2.29.0
 readonly NESTED_LAUNCH_OPTIONS_SINCE="2.29.0"
+
 CURL_BIN="${CURL_BIN:-curl}"
 SHA512SUM_BIN="${SHA512SUM_BIN:-sha512sum}"
 
@@ -112,7 +119,7 @@ appimage_older_than() {
 }
 
 # Desktop entries and the URL handler use the same o365 interface for all versions.
-# Teams honors nested CLI options from 2.29.0 and drops the flat names in 2.36.0.
+# Upstream mapping: https://github.com/IsmaelMartinez/teams-for-linux/blob/v2.35.0/app/config/renames.js
 use_nested_launch_options() {
   local -n args="$1"
   local i key replacement
