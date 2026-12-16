@@ -25,6 +25,8 @@ use std::process::Command;
 
 const VERSION: &str = "2.35.0";
 const RELEASES: &str = "https://github.com/IsmaelMartinez/teams-for-linux/releases/download";
+const LEGACY_INTUNE_ARG: &str = "--ssoInTuneEnabled=true";
+const NESTED_INTUNE_ARG: &str = "--auth.intune.enabled=true";
 
 struct Harness {
     dir: PathBuf,
@@ -43,6 +45,7 @@ impl Harness {
         fs::create_dir_all(dir.join("home")).expect("create home");
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).expect("create cache");
+        fs::File::create(dir.join("calls.log")).expect("create curl log");
 
         write_executable(
             &dir.join("uname"),
@@ -64,6 +67,7 @@ while (( $# )); do
 done
 if $is_head; then
   printf 'HEAD %s\n' "$url" >> '@CALLS@'
+  [[ ! -f "$TEAMSL_APP_DIR/fail-head" ]] || exit 22
 elif [[ -n "$out" ]]; then
   printf 'DOWNLOAD %s\n' "$url" >> '@CALLS@'
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" > "$APP_LOG"' > "$out"
@@ -115,6 +119,17 @@ fi
         fs::read_to_string(self.dir.join("calls.log")).expect("read curl calls")
     }
 
+    fn assert_intune_arg(&self, expected: &str) {
+        let args = fs::read_to_string(self.dir.join("app.log")).expect("read AppImage arguments");
+        let flags: Vec<_> = args
+            .lines()
+            .filter(|arg| {
+                arg.starts_with("--auth.intune.enabled") || arg.starts_with("--ssoInTuneEnabled")
+            })
+            .collect();
+        assert_eq!(flags, [expected], "Intune flag for {}", self.linked_asset());
+    }
+
     fn linked_asset(&self) -> String {
         fs::read_link(self.cache.join("Teams-for-Linux.AppImage"))
             .expect("read AppImage symlink")
@@ -162,9 +177,40 @@ fn upgrades_previous_pin_and_enables_intune_sso() {
         h.linked_asset(),
         format!("Teams-for-Linux-{VERSION}.AppImage")
     );
-    let args = fs::read_to_string(h.dir.join("app.log")).expect("read AppImage arguments");
-    assert!(args.lines().any(|arg| arg == "--auth.intune.enabled=true"));
-    assert!(!args.contains("--ssoInTuneEnabled"));
+    h.assert_intune_arg(NESTED_INTUNE_ARG);
+}
+
+#[test]
+fn failed_release_check_keeps_legacy_intune_sso() {
+    let h = Harness::new("failed-head");
+    h.install_cached("Teams-for-Linux-2.6.19.AppImage");
+    fs::write(h.cache.join("fail-head"), "").expect("simulate failed HEAD");
+
+    let calls = h.run("x86_64");
+    assert!(calls.starts_with("HEAD "));
+    assert!(!calls.contains("DOWNLOAD"));
+    assert_eq!(h.linked_asset(), "Teams-for-Linux-2.6.19.AppImage");
+    h.assert_intune_arg(LEGACY_INTUNE_ARG);
+}
+
+#[test]
+fn busy_updater_selects_intune_flag_by_cached_version() {
+    for (version, expected) in [
+        ("2.6.18", LEGACY_INTUNE_ARG),
+        ("2.6.19", LEGACY_INTUNE_ARG),
+        ("2.7.1", LEGACY_INTUNE_ARG),
+        ("2.7.2", NESTED_INTUNE_ARG),
+        ("2.10.0", NESTED_INTUNE_ARG),
+        (VERSION, NESTED_INTUNE_ARG),
+    ] {
+        let h = Harness::new("busy");
+        h.install_cached(&format!("Teams-for-Linux-{version}-arm64.AppImage"));
+        let lock = fs::File::create(h.cache.join(".update.lock")).expect("create update lock");
+        lock.lock().expect("hold update lock");
+
+        assert!(h.run("aarch64").is_empty());
+        h.assert_intune_arg(expected);
+    }
 }
 
 #[test]

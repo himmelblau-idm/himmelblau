@@ -17,6 +17,7 @@ SYSTEM_INSTALL_DIR="/opt/teams-for-linux"
 #######################################################
 
 APP_BASENAME="Teams-for-Linux"
+readonly NESTED_INTUNE_SINCE="2.7.2"
 CURL_BIN="${CURL_BIN:-curl}"
 SHA512SUM_BIN="${SHA512SUM_BIN:-sha512sum}"
 
@@ -99,6 +100,14 @@ need_update() {
   local expected="$APP_BASENAME-${REMOTE_TAG}${ASSET_SUFFIX}.AppImage"
   [[ -x "$app" ]] || return 0
   [[ "$(basename "$(readlink -f "$app")")" != "$expected" ]]
+}
+
+needs_legacy_intune_flag() {
+  local name="${1##*/}"
+  [[ "$name" =~ ^"$APP_BASENAME"-([0-9]+\.[0-9]+\.[0-9]+)(-arm64)?\.AppImage$ ]] || return 1
+
+  # With -u, sort -C requires strictly increasing versions.
+  printf '%s\n' "${BASH_REMATCH[1]}" "$NESTED_INTUNE_SINCE" | sort -V -C -u
 }
 
 download_and_switch() {
@@ -253,15 +262,19 @@ maybe_update_then_run() {
     fi
   fi
 
-  if [[ -x "$app" ]]; then
-    exec "$app" --auth.intune.enabled=true "${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}"
-  else
+  local target intune_arg="--auth.intune.enabled=true"
+  if ! target="$(readlink -f -- "$app")" || [[ ! -x "$target" ]]; then
     die "No cached AppImage found at $app and update attempt failed."
   fi
+  # Keep the legacy flag while a failed or skipped update can launch a cached pre-2.7.2 AppImage.
+  if needs_legacy_intune_flag "$target"; then
+    intune_arg="--ssoInTuneEnabled=true"
+  fi
+  exec "$target" "$intune_arg" "${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}"
 }
 
 main() {
-  for need in "$CURL_BIN"; do
+  for need in "$CURL_BIN" sort; do
     have_cmd "$need" || die "Required tool missing: $need"
   done
   choose_dir
