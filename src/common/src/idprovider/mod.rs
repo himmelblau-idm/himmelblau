@@ -191,10 +191,11 @@ impl IdProviderProxy {
         Ok(proxy)
     }
     /// Run the device-only operation directly in the provisioning CLI process.
-    pub async fn enroll_device_with_password<D: KeyStoreTxn + Send>(
+    pub async fn enroll_device_for_provisioning<D: KeyStoreTxn + Send>(
         &self,
         account: &str,
-        password: &himmelblau::DeviceEnrollmentPassword,
+        password: &himmelblau::DeviceEnrollmentSecret,
+        package: Option<&::himmelblau::auth::BulkEnrollmentPackage>,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
         machine_key: &tpm::structures::StorageKey,
@@ -203,9 +204,10 @@ impl IdProviderProxy {
         match self.provider.as_ref() {
             Providers::Himmelblau(provider) => {
                 provider
-                    .enroll_device_with_password(
+                    .enroll_device_for_provisioning(
                         account,
                         password,
+                        package,
                         keystore,
                         tpm,
                         machine_key,

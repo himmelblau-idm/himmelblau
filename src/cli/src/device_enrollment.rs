@@ -3,7 +3,7 @@ use himmelblau_unix_common::config::{split_username, HimmelblauConfig, JoinType}
 use himmelblau_unix_common::constants::{DEFAULT_CONFIG_PATH, SERVER_CONFIG_PATH};
 use himmelblau_unix_common::db::{Cache, CacheTxn, Db};
 use himmelblau_unix_common::idprovider::himmelblau::{
-    existing_device_enrollment, DeviceEnrollmentPassword,
+    existing_device_enrollment, DeviceEnrollmentSecret,
 };
 use himmelblau_unix_common::idprovider::IdProviderProxy;
 use himmelblau_unix_common::{tpm_init, tpm_loadable_machine_key, tpm_machine_key};
@@ -28,22 +28,44 @@ const DEFAULT_SOCKETS: [&str; 3] = [
     "/run/himmelblaud/broker_sock",
 ];
 
-pub async fn enroll(account: &str, password_stdin: bool) -> Result<()> {
+pub async fn enroll(
+    account: &str,
+    password_stdin: bool,
+    bprt_stdin: bool,
+    tenant_id: Option<Uuid>,
+    package_id: Option<Uuid>,
+    package_expires: Option<&str>,
+) -> Result<()> {
     // Run the standalone enrollment with the full authority of the root caller.
     if unsafe { libc::getuid() != 0 || libc::geteuid() != 0 } {
         bail!("Device enrollment requires root");
     }
-    if !password_stdin || io::stdin().is_terminal() {
-        bail!("Use --password-stdin with redirected input");
+    if password_stdin == bprt_stdin || io::stdin().is_terminal() {
+        bail!("Use exactly one of --password-stdin or --bprt-stdin with redirected input");
     }
-    if !split_username(account).is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
-        || account
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
+    if !bprt_stdin
+        && (!split_username(account)
+            .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
+            || account
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control()))
     {
         bail!("Supply a full Entra UPN with --name");
     }
 
+    let metadata = if bprt_stdin {
+        Some(::himmelblau::auth::BulkEnrollmentMetadata {
+            tenant_id: tenant_id.context("--tenant-id is required")?,
+            package_id: package_id.context("--package-id is required")?,
+            display_name: "Imported provisioning package".into(),
+            expires: package_expires
+                .context("--package-expires is required")?
+                .parse()
+                .context("Expected package expiration YYYY-MM-DD")?,
+        })
+    } else {
+        None
+    };
     let server_config = Path::new(SERVER_CONFIG_PATH);
     enrollment_file(server_config)?;
     let cfg = HimmelblauConfig::new(Some(DEFAULT_CONFIG_PATH)).map_err(|err| anyhow!(err))?;
@@ -86,7 +108,7 @@ pub async fn enroll(account: &str, password_stdin: bool) -> Result<()> {
 
     let db = Db::new(&cfg.get_db_path())
         .map_err(|_| anyhow!("Could not open the enrollment database"))?;
-    let result = enroll_with_storage(&cfg, &domain, account, &db, ownership).await;
+    let result = enroll_with_storage(&cfg, &domain, account, &db, ownership, metadata).await;
     drop(db);
     verify_enrollment_files(&db_path, server_config, ownership)?;
     let (id, enrolled) = result?;
@@ -104,6 +126,7 @@ async fn enroll_with_storage(
     account: &str,
     db: &Db,
     ownership: (u32, u32),
+    metadata: Option<::himmelblau::auth::BulkEnrollmentMetadata>,
 ) -> Result<(Uuid, bool)> {
     let mut keystore = db.write().await;
     let existing =
@@ -121,15 +144,24 @@ async fn enroll_with_storage(
         return Ok((id, false));
     }
 
-    let password = DeviceEnrollmentPassword::read_from(io::stdin().lock())
-        .context("Could not read the enrollment password from stdin")?;
+    let password = if metadata.is_some() {
+        DeviceEnrollmentSecret::read_bulk_from(io::stdin().lock())
+    } else {
+        DeviceEnrollmentSecret::read_from(io::stdin().lock())
+    }
+    .context("Could not read the enrollment credential from stdin")?;
+    let package = metadata
+        .map(|metadata| password.bulk_package(metadata))
+        .transpose()
+        .map_err(|_| anyhow!("Invalid or expired bulk enrollment package"))?;
     require_stopped_daemon(cfg)?;
     let mut keystore = db.write().await;
     let provider = IdProviderProxy::new(&cfg.get_config_file(), &mut keystore).await?;
     let id = provider
-        .enroll_device_with_password(
+        .enroll_device_for_provisioning(
             account,
             &password,
+            package.as_ref(),
             &mut keystore,
             &mut hsm,
             &machine_key,
@@ -234,6 +266,31 @@ mod tests {
     use super::{socket_is_bound, Path};
     use crate::HimmelblauUnixParser;
     use clap::Parser;
+
+    #[test]
+    fn bulk_enrollment_requires_inventory_and_excludes_password_mode() {
+        let args = [
+            "aad-tool",
+            "enroll-device",
+            "--bprt-stdin",
+            "--tenant-id",
+            "11111111-1111-1111-1111-111111111111",
+            "--package-id",
+            "22222222-2222-2222-2222-222222222222",
+            "--package-expires",
+            "2099-01-01",
+        ];
+        assert!(HimmelblauUnixParser::try_parse_from(args).is_ok());
+        for end in [3, 5, 7, 8] {
+            assert!(HimmelblauUnixParser::try_parse_from(&args[..end]).is_err());
+        }
+        for extra in [vec!["--password-stdin"], vec!["--name", "svc@example.com"]] {
+            assert!(HimmelblauUnixParser::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
+        let mut invalid = args;
+        invalid[4] = "not-a-uuid";
+        assert!(HimmelblauUnixParser::try_parse_from(invalid).is_err());
+    }
 
     #[test]
     fn enrollment_requires_redirected_password_opt_in() {

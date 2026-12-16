@@ -51,3 +51,26 @@ sudo systemctl start himmelblaud.service
 Verify the device ID in the Entra admin center. The employee can then sign
 in normally with the installed PAM and NSS modules. That sign-in handles the
 user's broker session and the existing Intune lifecycle when configured.
+
+## Bulk enrollment
+
+Alternatively, supply an existing bulk primary refresh token (BPRT) from WCD,
+AADInternals, or a protected provisioning secret store. Use the tenant UUID,
+package UUID, and UTC expiration date recorded by that trusted system:
+
+```sh
+sudo sh -c 'aad-tool enroll-device --bprt-stdin --tenant-id <tenant-uuid> --package-id <package-uuid> --package-expires YYYY-MM-DD < /run/secrets/entra-bprt'
+```
+
+Bulk mode replaces `--name` and `--password-stdin`; it does not require the
+service account password on each host. Input is one line, at most 65536 bytes.
+The package must be unexpired and belong to the configured tenant. The command
+imports it without creating or replacing a package user, and stores only the
+new host's device identity and HSM-protected keys. The BPRT remains transient
+and is cleared from memory when enrollment finishes. Remove the provisioning
+secret from the host afterward. Each fresh host receives its own device identity;
+a repeated command on an enrolled host returns its existing device ID.
+
+The same initialization, stopped-daemon, and restart requirements above apply.
+Bulk enrollment joins Entra ID; employee sign-in handles the broker session and
+Intune lifecycle as described above.

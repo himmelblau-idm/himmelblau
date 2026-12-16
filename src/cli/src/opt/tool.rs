@@ -404,18 +404,31 @@ pub enum HimmelblauUnixOpt {
     /// and machine key must already be initialized. Start the daemon afterward
     /// to load the enrollment.
     ///
-    /// The Entra tenant must permit unattended password enrollment for the
-    /// delegated user. Linux user credentials and Intune enrollment are handled
-    /// separately during ordinary sign-in.
+    /// Use a delegated service account password or an existing bulk enrollment
+    /// package (BPRT). Password enrollment requires tenant policy to permit it.
+    /// Linux user credentials and Intune enrollment are handled separately
+    /// during ordinary sign-in.
     EnrollDevice {
         #[clap(short, long)]
         debug: bool,
-        /// Full UPN of the Entra account permitted to enroll the device.
-        #[arg(long = "name")]
-        account: String,
-        /// Read the first line of a protected secret from redirected standard input.
-        #[arg(long, required = true)]
+        /// Full UPN of the delegated enrollment account (password mode).
+        #[arg(long = "name", required_unless_present = "bprt_stdin", conflicts_with = "bprt_stdin")]
+        account: Option<String>,
+        /// Read the service account password from redirected stdin.
+        #[arg(long, required_unless_present = "bprt_stdin", conflicts_with = "bprt_stdin")]
         password_stdin: bool,
+        /// Read a reusable bulk enrollment BPRT from redirected stdin.
+        #[arg(long, requires_all = ["tenant_id", "package_id", "package_expires"])]
+        bprt_stdin: bool,
+        /// Tenant UUID from the trusted bulk package inventory.
+        #[arg(long, requires = "bprt_stdin")]
+        tenant_id: Option<uuid::Uuid>,
+        /// Package UUID from the trusted bulk package inventory.
+        #[arg(long, requires = "bprt_stdin")]
+        package_id: Option<uuid::Uuid>,
+        /// Package expiration date in UTC (YYYY-MM-DD).
+        #[arg(long, requires = "bprt_stdin")]
+        package_expires: Option<String>,
     },
     /// Clear or invalidate the himmelblaud resolver cache.
     ///

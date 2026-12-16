@@ -302,26 +302,38 @@ fn is_mfa_required_for_enrollment(e: &MsalError) -> bool {
     }
 }
 
-/// A transient password read from the first line of redirected input.
-pub struct DeviceEnrollmentPassword(Zeroizing<String>);
+/// A transient, zeroizing provisioning credential read from redirected input.
+pub struct DeviceEnrollmentSecret(Zeroizing<String>);
 
-impl DeviceEnrollmentPassword {
+impl DeviceEnrollmentSecret {
+    pub fn bulk_package(
+        &self,
+        metadata: ::himmelblau::auth::BulkEnrollmentMetadata,
+    ) -> Result<::himmelblau::auth::BulkEnrollmentPackage, MsalError> {
+        ::himmelblau::auth::BulkEnrollmentPackage::import(metadata, &self.0)
+    }
+
     pub fn read_from(input: impl BufRead) -> io::Result<Self> {
-        const MAX_PASSWORD_BYTES: usize = 4096;
+        Self::read_bounded(input, 4096)
+    }
+
+    pub fn read_bulk_from(input: impl BufRead) -> io::Result<Self> {
+        Self::read_bounded(input, 65536)
+    }
+
+    fn read_bounded(input: impl BufRead, limit: usize) -> io::Result<Self> {
         let mut password = Zeroizing::new(String::new());
-        input
-            .take((MAX_PASSWORD_BYTES + 3) as u64)
-            .read_line(&mut password)?;
+        input.take((limit + 3) as u64).read_line(&mut password)?;
         if password.ends_with('\n') {
             password.pop();
             if password.ends_with('\r') {
                 password.pop();
             }
         }
-        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+        if password.is_empty() || password.len() > limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Expected a nonempty enrollment password of at most 4096 bytes",
+                "Expected a nonempty enrollment credential within the input size limit",
             ));
         }
         Ok(Self(password))
@@ -331,14 +343,26 @@ impl DeviceEnrollmentPassword {
 #[cfg(test)]
 #[test]
 fn device_enrollment_password_reads_one_bounded_line() -> io::Result<()> {
-    let password = DeviceEnrollmentPassword::read_from(&b"  pass words  \r\nignored\n"[..])?;
+    let password = DeviceEnrollmentSecret::read_from(&b"  pass words  \r\nignored\n"[..])?;
     assert_eq!(password.0.as_str(), "  pass words  ");
     let maximum = vec![b'a'; 4096];
-    assert!(DeviceEnrollmentPassword::read_from(maximum.as_slice()).is_ok());
-    assert!(DeviceEnrollmentPassword::read_from(vec![b'a'; 4097].as_slice()).is_err());
-    assert!(DeviceEnrollmentPassword::read_from(&b"\n"[..]).is_err());
-    assert!(DeviceEnrollmentPassword::read_from(&b"\xff"[..]).is_err());
+    assert!(DeviceEnrollmentSecret::read_from(maximum.as_slice()).is_ok());
+    assert!(DeviceEnrollmentSecret::read_from(vec![b'a'; 4097].as_slice()).is_err());
+    assert!(DeviceEnrollmentSecret::read_from(&b"\n"[..]).is_err());
+    assert!(DeviceEnrollmentSecret::read_from(&b"\xff"[..]).is_err());
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_enrollment_secret_reads_one_bounded_line() {
+    let input = vec![b'a'; 65536];
+    assert!(DeviceEnrollmentSecret::read_bulk_from(input.as_slice()).is_ok());
+    assert!(DeviceEnrollmentSecret::read_bulk_from(vec![b'a'; 65537].as_slice()).is_err());
+    let secret = DeviceEnrollmentSecret::read_bulk_from(&b"bulk-secret\r\nignored"[..]).unwrap();
+    assert_eq!(secret.0.as_str(), "bulk-secret");
+    assert!(DeviceEnrollmentSecret::read_bulk_from(&b"\n"[..]).is_err());
+    assert!(DeviceEnrollmentSecret::read_bulk_from(&b"\xff"[..]).is_err());
 }
 
 fn certificate_tag(domain: &str) -> String {
@@ -818,6 +842,7 @@ impl HimmelblauProvider {
                     .initiate_acquire_token_by_mfa_flow_for_device_enrollment(
                         account_id,
                         password,
+                        package,
                         auth_options,
                         auth_init,
                         None, // Retry without specifying MFA method
@@ -3408,6 +3433,7 @@ impl IdProvider for HimmelblauProvider {
                         *cred_handler = AuthCredHandler::MFA {
                             flow: Box::new($resp),
                             password,
+                        package,
                             extra_data: None,
                             reauth_hello_pin: reauth_hello_pin.clone(),
                         };
@@ -3428,6 +3454,7 @@ impl IdProvider for HimmelblauProvider {
                         *cred_handler = AuthCredHandler::MFA {
                             flow: Box::new($resp),
                             password,
+                        package,
                             extra_data: None,
                             reauth_hello_pin: reauth_hello_pin.clone(),
                         };
@@ -3448,6 +3475,7 @@ impl IdProvider for HimmelblauProvider {
                         *cred_handler = AuthCredHandler::MFA {
                             flow: Box::new($resp),
                             password,
+                        package,
                             extra_data: None,
                             reauth_hello_pin: reauth_hello_pin.clone(),
                         };
@@ -5489,11 +5517,12 @@ impl HimmelblauProvider {
         })
     }
 
-    /// Obtain an enrollment token without entering user authentication or its caches.
-    pub(crate) async fn enroll_device_with_password<D: KeyStoreTxn + Send>(
+    /// Enroll with a delegated password or imported bulk package without user caches.
+    pub(crate) async fn enroll_device_for_provisioning<D: KeyStoreTxn + Send>(
         &self,
         account: &str,
-        password: &DeviceEnrollmentPassword,
+        password: &DeviceEnrollmentSecret,
+        package: Option<&::himmelblau::auth::BulkEnrollmentPackage>,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
         machine_key: &tpm::structures::StorageKey,
@@ -5524,30 +5553,6 @@ impl HimmelblauProvider {
             .graph_url()
             .await
             .map_err(|_| "Could not discover the configured Microsoft Graph URL")?;
-        let token = {
-            let client = self.client.lock().await;
-            client
-                .set_authority(&format!("https://{authority}/{tenant_id}"))
-                .map_err(|_| "Could not configure the Microsoft Entra authority")?;
-            client
-                .acquire_token_by_username_password_for_device_enrollment(account, &password.0)
-                .await
-                .map_err(|err| device_enrollment_error(&err))?
-        };
-        if !token
-            .spn()
-            .is_ok_and(|spn| spn.to_lowercase() == account.to_lowercase())
-            || token
-                .tenant_id()
-                .ok()
-                .and_then(|id| Uuid::parse_str(&id).ok())
-                != Some(tenant)
-        {
-            return Err(
-                "The authenticated identity does not match the requested Entra account and tenant"
-                    .into(),
-            );
-        }
         let attrs = EnrollAttrs::new(
             self.domain.clone(),
             None,
@@ -5556,10 +5561,54 @@ impl HimmelblauProvider {
             None,
         )
         .map_err(|_| "Could not prepare Entra device enrollment")?;
-        let device_id = self
-            .store_entra_device_keys(tpm, &token, keystore, machine_key, attrs)
-            .await
-            .map_err(|err| device_enrollment_error(&err))?;
+        let device_id = if let Some(package) = package {
+            if package.metadata().tenant_id != tenant {
+                return Err("Bulk package tenant does not match the configured tenant".into());
+            }
+            let mut client = self.client.lock().await;
+            client
+                .set_authority(&format!("https://{authority}/{tenant_id}"))
+                .map_err(|_| "Could not configure the Microsoft Entra authority")?;
+            let (transport, certificate, id) = client
+                .enroll_device_with_bulk_package(package, attrs, tpm, machine_key)
+                .await
+                .map_err(|_| "Bulk device enrollment failed")?;
+            keystore
+                .insert_tagged_hsm_key(&self.fetch_cert_key_tag(), &certificate)
+                .map_err(|_| "Could not store bulk enrollment certificate")?;
+            keystore
+                .insert_tagged_hsm_key(&self.fetch_tranport_key_tag(), &transport)
+                .map_err(|_| "Could not store bulk enrollment transport key")?;
+            id
+        } else {
+            let token = {
+                let client = self.client.lock().await;
+                client
+                    .set_authority(&format!("https://{authority}/{tenant_id}"))
+                    .map_err(|_| "Could not configure the Microsoft Entra authority")?;
+                client
+                    .acquire_token_by_username_password_for_device_enrollment(account, &password.0)
+                    .await
+                    .map_err(|err| device_enrollment_error(&err))?
+            };
+            if !token
+                .spn()
+                .is_ok_and(|spn| spn.to_lowercase() == account.to_lowercase())
+                || token
+                    .tenant_id()
+                    .ok()
+                    .and_then(|id| Uuid::parse_str(&id).ok())
+                    != Some(tenant)
+            {
+                return Err(
+                "The authenticated identity does not match the requested Entra account and tenant"
+                    .into(),
+            );
+            }
+            self.store_entra_device_keys(tpm, &token, keystore, machine_key, attrs)
+                .await
+                .map_err(|err| device_enrollment_error(&err))?
+        };
         let id = Uuid::parse_str(&device_id).map_err(|_| "Entra returned an invalid device ID")?;
         let mut cfg = self.config.lock().await;
         cfg.set(&self.domain, "tenant_id", &tenant_id);

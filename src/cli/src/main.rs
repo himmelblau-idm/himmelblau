@@ -2051,8 +2051,21 @@ async fn main() -> ExitCode {
         HimmelblauUnixOpt::EnrollDevice {
             account,
             password_stdin,
+            bprt_stdin,
+            tenant_id,
+            package_id,
+            package_expires,
             ..
-        } => match device_enrollment::enroll(&account, password_stdin).await {
+        } => match device_enrollment::enroll(
+            account.as_deref().unwrap_or(""),
+            password_stdin,
+            bprt_stdin,
+            tenant_id,
+            package_id,
+            package_expires.as_deref(),
+        )
+        .await
+        {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 error!("{error:#}");
