@@ -744,6 +744,16 @@ impl PamHooks for PamKanidm {
             return PamResultCode::PAM_SERVICE_ERR;
         }
 
+        // Probe before prompting so an unavailable daemon leaves the PAM stack
+        // free to try other modules. Drop the probe before any user interaction.
+        match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
+            Ok(probe) => drop(probe),
+            Err(e) => {
+                debug!(err = ?e, "himmelblaud not available, ignoring");
+                return PamResultCode::PAM_IGNORE;
+            }
+        }
+
         let conv = match pamh.get_item::<PamConv>() {
             Ok(conv) => conv,
             Err(err) => {
@@ -1186,8 +1196,8 @@ impl PamHooks for PamKanidm {
         let mut daemon_client = match DaemonClientBlocking::new(cfg.get_socket_path().as_str()) {
             Ok(dc) => dc,
             Err(e) => {
-                debug!(err = ?e, "himmelblaud not available, ignoring");
-                return PamResultCode::PAM_IGNORE;
+                error!(err = ?e, "himmelblaud unavailable after PIN change prompts");
+                return PamResultCode::PAM_AUTH_ERR;
             }
         };
 
