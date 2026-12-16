@@ -10,6 +10,8 @@ on:
       - platform/flatpak/**
       - scripts/flatpak.py
       - scripts/test_flatpak_build.py
+      - scripts/flatpak_startup_smoke.py
+      - tests/blaud/**
       - Makefile
       - .github/workflows/flatpak.yml
   schedule:
@@ -71,7 +73,17 @@ jobs:
         run: make flatpak FLATPAK_ARGS="--branch $FLATPAK_BRANCH --refresh"
       - name: Archive the bundle and repository
         run: tar -C packaging/flatpak/x86_64 -cf packaging/flatpak/workspace-x86_64.tar .
+      - name: Build the CI-only Entra fixture
+        if: github.event_name == 'pull_request'
+        run: |
+          sudo apt-get install --no-install-recommends -y libssl-dev libkeyutils-dev pkg-config
+          rustup toolchain install 1.99.0 --profile minimal
+          cargo +1.99.0 build --locked --release --manifest-path tests/blaud/Cargo.toml --target-dir target/blaud
+      - name: Test installed private services against blaud on this VM
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/flatpak_startup_smoke.py
       - name: Retain build output and provenance
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: workspace-flatpak-x86_64
