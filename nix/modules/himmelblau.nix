@@ -301,6 +301,8 @@ in
               + lib.optionalString cfg.debugFlag " -d";
             Restart = "on-failure";
             WatchdogSec = "120s";
+            LimitNOFILE = 4096;
+            TasksMax = 512;
             DynamicUser = "yes";
             # Keep lookups in-process without disabling the host's NSS proxy.
             InaccessiblePaths = "-/run/nscd/socket -/var/run/nscd/socket";

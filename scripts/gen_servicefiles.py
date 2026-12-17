@@ -273,6 +273,8 @@ ExecStart=/usr/sbin/himmelblaud
 Restart=on-failure
 RestartSec=500ms
 WatchdogSec=120s
+LimitNOFILE=4096
+TasksMax=512
 {'FileDescriptorStoreMax=1' if supported('FileDescriptorStoreMax') else ''}
 {fd_store_preserve}
 
@@ -519,7 +521,7 @@ WantedBy=timers.target
         "Himmelblau Authentication Daemon Socket",
         "/run/himmelblaud/socket",
         "himmelblaud",
-        extra="SocketMode=0666\n",
+        extra="SocketMode=0666\nBacklog=128\n",
     )
     write_socket(
         "himmelblaud-tasks.socket",
