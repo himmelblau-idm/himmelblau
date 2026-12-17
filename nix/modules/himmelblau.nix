@@ -421,6 +421,8 @@ in
             WatchdogSec = "120s";
             FileDescriptorStoreMax = 1;
             FileDescriptorStorePreserve = "yes";
+            LimitNOFILE = 4096;
+            TasksMax = 512;
             Sockets = daemonSockets;
             DynamicUser = "yes";
             User = "himmelblaud";
@@ -544,6 +546,7 @@ in
             ListenStream = "/run/himmelblaud/socket";
             FileDescriptorName = "himmelblaud";
             SocketMode = "0666";
+            Backlog = 128;
           };
         };
         himmelblaud-tasks = commonSocket // {
