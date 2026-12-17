@@ -83,10 +83,11 @@ use totp_rs::{Algorithm, Secret, TOTP};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[cfg(test)]
 fn local_user_ids_from_passwd(contents: &[u8], username: &str) -> Option<(u32, u32)> {
     contents
         .split(|byte| *byte == b'\n')
-        .filter_map(|line| parse_etc_passwd(line).ok())
+        .filter_map(|line| crate::unix_passwd::parse_etc_passwd(line).ok())
         .flatten()
         .find(|user| user.name == username && !user.name.starts_with(['+', '-']))
         .map(|user| (user.uid, user.gid))
@@ -94,6 +95,7 @@ fn local_user_ids_from_passwd(contents: &[u8], username: &str) -> Option<(u32, u
 
 // Local user mappings use the local NSS primary group, not a cloud fallback.
 // Resolve the passwd identity first so failed mappings do not alter claims.
+#[cfg(test)]
 pub(crate) fn local_user_ids_and_groups_from_passwd(
     contents: &[u8],
     username: &str,
@@ -123,6 +125,7 @@ const RETRYABLE_ERROR: u32 = 90006;
 
 fn unexpired_prt_entry(prt: SealedData, prt_expired: bool) -> Option<RefreshCacheEntry> {
     (!prt_expired).then_some(RefreshCacheEntry::Prt(prt))
+}
 
 // Synthetic primary groups must be identical for every user sharing a GID. The
 // group cache has a UNIQUE constraint on gidnumber, so deriving these from the
@@ -5771,14 +5774,14 @@ mod tests {
         assert!(!super::is_sign_in_frequency_expired(&[70043, 135011]));
     }
 
-    use super::{cloud_tgt_is_fresh, kerberos_credentials_end_secs, ticket_remaining_validity};
     use super::{
-        cached_entra_groups, enrollment_error_to_user_message, is_device_removed_error, is_mfa_required_for_enrollment,
-        is_sspr_required, is_unavailable_mfa_method_error, local_user_ids_from_passwd,
+        cached_entra_groups, enrollment_error_to_user_message, is_device_removed_error,
+        is_mfa_required_for_enrollment, is_sspr_required, is_unavailable_mfa_method_error,
         mfa_flow_uses_push_hint, password_change_required, reconcile_primary_group,
         reconcile_static_primary_group, retain_valid_entra_groups, synthetic_primary_group,
         unexpired_prt_entry, CONSENT_REQUIRED, PASSWORD_RESET_REGISTRATION_REQUIRED,
     };
+    use super::{cloud_tgt_is_fresh, kerberos_credentials_end_secs, ticket_remaining_validity};
     use crate::idprovider::common::RefreshCacheEntry;
     use crate::idprovider::interface::{
         AuthCacheAction, AuthCredHandler, AuthRequest, AuthResult, GroupToken,

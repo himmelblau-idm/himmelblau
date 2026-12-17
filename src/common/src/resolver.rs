@@ -3101,7 +3101,10 @@ mod tests {
                     // provider arrival must invalidate it without refreshing
                     // the already-cached user token.
                     assert_eq!(
-                        resolver.get_initgroups(&user.spn).await.unwrap(),
+                        resolver
+                            .get_initgroups(&user.spn, OnExpiry::RefreshIfReachable)
+                            .await
+                            .unwrap(),
                         Some(vec![2100, 2400])
                     );
                     resolver
@@ -3117,7 +3120,10 @@ mod tests {
                             .unwrap();
                     }
                     assert_eq!(
-                        resolver.get_initgroups(&user.spn).await.unwrap(),
+                        resolver
+                            .get_initgroups(&user.spn, OnExpiry::RefreshIfReachable)
+                            .await
+                            .unwrap(),
                         Some(vec![2100])
                     );
                 }
@@ -3130,7 +3136,10 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    resolver.get_initgroups(&user.spn).await.unwrap(),
+                    resolver
+                        .get_initgroups(&user.spn, OnExpiry::RefreshIfReachable)
+                        .await
+                        .unwrap(),
                     Some(vec![2100, 2400])
                 );
 
@@ -3146,7 +3155,10 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    resolver.get_initgroups(&user.spn).await.unwrap(),
+                    resolver
+                        .get_initgroups(&user.spn, OnExpiry::RefreshIfReachable)
+                        .await
+                        .unwrap(),
                     Some(vec![2100])
                 );
             }
@@ -3168,7 +3180,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                resolver.get_initgroups(&user.spn).await.unwrap(),
+                resolver
+                    .get_initgroups(&user.spn, OnExpiry::RefreshIfReachable)
+                    .await
+                    .unwrap(),
                 Some(vec![2100, 2400])
             );
             // This production helper runs after cached Graph fallback and before
@@ -3188,7 +3203,10 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    resolver.get_initgroups(&user.spn).await.unwrap(),
+                    resolver
+                        .get_initgroups(&user.spn, OnExpiry::RefreshIfReachable)
+                        .await
+                        .unwrap(),
                     Some(vec![2100])
                 );
                 assert!(resolver.get_nssgroup_gid(2400).await.unwrap().is_none());
@@ -3214,7 +3232,7 @@ mod tests {
         first.real_gidnumber = Some(2400);
         first.groups = vec![synthetic_primary_group(2400)];
         resolver
-            .set_cache_usertoken(&mut first)
+            .set_cache_usertoken(&mut first, false)
             .await
             .expect("first old GID");
         let mut second = first.clone();
@@ -3223,13 +3241,13 @@ mod tests {
         second.spn = "second@example.com".into();
         second.gidnumber = 3000;
         resolver
-            .set_cache_usertoken(&mut second)
+            .set_cache_usertoken(&mut second, false)
             .await
             .expect("second old GID");
         first.real_gidnumber = Some(2500);
         first.groups = vec![synthetic_primary_group(2500)];
         resolver
-            .set_cache_usertoken(&mut first)
+            .set_cache_usertoken(&mut first, false)
             .await
             .expect("first new GID");
         {
@@ -3249,7 +3267,7 @@ mod tests {
         second.real_gidnumber = Some(2500);
         second.groups = vec![synthetic_primary_group(2500)];
         resolver
-            .set_cache_usertoken(&mut second)
+            .set_cache_usertoken(&mut second, false)
             .await
             .expect("second new GID");
         let mut txn = resolver.db.write().await;
@@ -3286,7 +3304,7 @@ mod tests {
             };
             user.groups = vec![legacy.clone()];
             resolver
-                .set_cache_usertoken(&mut user)
+                .set_cache_usertoken(&mut user, false)
                 .await
                 .expect("cache legacy fallback");
 
@@ -3294,7 +3312,7 @@ mod tests {
             user.real_gidnumber = Some(target_gid);
             user.groups = vec![synthetic.clone()];
             resolver
-                .set_cache_usertoken(&mut user)
+                .set_cache_usertoken(&mut user, false)
                 .await
                 .expect("migrate legacy fallback");
 
@@ -3335,7 +3353,7 @@ mod tests {
         };
         user.groups = vec![legacy.clone()];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache legacy fallback");
 
@@ -3381,7 +3399,7 @@ mod tests {
         };
         user.groups = vec![legacy.clone()];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache legacy fallback");
 
@@ -3394,7 +3412,7 @@ mod tests {
         user.groups = vec![real.clone()];
         user.real_gidnumber = Some(real.gidnumber);
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("reconcile real primary group");
 
@@ -3432,7 +3450,7 @@ mod tests {
         };
         user.groups = vec![legacy];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache old UPN fallback");
 
@@ -3440,7 +3458,7 @@ mod tests {
         user.real_gidnumber = Some(2400);
         user.groups = vec![synthetic_primary_group(2400)];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache renamed user");
 
@@ -3474,7 +3492,7 @@ mod tests {
         };
         user.groups = vec![legacy.clone()];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache legacy fallback");
         resolver
@@ -3486,9 +3504,10 @@ mod tests {
         replacement.uuid = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         replacement.name = "replacement".into();
         replacement.spn = "replacement@example.com".into();
+        replacement.gidnumber = 3000;
         replacement.groups = vec![synthetic_primary_group(legacy.gidnumber)];
         resolver
-            .set_cache_usertoken(&mut replacement)
+            .set_cache_usertoken(&mut replacement, false)
             .await
             .expect("cache replacement user");
 
@@ -3525,7 +3544,7 @@ mod tests {
             }
             user.groups = vec![conflicting.clone()];
             resolver
-                .set_cache_usertoken(&mut user)
+                .set_cache_usertoken(&mut user, false)
                 .await
                 .expect("cache generic claim using Entra-reserved name");
             assert_eq!(user.groups.len(), 1);
@@ -3715,11 +3734,17 @@ mod tests {
                     2500
                 );
                 assert_eq!(
-                    resolver.get_initgroups(&entra.spn).await.unwrap(),
+                    resolver
+                        .get_initgroups(&entra.spn, OnExpiry::RefreshIfReachable)
+                        .await
+                        .unwrap(),
                     Some(vec![2400])
                 );
                 assert_eq!(
-                    resolver.get_initgroups(&oidc.spn).await.unwrap(),
+                    resolver
+                        .get_initgroups(&oidc.spn, OnExpiry::RefreshIfReachable)
+                        .await
+                        .unwrap(),
                     Some(vec![2600])
                 );
                 let mut txn = resolver.db.write().await;
@@ -3749,7 +3774,7 @@ mod tests {
         let mut old_user = test_token();
         old_user.groups = vec![synthetic.clone()];
         resolver
-            .set_cache_usertoken(&mut old_user)
+            .set_cache_usertoken(&mut old_user, false)
             .await
             .expect("cache stale Entra synthetic group");
 
@@ -3799,7 +3824,7 @@ mod tests {
         other.real_gidnumber = Some(2100);
         other.groups = vec![synthetic_primary_group(2100)];
         resolver
-            .set_cache_usertoken(&mut other)
+            .set_cache_usertoken(&mut other, false)
             .await
             .expect("cache other user");
         assert_eq!(other.groups.len(), 1);
@@ -3830,7 +3855,7 @@ mod tests {
             first.real_gidnumber = Some(2400);
             first.groups = vec![synthetic_primary_group(2400)];
             resolver
-                .set_cache_usertoken(&mut first)
+                .set_cache_usertoken(&mut first, false)
                 .await
                 .expect("cache first");
             let mut second = first.clone();
@@ -3839,7 +3864,7 @@ mod tests {
             second.spn = "second@example.com".to_string();
             second.gidnumber = 3000;
             resolver
-                .set_cache_usertoken(&mut second)
+                .set_cache_usertoken(&mut second, false)
                 .await
                 .expect("cache second");
             let real = GroupToken {
@@ -3853,9 +3878,10 @@ mod tests {
                 third.uuid = uuid::uuid!("dddddddd-dddd-dddd-dddd-dddddddddddd");
                 third.name = "third".to_string();
                 third.spn = "third@example.com".to_string();
+                third.gidnumber = 4000;
                 third.groups = vec![real.clone()];
                 resolver
-                    .set_cache_usertoken(&mut third)
+                    .set_cache_usertoken(&mut third, false)
                     .await
                     .expect("cache real member");
             } else {
@@ -3866,11 +3892,11 @@ mod tests {
             }
             // Both the GID and account update paths must commit without dangling FKs.
             resolver
-                .set_cache_usertoken(&mut first)
+                .set_cache_usertoken(&mut first, false)
                 .await
                 .expect("refresh first");
             resolver
-                .set_cache_usertoken(&mut second)
+                .set_cache_usertoken(&mut second, false)
                 .await
                 .expect("refresh second");
             let mut dbtxn = resolver.db.write().await;
@@ -3902,7 +3928,7 @@ mod tests {
             gidnumber: user.gidnumber,
         }];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache legacy fallback");
         let group = resolver
@@ -3922,7 +3948,7 @@ mod tests {
         let group = synthetic_primary_group(2000);
         user.groups = vec![group.clone()];
         resolver
-            .set_cache_usertoken(&mut user)
+            .set_cache_usertoken(&mut user, false)
             .await
             .expect("cache synthetic group");
         let result = resolver
@@ -4919,9 +4945,7 @@ where
         // object-id claim). update_group preserves a genuine directory row at
         // the GID, but replaces the obsolete UPN-named fallback representation.
         for group in &token.groups {
-            dbtxn
-                .update_group_with_owner(group, offset.as_secs(), Some(token.uuid))
-                .map_err(|_| ResolverError)?;
+            dbtxn.update_group_with_owner(group, offset.as_secs(), Some(token.uuid))?;
         }
         dbtxn
             .update_account(token, offset.as_secs())
