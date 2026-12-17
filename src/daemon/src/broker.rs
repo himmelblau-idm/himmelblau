@@ -36,6 +36,24 @@ struct AccountReq {
     username: String,
 }
 
+// Account hints can occur in both locations. Every supplied hint must name
+// the peer's account, and stable still requires at least one account hint.
+fn validate_accounts(
+    account: Option<&AccountReq>,
+    nested_account: Option<&AccountReq>,
+    expected_username: &str,
+) -> Result<(), Box<dyn Error>> {
+    if account.is_none() && nested_account.is_none() {
+        return Err("Missing account".into());
+    }
+    for account in [account, nested_account].into_iter().flatten() {
+        if account.username.to_lowercase() != expected_username.to_lowercase() {
+            return Err("Invalid request for user!".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 struct PopParamsReq {
     #[serde(rename = "authenticationScheme")]
@@ -153,14 +171,11 @@ impl HimmelblauBroker for Broker {
             .ok_or("Unable to find account")?;
         let request: TokenReq =
             serde_json::from_str(&request_json).map_err(|e| format!("{:?}", e))?;
-        // account can be at root (Firefox, Chrome) or in authParameters (Edge)
-        let account = match request.account {
-            Some(x) => x,
-            None => request.auth_parameters.account.ok_or("Missing account")?,
-        };
-        if account.username.to_lowercase() != user.spn.to_lowercase() {
-            return Err("Invalid request for user!".into());
-        }
+        validate_accounts(
+            request.account.as_ref(),
+            request.auth_parameters.account.as_ref(),
+            &user.spn,
+        )?;
         // Normalize and validate the redirect URI: treat empty/whitespace as
         // None, and reject values that are not valid URIs or that contain fragments.
         let redirect_uri = match request.auth_parameters.redirect_uri {
@@ -268,13 +283,14 @@ impl HimmelblauBroker for Broker {
         let authority_host = self.environment_for_account(&user.spn)?;
         let request: SsoCookieReq =
             serde_json::from_str(&request_json).map_err(|e| format!("{:?}", e))?;
-        let account = request
-            .account
-            .or_else(|| request.auth_parameters.and_then(|params| params.account))
-            .ok_or("Missing account")?;
-        if account.username.to_lowercase() != user.spn.to_lowercase() {
-            return Err("Invalid request for user!".into());
-        }
+        validate_accounts(
+            request.account.as_ref(),
+            request
+                .auth_parameters
+                .as_ref()
+                .and_then(|params| params.account.as_ref()),
+            &user.spn,
+        )?;
         // Extract sso_nonce from the ssoUrl query parameter if present.
         // When no sso_nonce is provided (proactive SSO flow, e.g. the linux-entra-sso
         // extension setting a static header), the cookie will be generated
@@ -337,7 +353,7 @@ impl HimmelblauBroker for Broker {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::SsoCookieReq;
+    use super::{validate_accounts, SsoCookieReq, TokenReq};
     use serde_json::json;
 
     #[test]
@@ -352,5 +368,77 @@ mod tests {
             request.auth_parameters.unwrap().account.unwrap().username,
             "alice@example.com"
         );
+    }
+
+    #[test]
+    fn every_account_hint_must_match_peer_for_tokens_and_cookies() {
+        let own = json!({"username": "ALICE@EXAMPLE.COM"});
+        let other = json!({"username": "bob@example.com"});
+        for (outer, nested, expected) in [
+            (own.clone(), json!(null), None),
+            (json!(null), own.clone(), None),
+            (own.clone(), own.clone(), None),
+            (
+                other.clone(),
+                own.clone(),
+                Some("Invalid request for user!"),
+            ),
+            (
+                own.clone(),
+                other.clone(),
+                Some("Invalid request for user!"),
+            ),
+            (
+                other.clone(),
+                json!(null),
+                Some("Invalid request for user!"),
+            ),
+            (json!(null), other, Some("Invalid request for user!")),
+            (json!(null), json!(null), Some("Missing account")),
+        ] {
+            let value = json!({
+                "account": outer,
+                "authParameters": {"account": nested, "requestedScopes": ["User.Read"]}
+            });
+            let token: TokenReq = serde_json::from_value(value.clone()).unwrap();
+            let cookie: SsoCookieReq = serde_json::from_value(value).unwrap();
+            for (account, nested) in [
+                (
+                    token.account.as_ref(),
+                    token.auth_parameters.account.as_ref(),
+                ),
+                (
+                    cookie.account.as_ref(),
+                    cookie
+                        .auth_parameters
+                        .as_ref()
+                        .and_then(|p| p.account.as_ref()),
+                ),
+            ] {
+                assert_eq!(
+                    validate_accounts(account, nested, "alice@example.com")
+                        .err()
+                        .map(|e| e.to_string())
+                        .as_deref(),
+                    expected,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn account_username_remains_required_and_malformed_accounts_are_rejected() {
+        for malformed in [
+            json!({}),
+            json!({"username": null}),
+            json!({"username": 42}),
+            json!("alice@example.com"),
+        ] {
+            for (outer, nested) in [(malformed.clone(), json!(null)), (json!(null), malformed)] {
+                let request = json!({"account": outer, "authParameters": {"account": nested, "requestedScopes": []}});
+                assert!(serde_json::from_value::<TokenReq>(request.clone()).is_err());
+                assert!(serde_json::from_value::<SsoCookieReq>(request).is_err());
+            }
+        }
     }
 }
