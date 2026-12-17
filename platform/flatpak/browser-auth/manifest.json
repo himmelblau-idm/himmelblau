@@ -1,0 +1,21 @@
+{
+  "manifest_version": 2,
+  "name": "Himmelblau Workspace Sign-in",
+  "version": "0.1.0",
+  "description": "Return the active workspace sign-in callback to the private Himmelblau authentication session.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "workspace-auth@himmelblau-idm.org",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "webRequest",
+    "webRequestBlocking",
+    "https://login.microsoftonline.com/applebroker/msauth*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  }
+}

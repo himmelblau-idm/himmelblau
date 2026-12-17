@@ -96,6 +96,30 @@ test-cargo-vet-review: ## Run offline cargo-vet review assistant regressions
 test-build-options: ## Run isolated package and configuration generator regressions
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_daemon_packaging.py scripts/test_gen_dockerfiles.py scripts/test_gen_dockerfiles_orchestrator.py scripts/test_orchestrator_config_options.py
 
+FLATPAK_ARGS ?=
+
+.PHONY: flatpak flatpak-install flatpak-run flatpak-check flatpak-clean test-flatpak
+flatpak: ## Build this working tree as a Workspace Flatpak in packaging/flatpak (no install)
+	python3 scripts/flatpak.py build $(FLATPAK_ARGS)
+
+flatpak-install: ## Install the built Workspace Flatpak for the current user on the test machine
+	python3 scripts/flatpak.py install $(FLATPAK_ARGS)
+
+flatpak-run: ## Launch the installed Workspace Flatpak on a Wayland test desktop
+	python3 scripts/flatpak.py run $(FLATPAK_ARGS)
+
+flatpak-check: ## Check the built Flatpak against its runtime without launching a session
+	python3 scripts/flatpak.py check $(FLATPAK_ARGS)
+
+flatpak-clean: ## Remove Workspace build output and caches (preserve installed application data)
+	python3 scripts/flatpak.py clean $(FLATPAK_ARGS)
+
+test-flatpak: ## Run Workspace packaging, supervisor and browser callback regressions
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_flatpak_build.py
+	PYTHONPATH=src/workspace PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s src/workspace/tests
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s platform/flatpak/browser-auth -p 'test_*.py'
+	node --test platform/flatpak/browser-auth/test_callback.cjs
+
 test-selinux: ## Test the SELinux policy to ensure it builds
 	./scripts/test_selinux_policy.py --fix -v --distros rocky8,rocky9,rocky10,fedora43,fedora44,fedora45,tumbleweed,sle16
 

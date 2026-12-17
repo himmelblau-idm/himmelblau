@@ -15,8 +15,10 @@
    You should have received a copy of the GNU General Public License
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+use clap::{Arg, Command};
 use himmelblau_unix_common::auth::{authenticate, MessagePrinter};
 use himmelblau_unix_common::config::HimmelblauConfig;
+use himmelblau_unix_common::constants::DEFAULT_CONFIG_PATH;
 use himmelblau_unix_common::i18n::{tr, translate_external_message};
 use himmelblau_unix_common::pam::{Options, PamResultCode};
 use identity_dbus_broker::{session_broker_serve, LogLevelCallbacks, SessionBroker};
@@ -487,6 +489,8 @@ struct InteractiveSessionBroker {
     timeout: u64,
     /// Himmelblau configuration (for main socket path, FIDO config, etc.).
     cfg: Arc<HimmelblauConfig>,
+    /// Optional application frontend. Native installations keep pinentry.
+    interactive_helper: Option<String>,
 }
 
 impl InteractiveSessionBroker {
@@ -616,6 +620,30 @@ impl InteractiveSessionBroker {
 
     /// Drive an interactive auth via pinentry to re-prime the daemon cache.
     fn run_interactive_auth(&self, account_id: &str) -> Result<(), dbus::MethodErr> {
+        if let Some(helper) = &self.interactive_helper {
+            // The helper receives only the selected account. Credentials and
+            // interactive replies stay on its private application IPC channel.
+            let status = std::process::Command::new(helper)
+                .arg("--authenticate")
+                .arg(account_id)
+                .env("HIMMELBLAU_CONFIG", self.cfg.get_config_file())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map_err(|_| {
+                    dbus::MethodErr::failed(
+                        &"Could not start the application authentication frontend",
+                    )
+                })?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(dbus::MethodErr::failed(
+                    &"Application authentication was cancelled or denied",
+                ))
+            };
+        }
         authenticate_with_retry(
             |msg_printer| {
                 if !interactive_session_available() {
@@ -727,7 +755,7 @@ impl SessionBroker for InteractiveSessionBroker {
 
         // No cookie: re-prime the PRT interactively, or surface the failure
         // (an empty response means no reply at all) when we cannot prompt.
-        if !interactive_session_available() {
+        if self.interactive_helper.is_none() && !interactive_session_available() {
             if resp.is_empty() {
                 return Err(dbus::MethodErr::failed(
                     &"PRT SSO cookie unavailable and no interactive session to re-authenticate",
@@ -785,6 +813,31 @@ impl SessionBroker for InteractiveSessionBroker {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let arguments = Command::new("himmelblau_broker")
+        .version(env!("CARGO_PKG_VERSION"))
+        .arg(
+            Arg::new("config")
+                .short('c')
+                .long("config")
+                .env("HIMMELBLAU_CONFIG")
+                .default_value(DEFAULT_CONFIG_PATH)
+                .help("Path to the Himmelblau configuration"),
+        )
+        .arg(
+            Arg::new("interactive-helper")
+                .long("interactive-helper")
+                .env("HIMMELBLAU_INTERACTIVE_HELPER")
+                .help("Absolute path to an application frontend accepting --authenticate UPN"),
+        )
+        .get_matches();
+    let interactive_helper = arguments.get_one::<String>("interactive-helper").cloned();
+    if interactive_helper
+        .as_ref()
+        .is_some_and(|helper| !std::path::Path::new(helper).is_absolute())
+    {
+        eprintln!("--interactive-helper must be an absolute executable path");
+        return ExitCode::FAILURE;
+    }
     let initial_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,authenticator=warn"));
     let (filter_layer, reload_handle) = reload::Layer::new(initial_filter);
@@ -824,7 +877,8 @@ async fn main() -> ExitCode {
     };
 
     // Read the configuration
-    let cfg = match HimmelblauConfig::new(None) {
+    let cfg = match HimmelblauConfig::new(arguments.get_one::<String>("config").map(String::as_str))
+    {
         Ok(c) => c,
         Err(e) => {
             error!("Failed to parse: {}", e);
@@ -859,6 +913,7 @@ async fn main() -> ExitCode {
                 broker_sock_path: broker_sock,
                 timeout,
                 cfg: broker_cfg,
+                interactive_helper,
             },
             "himmelblau_broker",
             log_callbacks,

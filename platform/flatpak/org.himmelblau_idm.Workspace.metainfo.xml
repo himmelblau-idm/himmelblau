@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.himmelblau_idm.Workspace</id>
+  <name>Himmelblau Workspace</name>
+  <summary>Sign in to a private work browser with Himmelblau</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>A separate Firefox profile and a private Himmelblau authentication service
+    for signing in to work websites. Authentication services run for the lifetime
+    of the workspace and do not integrate with the host login configuration.</p>
+    <p>This preview follows Himmelblau nightly and stable Firefox. A Wayland
+    desktop is required.</p>
+  </description>
+  <launchable type="desktop-id">org.himmelblau_idm.Workspace.desktop</launchable>
+  <url type="homepage">https://github.com/himmelblau-idm/himmelblau</url>
+  <url type="bugtracker">https://github.com/himmelblau-idm/himmelblau/issues</url>
+  <provides><binary>himmelblau-workspace</binary></provides>
+  <content_rating type="oars-1.1"/>
+</component>

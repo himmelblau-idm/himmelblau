@@ -1,0 +1,7 @@
+{
+  "name": "himmelblau_workspace_auth",
+  "description": "Himmelblau Workspace browser sign-in callback",
+  "path": "/app/bin/himmelblau-workspace-browser-host",
+  "type": "stdio",
+  "allowed_extensions": ["workspace-auth@himmelblau-idm.org"]
+}

@@ -9,6 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+clap.workspace = true
 dbus = "0.9.11"
 himmelblau_unix_common.workspace = true
 identity_dbus_broker.workspace = true

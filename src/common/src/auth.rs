@@ -20,6 +20,7 @@ use crate::config::HimmelblauConfig;
 use crate::hello_pin_complexity::{is_simple_pin, meets_intune_pin_policy};
 use crate::i18n::{self, tr, tr_fmt, trn_fmt};
 use crate::unix_proto::{ClientRequest, ClientResponse, PamAuthRequest, PamAuthResponse};
+pub use greeter_browser::{Callback as BrowserCallback, Challenge as BrowserChallenge};
 use regex::{Match, Regex};
 use std::io::{self, ErrorKind, Write};
 use std::sync::Arc;
@@ -72,10 +73,44 @@ macro_rules! auth_handle_mfa_resp {
     };
 }
 
+pub enum BrowserAuthResult {
+    Callback(BrowserCallback),
+    Unavailable,
+    Cancelled,
+}
+
 pub trait MessagePrinter: Send + Sync {
     fn supports_gdm_browser(&self) -> bool {
         false
     }
+    /// Opt in to the separate owner-only private workspace authentication request.
+    fn supports_workspace_browser(&self) -> bool {
+        false
+    }
+    /// Present a browser challenge. Native consumers retain the GDM transport.
+    fn present_browser(&self, challenge: BrowserChallenge) -> BrowserAuthResult {
+        #[cfg(target_os = "linux")]
+        {
+            match greeter_browser::transport::open(challenge, |path| {
+                self.print_sensitive(&format!("[GDM_BROWSER] {path}"));
+            }) {
+                Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
+                    BrowserAuthResult::Callback(callback)
+                }
+                Ok(greeter_browser::transport::BrowserResult::Unavailable) | Err(_) => {
+                    BrowserAuthResult::Unavailable
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            drop(challenge);
+            BrowserAuthResult::Unavailable
+        }
+    }
+    /// Report PIN proof only after the complete authentication attempt succeeds.
+    /// A prompt, submitted PIN, or browser-only success is not sufficient.
+    fn authentication_complete(&self, _result: &PamResultCode, _pin_verified: bool) {}
     fn print_text(&self, msg: &str);
     /// Show context for the next credential prompt. Printers may fold it into that prompt.
     fn print_prompt_description(&self, msg: &str) {
@@ -814,8 +849,12 @@ fn format_mfa_poll_message(msg: &str, service: &str, show_push_hint: bool) -> St
             "{message}\nNo push? Check your mobile device's internet connection.",
             &[("message", i18n::translate_external_message(msg))],
         )
-    } else if service != "gdm-password" && service != "broker-interactive" {
-        // GDM renders its own QR; broker-interactive uses pinentry, which
+    } else if !matches!(
+        service,
+        "gdm-password" | "broker-interactive" | "workspace-browser"
+    ) {
+        // GDM renders its own QR; the workspace opens its bundled browser.
+        // broker-interactive uses pinentry, which
         // panics on long Assuan payloads if we append unicode QR art.
         lazy_static! {
             // Avoid compiling a new Regex every time with a lazy_static ref
@@ -1444,6 +1483,8 @@ fn authenticate_request_response(
         }
     };
 
+    state.pin_verified = pin_proof_after_response(state.pin_verified, req, &response);
+
     let enrollment = match &response {
         PamAuthResponse::Input { enrollment, .. }
         | PamAuthResponse::MFAPoll { enrollment, .. }
@@ -1479,23 +1520,12 @@ fn authenticate_request_response(
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
         PamAuthResponse::Success => handle_pam_auth_response_success(),
         PamAuthResponse::BrowserSignIn(challenge) => {
-            #[cfg(target_os = "linux")]
-            let request = match greeter_browser::transport::open(challenge, |path| {
-                state
-                    .msg_printer
-                    .print_sensitive(&format!("[GDM_BROWSER] {path}"));
-            }) {
-                Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
-                    PamAuthRequest::BrowserSignIn(callback)
+            let request = match state.msg_printer.present_browser(challenge) {
+                BrowserAuthResult::Callback(callback) => PamAuthRequest::BrowserSignIn(callback),
+                BrowserAuthResult::Unavailable => PamAuthRequest::BrowserUnavailable,
+                BrowserAuthResult::Cancelled => {
+                    return PamWhatNext::Finish(PamResultCode::PAM_AUTH_ERR);
                 }
-                Ok(greeter_browser::transport::BrowserResult::Unavailable) | Err(_) => {
-                    PamAuthRequest::BrowserUnavailable
-                }
-            };
-            #[cfg(not(target_os = "linux"))]
-            let request = {
-                drop(challenge);
-                PamAuthRequest::BrowserUnavailable
             };
             PamWhatNext::Next(ClientRequest::PamAuthenticateStep(request))
         }
@@ -1574,10 +1604,52 @@ struct AuthenticateState {
     poll_attempt: i32,
     polling_interval: u32,
     enrollment_qr_active: bool,
+    pin_verified: bool,
+}
+
+fn pin_proof_after_response(
+    previously_verified: bool,
+    request: &ClientRequest,
+    response: &PamAuthResponse,
+) -> bool {
+    // Every initialization starts a new attempt, including automatic retry after denial.
+    if matches!(
+        request,
+        ClientRequest::PamAuthenticateInit(..)
+            | ClientRequest::PamAuthenticateInitGdm(..)
+            | ClientRequest::PamAuthenticateInitWorkspace(..)
+    ) || matches!(
+        response,
+        PamAuthResponse::Denied(_) | PamAuthResponse::InitDenied { .. } | PamAuthResponse::Unknown
+    ) {
+        return false;
+    }
+    if matches!(
+        request,
+        ClientRequest::PamAuthenticateStep(
+            PamAuthRequest::Pin { .. } | PamAuthRequest::SetupPin { .. }
+        )
+    ) {
+        // A repeated PIN/setup prompt has not accepted the submitted credential. Other
+        // next steps occur only after the provider loads/provisions the Hello key; they
+        // can require additional online MFA or TOTP before final success.
+        return !matches!(
+            response,
+            PamAuthResponse::Pin | PamAuthResponse::SetupPin { .. }
+        );
+    }
+    previously_verified
 }
 
 impl AuthenticateState {
     fn initial_request(&self) -> ClientRequest {
+        if self.service == "workspace-browser" && self.msg_printer.supports_workspace_browser() {
+            return ClientRequest::PamAuthenticateInitWorkspace(
+                self.account_id.clone(),
+                self.opts.no_hello_pin,
+                self.opts.force_reauth,
+            );
+        }
         if self.service == "gdm-password"
             && !self.cfg.get_enable_experimental_mfa()
             && self.msg_printer.supports_gdm_browser()
@@ -1710,6 +1782,7 @@ pub fn authenticate_with_client(
         poll_attempt: -1,
         polling_interval: 2,
         enrollment_qr_active: false,
+        pin_verified: false,
     };
 
     // This is the initial request to the daemon
@@ -1721,6 +1794,10 @@ pub fn authenticate_with_client(
             PamWhatNext::Next(next_request) => req = next_request,
             PamWhatNext::Finish(pam_result_code) => {
                 state.clear_enrollment_qr();
+                state.msg_printer.authentication_complete(
+                    &pam_result_code,
+                    pam_result_code == PamResultCode::PAM_SUCCESS && state.pin_verified,
+                );
                 return pam_result_code;
             }
         }
@@ -1780,6 +1857,127 @@ mod tests {
     use std::fs;
     use std::io::Error as IoError;
     use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct WorkspaceTestPrinter {
+        pin_verified: Mutex<bool>,
+    }
+
+    #[allow(clippy::unwrap_used)]
+    impl MessagePrinter for WorkspaceTestPrinter {
+        fn supports_workspace_browser(&self) -> bool {
+            true
+        }
+        fn print_text(&self, _: &str) {}
+        fn print_error(&self, _: &str) {}
+        fn prompt_echo_on(&self, _: &str) -> Option<String> {
+            Some("725938".into())
+        }
+        fn prompt_echo_off(&self, _: &str) -> Option<String> {
+            Some("725938".into())
+        }
+        fn present_browser(&self, _: BrowserChallenge) -> BrowserAuthResult {
+            BrowserAuthResult::Callback(BrowserCallback(
+                "https://example.test/callback?code=test&state=test".into(),
+            ))
+        }
+        fn authentication_complete(&self, result: &PamResultCode, pin_verified: bool) {
+            *self.pin_verified.lock().unwrap() =
+                result == &PamResultCode::PAM_SUCCESS && pin_verified;
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn workspace_pin_proof_tracks_the_successful_daemon_conversation() {
+        use std::io::Read;
+
+        let browser = || {
+            let (challenge, _) = BrowserChallenge::new(
+                "https://example.test/authorize".into(),
+                "https://example.test/callback".into(),
+            );
+            PamAuthResponse::BrowserSignIn(challenge)
+        };
+        for (responses, expected_pin) in [
+            (vec![browser(), PamAuthResponse::Success], false),
+            (
+                vec![PamAuthResponse::Pin, browser(), PamAuthResponse::Success],
+                true,
+            ),
+            (
+                vec![
+                    PamAuthResponse::SetupPin {
+                        msg: "Set up PIN".into(),
+                    },
+                    PamAuthResponse::Success,
+                ],
+                true,
+            ),
+            (
+                vec![
+                    PamAuthResponse::Pin,
+                    PamAuthResponse::Denied("Wrong PIN".into()),
+                    browser(),
+                    PamAuthResponse::Success,
+                ],
+                false,
+            ),
+        ] {
+            let (state, listener) = test_password_state(Arc::new(RecordingPrinter::default()));
+            let path = listener
+                .local_addr()
+                .unwrap()
+                .as_pathname()
+                .unwrap()
+                .to_owned();
+            let worker = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                for (index, response) in responses.into_iter().enumerate() {
+                    let mut request = Vec::new();
+                    let request = loop {
+                        let mut bytes = [0; 4096];
+                        let length = socket.read(&mut bytes).unwrap();
+                        assert!(length > 0);
+                        request.extend_from_slice(&bytes[..length]);
+                        if let Ok(request) = serde_json::from_slice::<ClientRequest>(&request) {
+                            break request;
+                        }
+                    };
+                    if index == 0 {
+                        assert!(matches!(
+                            request,
+                            ClientRequest::PamAuthenticateInitWorkspace(..)
+                        ));
+                    }
+                    serde_json::to_writer(
+                        &mut socket,
+                        &ClientResponse::PamAuthenticateStepResponse(response),
+                    )
+                    .unwrap();
+                }
+            });
+            let printer = Arc::new(WorkspaceTestPrinter::default());
+            assert_eq!(
+                authenticate_with_client(
+                    state.daemon_client,
+                    None,
+                    state.cfg,
+                    "user@example.com",
+                    "workspace-browser",
+                    Options::default(),
+                    printer.clone(),
+                ),
+                PamResultCode::PAM_SUCCESS
+            );
+            assert_eq!(*printer.pin_verified.lock().unwrap(), expected_pin);
+            worker.join().unwrap();
+            fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn mfa_dispatch_prompts_for_emailotp_and_preserves_other_channels() {
@@ -2298,6 +2496,7 @@ mod tests {
                 poll_attempt: 0,
                 polling_interval: 0,
                 enrollment_qr_active: false,
+                pin_verified: false,
             },
             listener,
         )

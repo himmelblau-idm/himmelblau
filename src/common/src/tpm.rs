@@ -14,6 +14,7 @@ use kanidm_hsm_crypto::structures::LoadableStorageKey;
 use kanidm_hsm_crypto::AuthValue;
 use std::error::Error;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use tokio::fs::File;
@@ -62,7 +63,9 @@ fn validate_hsm_pin_path(hsm_pin_path: &str) -> Result<PathBuf, Box<dyn Error>> 
         "/var/lib/private/himmelblaud",
         "/run/credentials/himmelblaud.service",
     ];
-    if !ALLOWED_PREFIXES.iter().any(|p| canonical.starts_with(p)) {
+    if !ALLOWED_PREFIXES.iter().any(|p| canonical.starts_with(p))
+        && !is_private_workspace_hsm_pin(&canonical)
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
@@ -75,6 +78,41 @@ fn validate_hsm_pin_path(hsm_pin_path: &str) -> Result<PathBuf, Box<dyn Error>> 
     }
 
     Ok(canonical)
+}
+
+/// The optional Flatpak stores its software-HSM material in its own persistent
+/// data directory. This exception does not change native daemon defaults.
+fn is_private_workspace_hsm_pin(path: &Path) -> bool {
+    if std::env::var("FLATPAK_ID").as_deref() != Ok("org.himmelblau_idm.Workspace")
+        || !Path::new("/.flatpak-info").is_file()
+    {
+        return false;
+    }
+    let Some(data_home) = std::env::var_os("XDG_DATA_HOME") else {
+        return false;
+    };
+    let Ok(data_home) = Path::new(&data_home).canonicalize() else {
+        return false;
+    };
+    let Ok(state) = data_home.join("himmelblau-workspace").canonicalize() else {
+        return false;
+    };
+    if !state.starts_with(&data_home) || path != state.join("hsm-pin") {
+        return false;
+    }
+    // Both the state directory and any existing PIN must belong to this app's
+    // UID and exclude group/other access. The launcher creates them with 0077.
+    let uid = unsafe { libc::geteuid() };
+    let Ok(metadata) = std::fs::metadata(&state) else {
+        return false;
+    };
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+        return false;
+    }
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.uid() == uid && metadata.mode() & 0o077 == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Returns whether a PIN path is provided as a decrypted systemd service credential.

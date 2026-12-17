@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Himmelblau Workspace
+Comment=Sign in to a private work browser with Himmelblau
+Exec=himmelblau-workspace
+Icon=org.himmelblau_idm.Workspace
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true

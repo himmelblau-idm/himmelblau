@@ -1,0 +1,3 @@
+#!/bin/sh
+export PYTHONPATH=/app/lib/himmelblau-workspace
+exec python3 -m himmelblau_workspace "$@"
