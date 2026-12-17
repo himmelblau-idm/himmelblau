@@ -35,9 +35,8 @@ if [ "$(dpkg --print-architecture)" != amd64 ]; then
     exit 1
 fi
 if [ "${DEBIAN_FRONTEND:-}" = noninteractive ] || [ ! -t 0 ]; then
-    echo 'Native Chromium or Chrome is required. Run this setup interactively to authorize the Google Chrome repository.' >&2
-    exit 1
-fi
+    echo 'Warning: adding the Google Chrome APT repository and installing google-chrome-stable for the greeter.' >&2
+else
 cat <<'NOTICE'
 Ubuntu's Chromium package is a Snap launcher and cannot run in the isolated
 GDM sign-in service. This feature requires a native Chromium browser.
@@ -49,6 +48,7 @@ NOTICE
 printf 'Allow adding the Google Chrome repository and installing Chrome? [y/N] '
 read -r consent || exit 1
 case "$consent" in y|Y|yes|YES) ;; *) echo 'Setup declined.' >&2; exit 1 ;; esac
+fi
 
 apt-get install -y ca-certificates curl gnupg
 # Reuse an existing administrator-configured Chrome source, avoiding
