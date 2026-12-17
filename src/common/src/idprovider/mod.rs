@@ -134,7 +134,7 @@ impl IdProviderProxy {
                     error!("Failed initializing provider: {:?}", e);
                     anyhow!("Failed to initialize the provider")
                 })?;
-                let app = BrokerClientApplication::new(
+                let mut app = BrokerClientApplication::new(
                     None,
                     app_id.as_deref(),
                     None,
@@ -146,6 +146,7 @@ impl IdProviderProxy {
                     error!("Failed initializing provider: {:?}", e);
                     anyhow!("{:?}", e)
                 })?;
+                app.set_request_kerberos_tgt(config.lock().await.get_request_kerberos_tgt());
                 let provider = HimmelblauProvider::new(app, &config, &domain, graph, &idmap)
                     .map_err(|e| {
                         error!("Failed to initialize the provider: {:?}", e);
