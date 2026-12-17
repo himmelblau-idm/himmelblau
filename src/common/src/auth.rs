@@ -407,18 +407,55 @@ fn fido_auth_inner(
     Ok(result_str)
 }
 
-/// HID report descriptor bytes for "Usage Page (FIDO Alliance, 0xF1D0)".
-const FIDO_USAGE_PAGE: [u8; 3] = [0x06, 0xD0, 0xF1];
-
+/// Whether a HID report descriptor declares a FIDO authenticator: Usage Page
+/// FIDO Alliance (0xF1D0) with Usage CTAPHID (0x01). Reads the items the way
+/// the authenticator crate does (transport/hidproto.rs, has_fido_usage): the
+/// first Usage Page and Usage pair decides, whatever the data size of each item.
 fn report_descriptor_is_fido(descriptor: &[u8]) -> bool {
-    descriptor
-        .windows(FIDO_USAGE_PAGE.len())
-        .any(|w| w == FIDO_USAGE_PAGE)
+    const FIDO_USAGE_PAGE: u32 = 0xF1D0;
+    const FIDO_USAGE_CTAPHID: u32 = 0x01;
+    let (mut usage_page, mut usage) = (None, None);
+    let mut rest = descriptor;
+    while let Some(&prefix) = rest.first() {
+        if prefix == 0xFE {
+            // Long item: 0xFE, data size, long item tag, data.
+            let Some(&size) = rest.get(1) else { break };
+            let skip = 3 + size as usize;
+            if skip > rest.len() {
+                break;
+            }
+            rest = &rest[skip..];
+            continue;
+        }
+        // Short item: the low two bits give the data size (3 means 4 bytes).
+        let size = match prefix & 0x03 {
+            3 => 4,
+            n => n as usize,
+        };
+        if 1 + size > rest.len() {
+            break;
+        }
+        let value = rest[1..=size]
+            .iter()
+            .rev()
+            .fold(0u32, |v, b| (v << 8) | u32::from(*b));
+        match prefix & 0xFC {
+            0x04 => usage_page = Some(value),
+            0x08 => usage = Some(value),
+            _ => {}
+        }
+        if let (Some(page), Some(usage)) = (usage_page, usage) {
+            return page == FIDO_USAGE_PAGE && usage == FIDO_USAGE_CTAPHID;
+        }
+        rest = &rest[1 + size..];
+    }
+    false
 }
 
 /// Whether a USB FIDO authenticator is plugged in, from the HID
-/// report descriptors in sysfs. Reports true when sysfs can't be read, so
-/// the caller keeps waiting for a key as before.
+/// report descriptors in sysfs. Reports true when sysfs or a descriptor can't
+/// be read (other than a device going away), so the caller keeps waiting for a
+/// key as before.
 fn fido_hid_device_present() -> bool {
     let entries = match std::fs::read_dir("/sys/class/hidraw") {
         Ok(entries) => entries,
@@ -430,9 +467,15 @@ fn fido_hid_device_present() -> bool {
         }
     };
     entries.flatten().any(|entry| {
-        std::fs::read(entry.path().join("device/report_descriptor"))
-            .map(|descriptor| report_descriptor_is_fido(&descriptor))
-            .unwrap_or(false)
+        match std::fs::read(entry.path().join("device/report_descriptor")) {
+            Ok(descriptor) => report_descriptor_is_fido(&descriptor),
+            // The device went away while we looked.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                debug!("Cannot read {:?}: {:?}", entry.path(), e);
+                true
+            }
+        }
     })
 }
 
@@ -1296,10 +1339,11 @@ fn handle_pam_auth_response_fido(
     let mut can_qr_bluetooth = has_cross_device && has_bt;
     // When the security key is the only way in, wait up to fido_timeout for one
     // to be plugged in. Without one, FidoUnavailable lets the daemon restart
-    // the sign-in with a method that needs no key.
+    // the sign-in with a method that needs no key. QR/Bluetooth is only offered
+    // on the graphical login, so elsewhere it doesn't count as another way in.
     let account_has_key = has_physical_security_key;
     let has_physical_security_key = has_physical_security_key
-        && (can_qr_bluetooth
+        && ((can_qr_bluetooth && is_graphical)
             || wait_for_fido_key(state.msg_printer.as_ref(), &fido_prompt, timeout_ms));
     if account_has_key && !has_physical_security_key {
         debug!("FIDO auth: no security key was plugged in within fido_timeout");
@@ -1843,10 +1887,23 @@ mod tests {
         assert!(report_descriptor_is_fido(&[
             0x06, 0xD0, 0xF1, 0x09, 0x01, 0xA1, 0x01
         ]));
+        // The same with the usage page as a 4-byte item.
+        assert!(report_descriptor_is_fido(&[
+            0x07, 0xD0, 0xF1, 0x00, 0x00, 0x09, 0x01, 0xA1, 0x01
+        ]));
+        // Usage Page (FIDO Alliance) with another usage.
+        assert!(!report_descriptor_is_fido(&[0x06, 0xD0, 0xF1, 0x09, 0x02]));
         // Usage Page (Generic Desktop), Usage (Keyboard), Collection (Application)
         assert!(!report_descriptor_is_fido(&[
             0x05, 0x01, 0x09, 0x06, 0xA1, 0x01
         ]));
+        // A long item before the FIDO usage is skipped.
+        assert!(report_descriptor_is_fido(&[
+            0xFE, 0x02, 0x10, 0xAA, 0xBB, 0x06, 0xD0, 0xF1, 0x09, 0x01
+        ]));
+        // Truncated items.
+        assert!(!report_descriptor_is_fido(&[0x06, 0xD0]));
+        assert!(!report_descriptor_is_fido(&[0xFE, 0x05, 0x10]));
         assert!(!report_descriptor_is_fido(&[]));
     }
 

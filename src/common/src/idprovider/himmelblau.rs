@@ -643,6 +643,8 @@ impl HimmelblauProvider {
     /// Auth options for restarting a sign-in after the client reported that
     /// no FIDO device is usable: as for the first attempt, but without any
     /// FIDO option, so Entra offers a method that needs no security key.
+    /// ForceMFA always: the first attempt already reached a FIDO challenge, so
+    /// MFA is required, and without it Entra may answer with no MFA flow.
     async fn auth_options_without_fido(
         &self,
         service: &str,
@@ -659,9 +661,7 @@ impl HimmelblauProvider {
         if !with_password && cfg.get_enable_passwordless() {
             opts.push(AuthOption::Passwordless);
         }
-        if is_remote_service || !cfg.get_allow_console_password_only() {
-            opts.push(AuthOption::ForceMFA);
-        }
+        opts.push(AuthOption::ForceMFA);
         if is_remote_service {
             opts.push(AuthOption::RemoteSession);
         }
