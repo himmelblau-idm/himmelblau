@@ -3308,6 +3308,47 @@ mod tests {
 
         assert!(result.is_err());
     }
+
+    #[tokio::test]
+    async fn pending_mfa_cannot_use_cached_password_offline() {
+        let resolver = setup_resolver().await;
+        resolver
+            .set_cache_userpassword(test_token().uuid, "cached-password")
+            .await
+            .expect("failed to seed cached password");
+        resolver.client.set_cache_state(CacheState::Offline);
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let mut auth_session = AuthSession::InProgress {
+            account_id: "testuser@example.com".to_string(),
+            service: "gdm-password".to_string(),
+            id: Id::Name("testuser@example.com".to_string()),
+            token: Some(Box::new(test_token())),
+            pending_password: None,
+            cache_generation: 0,
+            identity_staged: false,
+            online_at_init: true,
+            cred_handler: AuthCredHandler::MFA {
+                flow: Box::default(),
+                password: Some("cached-password".to_string()),
+                extra_data: None,
+                reauth_hello_pin: Some("123456".to_string().into()),
+            },
+            shutdown_rx,
+            no_hello_pin: false,
+            force_reauth: false,
+        };
+
+        let result = resolver
+            .pam_account_authenticate_step(
+                &mut auth_session,
+                PamAuthRequest::Password {
+                    cred: "cached-password".to_string(),
+                },
+            )
+            .await;
+
+        assert!(result.is_err());
+    }
 }
 
 impl<I> Resolver<I>

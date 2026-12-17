@@ -3,8 +3,9 @@
 This backport targets the existing stable maintenance branch at `b11b8b4c`.
 The upstream reference is `main` at `a8231bac0834948fd14bf5928b0d7a799b86808c`
 (the final #2151 commit). Existing stable backports and newer action pins are
-preserved. Tests and builds have **not** been run locally; the full GitHub CI
-run and investigation of its failures are deferred.
+preserved. The initial backport deferred testing to hosted CI. The follow-up
+below records the resulting CI failures and the stable adaptations used to
+repair them; hosted package smoke validation is still required.
 
 ## Upstream sources
 
@@ -15,7 +16,9 @@ run and investigation of its failures are deferred.
 | #2083, `15f7386e` | Authenticator, Remote NGC, transport hardening and stricter witnesses. |
 | #2102, `d66d2bec` | Read only completed fixture request records. |
 | #2085, `b59c9b99` | NSS group-resolution smoke assertions only. |
-| #2089, `438c7b44` | Sign-in-frequency smoke scenarios and fixture support only. |
+| #2089, `438c7b44` | Sign-in-frequency smoke scenarios, fixture support, and adapted production recovery after the hosted broker failure exposed the missing prerequisites. |
+| #2151 follow-up, `8cacc45c` | Preserve AADSTS70043 through decoupled Hello application fallback, adapted for stable's APIs and both SDK error formats. |
+| #2140, `b0c64019` | Recover existing Hello sessions after AADSTS50196 using the adapted recovery flow; retain initial provisioning behavior. |
 | #2151, through `a8231bac` | Prepared guests, isolated SDK reuse, smoke caches/timings, shared Debian compilation, APT retries, Cargo caches/tools, resource diagnostics and workflow concurrency. |
 | #1325, `200153d9`, and test follow-ups | HSM credential initializer regressions without production script changes. |
 | #1967, `e4b1bc75` | Daemon post-install compatibility regressions. |
@@ -79,24 +82,59 @@ module options. Its generic comparison still detects service drift.
 
 ## Production boundary and hosted follow-up
 
-The only new authentication behavior is the explicitly requested EmailOTP
-prompt dispatch, with its upstream regression tests. Other Rust changes are
-upstream test-scoped lint allowances and equivalent test assertions needed for
-all-target Clippy. The production NSS, HSM, NixOS and SSO policy implementations
-are unchanged. Packaging generator changes are limited to CI/build reuse and
-bounded dependency installation retries.
+Authentication changes now include EmailOTP prompt dispatch, rejection of
+conflicting broker account hints, Hello recovery after sign-in-frequency expiry
+(AADSTS70043), and the requested #2140 request-loop recovery (AADSTS50196).
+The broker validates both supplied account hints while preserving stable's
+requirement for an explicit username. Recovery retains the Hello key and
+validated PIN through MFA, password fallback and password change. Rejected
+sealed and in-memory PRTs are removed before fresh authentication. Pending
+reauthentication must complete online. These changes do not alter the broker
+wire format, configuration, or persisted credential format.
 
-Do not import the production resolver changes from #2085, the Hello state-machine
-changes from #2089, or #2151's carried sign-in-frequency authentication fix
-without reviewing actual hosted failures. Collabora, Chromium greeter,
-orchestrator opt-in behavior, maintenance automation and review-policy
-infrastructure are outside this backport.
+The #2089/#2140 adaptations retain stable's loaded-key APIs, PRT renewal and
+refresh-token fallback. They do not import the deferred PRT-reuse optimization.
+The new-provisioning flag used by #2140 is true only for SetupPin and false for
+an ordinary PIN login. The unrelated resolver change from #2085, Collabora,
+Chromium greeter, orchestrator opt-in behavior, maintenance automation and
+review-policy infrastructure remain outside this backport.
+
+The hosted run at `f3770ed8` passed the workspace tests but failed the separate
+Chrono test because the override was not a workspace member. Chrono is now an
+explicit member with its dev-dependency in the lockfile and generated Nix graph;
+CI tests it both with and without serde. Both smoke jobs failed the same 83
+scenarios at the nested broker-account rejection assertion, before the
+sign-in-frequency scenarios reached their fault injection. The broker fix
+keeps those assertions strict. The authentication follow-ups cover the missing
+recovery behavior identified while reviewing those masked paths.
 
 For the later full GitHub run, require both package smoke jobs, strict source
 inventory/runtime witness gates, all Rust test configurations, all-target
 Clippy, native linking, Nix builds/service checks and the added script suites.
 Review every skipped test against the table above and inspect per-scenario
 diagnostics, resource samples and cache timings. Existing supported behavior
-must fail its checks when defective; follow-up product fixes need the hosted
-evidence. No CI success, performance improvement, or production defect fix is
-claimed before that run.
+must fail its checks when defective. Local unit checks do not establish that
+the installed-stack scenarios pass; both hosted smoke jobs must complete after
+these fixes before claiming CI success or release readiness.
+
+## Local verification of the CI repairs
+
+On openSUSE Tumbleweed (20261206), the repaired tree passed:
+
+- `cargo test --locked`: 481 passed, none failed or ignored. A process subreaper
+  reaped orphaned compliance-test grandchildren because this container's PID 1
+  does not reap them.
+- `cargo test -p aad-tool --no-default-features --locked`: 37 passed.
+- Chrono tests with no default features: 4 passed without serde, 5 with serde,
+  including `optional_unix_seconds_json`.
+- Smoke tooling: 38 package tests, 32 protocol tests, 8 inventory tests passed.
+- `cargo fmt --all -- --check`, `git diff --check`, and
+  `cargo clippy --all-features --all-targets --keep-going --locked` passed.
+- `cargo build --all-features --all-targets --locked` passed, including native
+  linking of the optional targets, fuzz binaries and shared libraries.
+- crate2nix 0.15.0 regenerated `Cargo.nix` without a diff after the workspace and
+  dev-dependency update.
+
+Docker and Podman are unavailable in this environment. Candidate package builds,
+installed authentication smoke scenarios, hosted Build status, and Nix builds
+remain required on the repaired PR head.

@@ -280,6 +280,17 @@ fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
     error_codes.contains(&SIGN_IN_FREQUENCY_EXPIRED) && !is_device_removed_error(error_codes)
 }
 
+fn is_client_request_loop(error: &MsalError) -> bool {
+    const CLIENT_REQUEST_LOOP: u32 = 50196;
+    match error {
+        MsalError::AcquireTokenFailed(response) => {
+            response.error_codes.contains(&CLIENT_REQUEST_LOOP)
+        }
+        MsalError::AADSTSError(response) => response.code == CLIENT_REQUEST_LOOP,
+        _ => false,
+    }
+}
+
 const SIGN_IN_FREQUENCY_EXPIRED: u32 = 70043;
 
 fn is_sign_in_frequency_error(error: &MsalError) -> bool {
@@ -2961,7 +2972,7 @@ impl IdProvider for HimmelblauProvider {
             }};
         }
         macro_rules! auth_and_validate_hello_key {
-            ($hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr) => {{
+            ($hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr, $hello_key_was_just_provisioned:expr) => {{
                 // CRITICAL: Validate that we can load the key, otherwise the offline
                 // fallback will allow the user to authenticate with a bad PIN here.
                 // `acquire_token_by_hello_for_business_key` CAN (and probably will)
@@ -3077,6 +3088,10 @@ impl IdProvider for HimmelblauProvider {
                                 AuthCacheAction::None,
                             ));
                         }
+                        Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                            info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                            request_reauth!($cred.clone());
+                        }
                         Err(ref e) if is_sign_in_frequency_error(e) => {
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                             request_reauth!($cred.clone());
@@ -3108,6 +3123,10 @@ impl IdProvider for HimmelblauProvider {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(ref e) if is_sign_in_frequency_error(e) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -3155,6 +3174,10 @@ impl IdProvider for HimmelblauProvider {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(ref e) if is_sign_in_frequency_error(e) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -3206,6 +3229,10 @@ impl IdProvider for HimmelblauProvider {
                                 Ok(token) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                     token
+                                }
+                                Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                    info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                    request_reauth!($cred.clone());
                                 }
                                 Err(ref e) if is_sign_in_frequency_error(e) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -3976,7 +4003,7 @@ impl IdProvider for HimmelblauProvider {
                         IdpError::Tpm
                     })?;
 
-                auth_and_validate_hello_key!(hello_key, keytype, pin, require_hello_totp)
+                auth_and_validate_hello_key!(hello_key, keytype, pin, require_hello_totp, true)
             }
             (_, PamAuthRequest::Pin { cred }) => {
                 let (hello_key, keytype) =
@@ -3985,7 +4012,7 @@ impl IdProvider for HimmelblauProvider {
                             error!("Online authentication failed. Hello key missing.");
                         })?;
 
-                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp)
+                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp, false)
             }
             // Sign-in frequency optimization: Password-first flow for console logins.
             // This handler validates password via ROPC, then checks PRT for sign-in
@@ -6381,5 +6408,27 @@ mod tests {
             super::fido_unavailable_handler(None),
             AuthCredHandler::None
         ));
+    }
+
+    #[test]
+    fn client_request_loop_matches_structured_entra_errors() {
+        for code in [50196, 135010, 50034] {
+            let error = MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![code],
+            });
+            assert_eq!(super::is_client_request_loop(&error), code == 50196);
+            assert_eq!(
+                super::is_client_request_loop(&MsalError::AADSTSError(AADSTSError::new(
+                    code, None
+                ))),
+                code == 50196
+            );
+        }
+        assert!(!super::is_client_request_loop(&MsalError::RequestFailed(
+            "network down".to_string()
+        )));
     }
 }
