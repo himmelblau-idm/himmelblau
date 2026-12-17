@@ -107,6 +107,23 @@ const THROTTLING_ERROR: u32 = 90055;
 // AADSTS90006: ExternalServerRetryableError - The service is temporarily unavailable.
 const RETRYABLE_ERROR: u32 = 90006;
 
+// Only a user-backed refresh can update cached memberships. Keep app-first
+// discovery for new users and the directory fallback after a cache miss.
+async fn try_app_lookup(
+    cached_user: bool,
+    refresh: &Result<RefreshCacheEntry, IdpError>,
+    lookup: impl std::future::Future<Output = Result<Option<UserToken>, IdpError>>,
+) -> Result<Option<UserTokenState>, IdpError> {
+    if cached_user && refresh.is_ok() {
+        return Ok(None);
+    }
+    match lookup.await {
+        Ok(user) => Ok(user.map(UserTokenState::LookupOnly)),
+        Err(_) if refresh.is_ok() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn unexpired_prt_entry(prt: SealedData, prt_expired: bool) -> Option<RefreshCacheEntry> {
     (!prt_expired).then_some(RefreshCacheEntry::Prt(prt))
 }
@@ -1127,7 +1144,7 @@ impl IdProvider for HimmelblauProvider {
                 match app
                     .acquire_token_silent(
                         vec!["00000003-0000-0000-c000-000000000000/.default"],
-                        Some(tpm),
+                        Some(&mut *tpm),
                 )
                 .await
                 {
@@ -1149,10 +1166,7 @@ impl IdProvider for HimmelblauProvider {
                                         if let Some(old_token) = old_token {
                                             token.displayname.clone_from(&old_token.displayname)
                                         }
-                                        // App credentials authenticate the directory lookup,
-                                        // not this user on the host. Only user authentication
-                                        // or a refresh-token-backed result may populate the cache.
-                                        return Ok(UserTokenState::LookupOnly(token));
+                                        return Ok(Some(token));
                                     }
                                     Err(e) => {
                                         error!(?e, "Failed to obtain token from user object using confidential client");
@@ -1171,11 +1185,17 @@ impl IdProvider for HimmelblauProvider {
             }};
         }
 
-        // If we have ConfidentialClient creds, use those
-        if let Ok(Some((client_id, creds))) =
-            confidential_client_creds(tpm, keystore, machine_key, &self.domain)
-        {
-            fetch_user_confidential_client!(&client_id, creds)
+        let refresh = self.refresh_cache.refresh_token(&account_id).await;
+        let app_lookup = async {
+            if let Ok(Some((client_id, creds))) =
+                confidential_client_creds(tpm, keystore, machine_key, &self.domain)
+            {
+                fetch_user_confidential_client!(&client_id, creds);
+            }
+            Ok(None)
+        };
+        if let Some(user) = try_app_lookup(old_token.is_some(), &refresh, app_lookup).await? {
+            return Ok(user);
         }
 
         let idmap_cache = StaticIdCache::new(ID_MAP_CACHE, false).map_err(|e| {
@@ -1312,9 +1332,10 @@ impl IdProvider for HimmelblauProvider {
                 }
             };
         }
-        let refresh_cache_entry = match self.refresh_cache.refresh_token(&account_id).await {
+        let refresh_cache_entry = match refresh {
             Ok(refresh_cache_entry) => refresh_cache_entry,
-            Err(_) => fake_user!(),
+            Err(IdpError::NotFound { .. }) => fake_user!(),
+            Err(e) => return Err(e),
         };
         // If an app_id is defined in the config, the app should have the
         // GroupMember.Read.All API permission.
@@ -5804,6 +5825,62 @@ mod tests {
     use himmelblau::{MFAAuthContinue, MfaMethodInfo};
     use kanidm_hsm_crypto::structures::SealedData;
     use zeroize::Zeroizing;
+
+    #[tokio::test]
+    async fn cached_user_refresh_precedes_app_lookup() {
+        use super::{try_app_lookup, IdpError, RefreshCache, UserToken, UserTokenState};
+
+        let account = "user@example.com";
+        let app = async || {
+            Ok(Some(UserToken {
+                name: account.into(),
+                spn: account.into(),
+                uuid: uuid::Uuid::nil(),
+                real_gidnumber: None,
+                gidnumber: 2000,
+                displayname: String::new(),
+                shell: None,
+                groups: vec![],
+                tenant_id: None,
+                valid: true,
+            }))
+        };
+        let cache = RefreshCache::new();
+        let missing = cache.refresh_token(account).await;
+        for cached in [false, true] {
+            assert!(matches!(
+                try_app_lookup(cached, &missing, app()).await,
+                Ok(Some(UserTokenState::LookupOnly(_)))
+            ));
+        }
+        let failed = async { Err(IdpError::BadRequest) };
+        assert!(matches!(
+            try_app_lookup(false, &missing, failed).await,
+            Err(IdpError::BadRequest)
+        ));
+
+        let prt = SealedData::SoftV1 {
+            data: Zeroizing::new(vec![1]),
+            tag: [1; 16],
+            iv: [1; 16],
+        };
+        for entry in [
+            RefreshCacheEntry::RefreshToken("refresh".into()),
+            RefreshCacheEntry::Prt(prt),
+        ] {
+            cache.add(account, &entry).await;
+            let refresh = cache.refresh_token(account).await;
+            let selected = try_app_lookup(true, &refresh, app()).await.unwrap();
+            assert!(selected.is_none());
+            assert!(matches!(
+                try_app_lookup(false, &refresh, app()).await,
+                Ok(Some(UserTokenState::LookupOnly(_)))
+            ));
+            let failed = async { Err(IdpError::BadRequest) };
+            let fallback = try_app_lookup(false, &refresh, failed).await.unwrap();
+            assert!(fallback.is_none());
+        }
+    }
 
     #[tokio::test]
     async fn entra_authority_response_marks_online_without_following_redirects() {

@@ -2870,6 +2870,18 @@ mod tests {
         assert_eq!(refreshed.groups.len(), 1);
         assert_eq!(refreshed.groups[0].uuid, test_token().groups[0].uuid);
         assert_eq!(resolver.client.user_get_calls.load(Ordering::Acquire), 1);
+
+        let group = refreshed.groups[0].uuid;
+        let members = resolver.get_groupmembers(group).await;
+        assert_eq!(members, vec![cached.name.clone()]);
+        resolver.client.auth_token.write().unwrap().groups.clear();
+        let refreshed = resolver
+            .refresh_cached_usertoken(&cached.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(refreshed.groups.is_empty());
+        assert!(resolver.get_groupmembers(group).await.is_empty());
     }
 
     #[tokio::test]
