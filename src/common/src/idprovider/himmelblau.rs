@@ -449,7 +449,30 @@ pub struct EntraBrowserFlow {
     reauth_hello_pin: Option<Zeroizing<String>>,
 }
 
+fn graph_token_target(graph_url: &str) -> (String, String) {
+    let resource = graph_url.trim_end_matches('/').to_string();
+    let scope = format!("{resource}/.default");
+    (resource, scope)
+}
+
+fn graph_refresh_scopes(graph_scope: &str, is_consumer: bool) -> Vec<&str> {
+    // Personal Microsoft accounts reject the Graph /.default scope on refresh.
+    if is_consumer {
+        vec![]
+    } else {
+        vec![graph_scope]
+    }
+}
+
 impl HimmelblauProvider {
+    async fn graph_token_target(&self) -> Result<(String, String), IdpError> {
+        let graph_url = self.graph.graph_url().await.map_err(|e| {
+            error!("Failed discovering the graph_url: {}", e);
+            IdpError::BadRequest
+        })?;
+        Ok(graph_token_target(&graph_url))
+    }
+
     async fn begin_browser_auth(
         &self,
         account_id: &str,
@@ -1238,13 +1261,12 @@ impl IdProvider for HimmelblauProvider {
         };
         // If an app_id is defined in the config, the app should have the
         // GroupMember.Read.All API permission.
+        let (graph_resource, graph_scope) = self.graph_token_target().await?;
+        let group_scope = format!("{graph_resource}/GroupMember.Read.All");
         let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-            (None, vec!["GroupMember.Read.All"])
+            (None, vec![group_scope.as_str()])
         } else {
-            (
-                Some(EDGE_BROWSER_CLIENT_ID),
-                vec!["https://graph.microsoft.com/.default"],
-            )
+            (Some(EDGE_BROWSER_CLIENT_ID), vec![graph_scope.as_str()])
         };
         let token = match refresh_cache_entry {
             RefreshCacheEntry::Prt(prt) => {
@@ -1313,7 +1335,7 @@ impl IdProvider for HimmelblauProvider {
                             .exchange_prt_for_access_token(
                                 &prt,
                                 vec![],
-                                None,
+                                Some(graph_resource.clone()),
                                 None,
                                 tpm,
                                 machine_key,
@@ -1423,8 +1445,10 @@ impl IdProvider for HimmelblauProvider {
                     error!("Failed to create public client application: {:?}", e);
                     IdpError::BadRequest
                 })?;
+                let refresh_scopes =
+                    graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await);
                 let mtoken = client
-                    .acquire_token_by_refresh_token(&refresh_token, vec![])
+                    .acquire_token_by_refresh_token(&refresh_token, refresh_scopes.clone())
                     .await;
                 match mtoken {
                     Ok(val) => val,
@@ -1433,10 +1457,7 @@ impl IdProvider for HimmelblauProvider {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         net_down_check!(
                             client
-                                .acquire_token_by_refresh_token(
-                                    &refresh_token,
-                                    vec![],
-                                )
+                                .acquire_token_by_refresh_token(&refresh_token, refresh_scopes)
                                 .await,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1965,12 +1986,14 @@ impl IdProvider for HimmelblauProvider {
                 }
                 // If an app_id is defined in the config, the app should have the
                 // GroupMember.Read.All API permission.
+                let (graph_resource, graph_scope) = self.graph_token_target().await?;
+                let group_scope = format!("{graph_resource}/GroupMember.Read.All");
                 let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-                    (None, vec!["GroupMember.Read.All"])
+                    (None, vec![group_scope.as_str()])
                 } else {
                     (
                         Some(EDGE_BROWSER_CLIENT_ID),
-                        vec!["https://graph.microsoft.com/.default"],
+                        vec![graph_scope.as_str()],
                     )
                 };
                 let mtoken2 = self
@@ -2308,12 +2331,14 @@ impl IdProvider for HimmelblauProvider {
             ($loaded_hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr, $hello_key_was_just_provisioned:expr) => {{
                 // If an app_id is defined in the config, the app should have the
                 // GroupMember.Read.All API permission.
+                let (graph_resource, graph_scope) = self.graph_token_target().await?;
+                let group_scope = format!("{graph_resource}/GroupMember.Read.All");
                 let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-                    (None, vec!["GroupMember.Read.All"])
+                    (None, vec![group_scope.as_str()])
                 } else {
                     (
                         Some(EDGE_BROWSER_CLIENT_ID),
-                        vec!["https://graph.microsoft.com/.default"],
+                        vec![graph_scope.as_str()],
                     )
                 };
                 // Prefer an existing, unexpired PRT. The access-token exchange is
@@ -2392,7 +2417,7 @@ impl IdProvider for HimmelblauProvider {
                                 .exchange_prt_for_access_token(
                                     &prt,
                                     vec![],
-                                    None,
+                                    Some(graph_resource.clone()),
                                     None,
                                     tpm,
                                     machine_key,
@@ -2607,7 +2632,7 @@ impl IdProvider for HimmelblauProvider {
                                         account_id,
                                         &$loaded_hello_key,
                                         vec![],
-                                        None,
+                                        Some(graph_resource.clone()),
                                         None,
                                         tpm,
                                         machine_key,
@@ -2652,7 +2677,7 @@ impl IdProvider for HimmelblauProvider {
                                     .acquire_token_by_loaded_ms_hello_key(
                                         account_id,
                                         &$loaded_hello_key,
-                                        vec!["https://graph.microsoft.com/.default"],
+                                        vec![graph_scope.as_str()],
                                         None,
                                         Some(DEFAULT_APP_ID),
                                         tpm,
@@ -2702,7 +2727,7 @@ impl IdProvider for HimmelblauProvider {
                                 .acquire_token_by_loaded_ms_hello_key(
                                     account_id,
                                     &$loaded_hello_key,
-                                    vec!["https://graph.microsoft.com/.default"],
+                                    vec![graph_scope.as_str()],
                                     None,
                                     Some(DEFAULT_APP_ID),
                                     tpm,
@@ -2929,7 +2954,7 @@ impl IdProvider for HimmelblauProvider {
                                             .exchange_prt_for_access_token(
                                                 &prt,
                                                 vec![],
-                                                None,
+                                                Some(graph_resource.clone()),
                                                 None,
                                                 tpm,
                                                 machine_key,
@@ -3011,7 +3036,7 @@ impl IdProvider for HimmelblauProvider {
                         };
                         match app.acquire_token_by_refresh_token(
                             &refresh_token,
-                            vec![],
+                            graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await),
                         ).await {
                             Ok(token) => {
                                 self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -3614,7 +3639,7 @@ impl IdProvider for HimmelblauProvider {
                                 account_id,
                                 &cred,
                                 vec![],
-                                Some("https://graph.microsoft.com".to_string()),
+                                Some(self.graph_token_target().await?.0),
                                 None,
                                 tpm,
                                 machine_key,
@@ -3964,7 +3989,7 @@ impl IdProvider for HimmelblauProvider {
                                         account_id,
                                         &cred,
                                         vec![],
-                                        Some("https://graph.microsoft.com".to_string()),
+                                        Some(self.graph_token_target().await?.0),
                                         None,
                                         tpm,
                                         machine_key,
@@ -4642,13 +4667,12 @@ impl HimmelblauProvider {
         };
 
         // Try PRT exchange to check sign-in frequency
+        let (graph_resource, graph_scope) = self.graph_token_target().await.ok()?;
+        let group_scope = format!("{graph_resource}/GroupMember.Read.All");
         let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-            (None, vec!["GroupMember.Read.All"])
+            (None, vec![group_scope.as_str()])
         } else {
-            (
-                Some(EDGE_BROWSER_CLIENT_ID),
-                vec!["https://graph.microsoft.com/.default"],
-            )
+            (Some(EDGE_BROWSER_CLIENT_ID), vec![graph_scope.as_str()])
         };
         let prt_result = self
             .client
@@ -4703,7 +4727,7 @@ impl HimmelblauProvider {
                         .exchange_prt_for_access_token(
                             &prt,
                             vec![],
-                            None,
+                            Some(graph_resource.clone()),
                             None,
                             tpm,
                             machine_key,
@@ -5358,7 +5382,8 @@ impl HimmelblauProvider {
         // Enrolling the device in Intune
         let apply_policy = self.config.lock().await.get_apply_policy();
         if apply_policy {
-            let graph_scopes = vec!["00000003-0000-0000-c000-000000000000/.default"];
+            let (_, graph_scope) = self.graph_token_target().await?;
+            let graph_scopes = vec![graph_scope.as_str()];
             let graph_token_result = if let Some(prt) = token.prt.as_ref() {
                 match self
                     .client
@@ -5637,6 +5662,24 @@ impl HimmelblauProvider {
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unreachable, clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn graph_token_targets_follow_the_cloud_endpoint() {
+        for endpoint in [
+            "https://graph.microsoft.com",
+            "https://graph.microsoft.us",
+            "https://dod-graph.microsoft.us",
+            "https://microsoftgraph.chinacloudapi.cn",
+        ] {
+            for suffix in ["", "/", "//"] {
+                let (resource, scope) = super::graph_token_target(&format!("{endpoint}{suffix}"));
+                assert_eq!(resource, endpoint);
+                assert_eq!(scope, format!("{endpoint}/.default"));
+                assert!(super::graph_refresh_scopes(&scope, true).is_empty());
+                assert_eq!(super::graph_refresh_scopes(&scope, false), [scope.as_str()]);
+            }
+        }
+    }
+
     #[test]
     fn sign_in_frequency_expiration_is_narrowly_classified() {
         assert!(super::is_sign_in_frequency_expired(&[70043]));
