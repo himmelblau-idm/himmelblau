@@ -83,6 +83,16 @@ rec {
       # File a bug if you depend on any for non-debug work!
       debug = internal.debugCrate { inherit packageId; };
     };
+    "chrono" = rec {
+      packageId = "chrono";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "chrono";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
     "himmelblau-fuzz" = rec {
       packageId = "himmelblau-fuzz";
       build = internal.buildRustCrateWithFeatures {
@@ -3269,6 +3279,12 @@ rec {
             packageId = "serde";
             optional = true;
             features = [ "derive" ];
+          }
+        ];
+        devDependencies = [
+          {
+            name = "serde_json";
+            packageId = "serde_json";
           }
         ];
         features = {
