@@ -230,6 +230,50 @@ Flake based configurations add this repository to their inputs and enable the se
 
 [![Azure Entra ID MFA Authentication over SSH: Himmelblau](img/ssh.png)](https://www.youtube.com/watch?v=IAqC8FoYLGc "Azure Entra ID MFA Authentication over SSH: Himmelblau")
 
+## Browser sign-in at the GDM login screen
+
+Install `himmelblau-qr-greeter`, then set `enable_experimental_mfa = false` in
+`himmelblau.conf`. The DEB and RPM packages require native Chromium or Google
+Chrome. Ubuntu's `chromium-browser` installs a Snap launcher which cannot run
+inside the isolated greeter service. On Ubuntu amd64, run this opt-in setup
+before installing the packages:
+
+```sh
+sudo ./scripts/setup-greeter-ubuntu.sh ./himmelblau-qr-greeter_*.deb
+```
+
+Pass any other local Himmelblau DEBs on the same command line if they are
+not available from your configured repository. The script explains the
+requirement and asks permission to add Google's signed Chrome APT repository.
+An installed native browser or a native Chromium/Chrome candidate in the
+configured APT repositories skips repository setup. Unattended setup without
+either fails; declining also exits with an error without changing repositories. Accepting installs
+Chrome and the requested packages, including the services and tools needed by
+the greeter. Without arguments, it installs `himmelblau-qr-greeter` from APT.
+The Ubuntu setup requires amd64; other architectures need a native Chromium
+package from a suitable repository.
+
+On Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and
+`acl`, then enable the socket with
+`systemctl enable --now himmelblau-greeter-browser.socket`.
+
+At the login screen, select or enter a cloud account. The greeter opens the
+organization's sign-in page and shows its current origin. The identity
+provider controls which authentication methods appear, including USB security
+keys and phone passkeys. If the browser is unavailable or the user chooses
+**Sign in using another device**, the usual device authorization flow is available.
+Established Hello PINs still take priority when eligible.
+
+For generic OIDC, register `oidc_redirect_uri` on the public client identified
+by `app_id`. Enable the authorization code grant and S256 PKCE, and use a
+query-mode response. The default redirect is `http://localhost:8765/callback`.
+A generic provider also needs a device authorization flow. Entra ID uses the Microsoft broker redirect.
+
+The service gives each sign-in its own browser profile and Xvfb display. The
+profile is removed when the session ends. A udev rule grants the browser
+access to FIDO security-key interfaces. Phone passkeys require a working
+Bluetooth adapter, BlueZ, and identity-provider support.
+
 ## Device Authorization QR Behavior
 
 When a device authorization response includes `verification_uri_complete`, Himmelblau shows that complete URL in the QR code so users can scan and continue sign-in without typing the user code. If the complete URL is not provided, the QR code falls back to `verification_uri` and the user code prompt remains required.

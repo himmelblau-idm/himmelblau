@@ -216,6 +216,7 @@ fn password_first_handler() -> AuthCredHandler {
         // ForceMFA must be added by the production transition, not the fixture.
         auth_options: vec![AuthOption::Fido, AuthOption::IntuneEnable],
         is_domain_joined: true,
+        gdm_browser: false,
     }
 }
 
@@ -578,5 +579,77 @@ fn password_first_custom_app_uses_configured_graph_permission() {
             .await;
         assert_mfa_challenge(result, &handler, &fixture.password);
         fixture.assert_finished().await;
+    });
+}
+
+#[test]
+#[allow(clippy::panic)]
+fn browser_challenge_binds_pkce_account_and_reauthentication_pin() {
+    run_provider_test(|| async {
+        let fixture = Fixture::new().await;
+        for force_mfa in [false, true] {
+            let pin = zeroize::Zeroizing::new(Uuid::new_v4().to_string());
+            let (request, handler) = fixture
+                .provider
+                .begin_browser_auth(ACCOUNT, force_mfa, Some(pin.clone()))
+                .await
+                .unwrap();
+            let AuthRequest::BrowserSignIn(challenge) = request else {
+                panic!("expected browser challenge");
+            };
+            let AuthCredHandler::EntraBrowser(browser) = handler else {
+                panic!("expected browser state");
+            };
+            let url = reqwest::Url::parse(&challenge.authorize_url).unwrap();
+            let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(params.get("login_hint").unwrap(), ACCOUNT);
+            assert_eq!(params.get("prompt").unwrap(), "login");
+            assert_eq!(params.get("code_challenge_method").unwrap(), "S256");
+            assert!(!params.get("code_challenge").unwrap().is_empty());
+            assert_eq!(params.get("state").unwrap(), browser.flow.state());
+            assert_eq!(
+                params.get("amr_values").map(String::as_str),
+                force_mfa.then_some("ngcmfa")
+            );
+            assert_eq!(challenge.redirect_uri, super::ENTRA_BROWSER_REDIRECT);
+            assert_eq!(browser.reauth_hello_pin.as_deref(), Some(&*pin));
+            assert!(browser.expires > std::time::Instant::now());
+            assert!(!format!("{challenge:?}").contains(&*pin));
+        }
+    });
+}
+
+#[test]
+fn browser_flow_consumes_state_when_an_unexpected_credential_arrives() {
+    run_provider_test(|| async {
+        let mut fixture = Fixture::new().await;
+        let (_, mut handler) = fixture
+            .provider
+            .begin_browser_auth(ACCOUNT, true, None)
+            .await
+            .unwrap();
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let result = fixture
+            .provider
+            .unix_user_online_auth_step(
+                ACCOUNT,
+                &fixture.old_token,
+                "gdm-password",
+                false,
+                &mut handler,
+                PamAuthRequest::Password {
+                    cred: fixture.password.clone(),
+                },
+                &mut fixture.keystore,
+                &mut fixture.tpm,
+                &fixture.machine_key,
+                &shutdown_rx,
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(crate::idprovider::interface::IdpError::BadRequest)
+        ));
+        assert!(matches!(handler, AuthCredHandler::None));
     });
 }

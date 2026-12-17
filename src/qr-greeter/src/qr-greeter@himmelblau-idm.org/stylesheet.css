@@ -40,3 +40,87 @@
     font-size: 10pt;
     text-align: center;
 }
+
+.modal-dialog.himmelblau-browser-dialog {
+    min-width: 0;
+    padding: 40px 0 0;
+    spacing: 0;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: #f4f5f9;
+}
+
+.himmelblau-browser-dialog .modal-dialog-content-box {
+    padding: 0;
+    spacing: 0;
+}
+
+.himmelblau-browser-window {
+    background-color: #1c2129;
+    background-image: url("browser-graphite.png");
+    background-size: cover;
+    border: 1px solid rgba(223, 229, 242, 0.22);
+    border-radius: 12px;
+}
+
+.himmelblau-browser-header {
+    height: 51px;
+    padding: 0 18px 0 28px;
+    spacing: 9px;
+    background-color: rgba(15, 18, 23, 0.32);
+    border-bottom: 1px solid rgba(223, 229, 242, 0.22);
+    border-radius: 11px 11px 0 0;
+}
+
+.himmelblau-browser-lock {
+    icon-size: 19px;
+}
+
+.himmelblau-browser-origin {
+    font-size: 16px;
+    font-weight: bold;
+}
+
+.himmelblau-browser-cancel,
+.himmelblau-browser-device-code {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 16px;
+    font-weight: bold;
+}
+
+.himmelblau-browser-cancel {
+    margin: 6px 0;
+    color: #c2c5cc;
+}
+
+.himmelblau-browser-device-code {
+    min-height: 30px;
+    margin-top: 20px;
+}
+
+.himmelblau-browser-cancel:hover,
+.himmelblau-browser-device-code:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: white;
+}
+
+.himmelblau-browser-cancel:focus,
+.himmelblau-browser-device-code:focus {
+    background-color: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 0 0 2px #78a9ff;
+    color: white;
+}
+
+.himmelblau-browser-loading {
+    spacing: 12px;
+    margin-bottom: 56px;
+    font-size: 18px;
+    font-weight: bold;
+}
+
+.himmelblau-browser-spinner {
+    width: 64px;
+    height: 64px;
+}

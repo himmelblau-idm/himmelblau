@@ -49,7 +49,7 @@ jobs:
           sudo apt-get install -y jq
       - name: Test package generators and daemon packaging
         if: ${{ !cancelled() }}
-        run: python3 -m unittest -v scripts/test_gen_dockerfiles.py scripts/test_daemon_packaging.py
+        run: python3 -m unittest -v scripts/test_gen_dockerfiles.py scripts/test_daemon_packaging.py scripts/test_greeter_browser_packaging.py
       - name: Test daemon post-install compatibility
         if: ${{ !cancelled() }}
         run: python3 scripts/test_daemon_postinst.py -v

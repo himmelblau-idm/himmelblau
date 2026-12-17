@@ -731,6 +731,7 @@ mod tests {
             _service: &str,
             _no_hello_pin: bool,
             _force_reauth: bool,
+            _gdm_browser: bool,
             _keystore: &mut D,
             _tpm: &mut tpm::provider::BoxedDynTpm,
             _machine_key: &tpm::structures::StorageKey,
@@ -4920,6 +4921,26 @@ where
         force_reauth: bool,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> ResolverResult<(AuthSession, PamAuthResponse)> {
+        self.pam_account_authenticate_init_with_browser(
+            account_id,
+            service,
+            no_hello_pin,
+            force_reauth,
+            false,
+            shutdown_rx,
+        )
+        .await
+    }
+
+    pub async fn pam_account_authenticate_init_with_browser(
+        &self,
+        account_id: &str,
+        service: &str,
+        no_hello_pin: bool,
+        force_reauth: bool,
+        gdm_browser: bool,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> ResolverResult<(AuthSession, PamAuthResponse)> {
         // Setup an auth session. If possible bring the resolver online.
         // Further steps won't attempt to bring the cache online to prevent
         // weird interactions - they should assume online/offline only for
@@ -4963,6 +4984,7 @@ where
                         service,
                         no_hello_pin,
                         force_reauth,
+                        gdm_browser,
                         &mut dbtxn,
                         hsm_lock.deref_mut(),
                         &self.machine_key,
@@ -5231,6 +5253,10 @@ where
                 // contained to the resolver so that it has generic offline-paths
                 // that are possible?
                 match (&cred_handler, &pam_next_req) {
+                    (AuthCredHandler::EntraBrowser(_) | AuthCredHandler::OidcBrowser(_), _)
+                    | (_, PamAuthRequest::BrowserSignIn(_) | PamAuthRequest::BrowserUnavailable) => {
+                        return Err(ResolverError);
+                    }
                     (
                         AuthCredHandler::ReauthPassword { .. }
                         | AuthCredHandler::ReauthChangePassword { .. },
@@ -5293,6 +5319,7 @@ where
                         // AuthCredHandler::HelloTOTP with anything other than HelloTOTP is invalid
                         return Err(ResolverError);
                     }
+                    (AuthCredHandler::GdmBrowserPin, _) => return Err(ResolverError),
                     (AuthCredHandler::None, PamAuthRequest::Input { .. }) => {
                         // AuthCredHandler::None is invalid with Input
                         return Err(ResolverError);

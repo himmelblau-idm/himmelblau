@@ -17,6 +17,7 @@ name = "himmelblau_unix_common"
 path = "src/lib.rs"
 
 [dependencies]
+greeter-browser = { path = "../greeter-browser" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

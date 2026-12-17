@@ -93,6 +93,16 @@ rec {
       # File a bug if you depend on any for non-debug work!
       debug = internal.debugCrate { inherit packageId; };
     };
+    "greeter-browser" = rec {
+      packageId = "greeter-browser";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "greeter-browser";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
     "himmelblau-fuzz" = rec {
       packageId = "himmelblau-fuzz";
       build = internal.buildRustCrateWithFeatures {
@@ -7614,6 +7624,47 @@ rec {
         ];
 
       };
+      "greeter-browser" = rec {
+        crateName = "greeter-browser";
+        version = "4.0.12";
+        edition = "2021";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/greeter-browser; };
+        libName = "greeter_browser";
+        authors = [
+          "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "tempfile";
+            packageId = "tempfile";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "url";
+            packageId = "url";
+          }
+          {
+            name = "zeroize";
+            packageId = "zeroize";
+          }
+        ];
+
+      };
       "group 0.13.0" = rec {
         crateName = "group";
         version = "0.13.0";
@@ -8408,6 +8459,10 @@ rec {
             packageId = "gettext-rs";
             rename = "gettextrs";
             features = [ "gettext-system" ];
+          }
+          {
+            name = "greeter-browser";
+            packageId = "greeter-browser";
           }
           {
             name = "hashbrown";
@@ -12207,7 +12262,7 @@ rec {
           "user" = [ "feature" ];
           "zerocopy" = [ "fs" "uio" ];
         };
-        resolvedDefaultFeatures = [ "ioctl" ];
+        resolvedDefaultFeatures = [ "default" "fs" "ioctl" ];
       };
       "nom 7.1.3" = rec {
         crateName = "nom";
@@ -15786,10 +15841,43 @@ rec {
         crateName = "qr-greeter";
         version = "4.0.12";
         edition = "2021";
+        crateBin = [
+          {
+            name = "himmelblau-greeter-browser";
+            path = "src/bin/himmelblau-greeter-browser.rs";
+            requiredFeatures = [ ];
+          }
+        ];
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/qr-greeter; };
         libName = "qr_greeter";
         authors = [
           "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "greeter-browser";
+            packageId = "greeter-browser";
+          }
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "libloading";
+            packageId = "libloading";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "nix";
+            packageId = "nix";
+            target = { target, features }: ("linux" == target."os" or null);
+            features = [ "fs" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
         ];
 
       };

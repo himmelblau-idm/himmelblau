@@ -76,6 +76,20 @@ in
       example = "https://login.microsoftonline.com/0656e57d-a8fc-4aa4-8366-8045787115ca/v2.0";
     };
 
+    oidc_redirect_uri = mkOption {
+      type = types.nullOr (types.str);
+      default = "http://localhost:8765/callback";
+      description = ''
+        Redirect URI supplied to generic OIDC authorization-code requests in the GDM
+        browser. Register this
+        exact URI on the public OIDC application identified by app_id, or configure
+        the URI already registered there. For the GDM browser use an HTTPS URI or an
+        HTTP URI with localhost, 127.0.0.1, or [::1] as the host. The browser captures
+        the redirect locally. Use a URI without embedded credentials, a query, or a
+        fragment.
+      '';
+    };
+
     oidc_account_id_claims = mkOption {
       type = types.nullOr (types.listOf types.str);
       default = null;
@@ -523,7 +537,7 @@ in
       type = types.nullOr (types.bool);
       default = true;
       description = ''
-        A boolean option that enables the experimental multi-factor authentication (MFA) flow, which permits Hello authentication. This experimental flow may encounter failures in certain edge cases. If disabled, the system enforces the Device Authorization Grant (DAG) flow for MFA, which is more robust but does not support Hello authentication.
+        A boolean option that enables the experimental multi-factor authentication (MFA) flow, which permits Hello authentication. This experimental flow may encounter failures in certain edge cases. If disabled, a supported GDM login screen with the Himmelblau greeter and its browser service uses interactive browser sign-in where device authorization would normally be offered. Other services, and GDM when the browser is unavailable, can continue with device authorization.
       '';
       example = false;
     };

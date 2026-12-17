@@ -73,6 +73,9 @@ macro_rules! auth_handle_mfa_resp {
 }
 
 pub trait MessagePrinter: Send + Sync {
+    fn supports_gdm_browser(&self) -> bool {
+        false
+    }
     fn print_text(&self, msg: &str);
     fn print_error(&self, msg: &str);
     fn prompt_echo_on(&self, prompt: &str) -> Option<String>;
@@ -875,13 +878,7 @@ fn handle_pam_auth_response_success() -> PamWhatNext {
 fn handle_pam_auth_response_denied(state: &AuthenticateState, msg: &str) -> PamWhatNext {
     state.msg_printer.print_text(msg);
     thread::sleep(Duration::from_secs(2));
-    let req = ClientRequest::PamAuthenticateInit(
-        state.account_id.to_string(),
-        state.service.to_string(),
-        state.opts.no_hello_pin,
-        state.opts.force_reauth,
-    );
-    PamWhatNext::Next(req)
+    PamWhatNext::Next(state.initial_request())
 }
 
 fn handle_pam_auth_response_password(
@@ -1437,6 +1434,28 @@ fn authenticate_request_response(
     match response {
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
         PamAuthResponse::Success => handle_pam_auth_response_success(),
+        PamAuthResponse::BrowserSignIn(challenge) => {
+            #[cfg(target_os = "linux")]
+            let request = match greeter_browser::transport::open(challenge, |path| {
+                state
+                    .msg_printer
+                    .print_text(&format!("[GDM_BROWSER] {path}"));
+            }) {
+                Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
+                    PamAuthRequest::BrowserSignIn(callback)
+                }
+                Ok(greeter_browser::transport::BrowserResult::Unavailable) | Err(_) => {
+                    PamAuthRequest::BrowserUnavailable
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let request = {
+                drop(challenge);
+                PamAuthRequest::BrowserUnavailable
+            };
+            PamWhatNext::Next(ClientRequest::PamAuthenticateStep(request))
+        }
+
         PamAuthResponse::Denied(msg) => handle_pam_auth_response_denied(state, &msg),
         PamAuthResponse::InitDenied { msg } => handle_pam_auth_init_denied(state, &msg),
         PamAuthResponse::Password {
@@ -1483,6 +1502,35 @@ struct AuthenticateState {
     msg_printer: Arc<dyn MessagePrinter>,
     poll_attempt: i32,
     polling_interval: u32,
+}
+
+fn browser_eligible(service: &str, experimental_mfa: bool, printer_support: bool) -> bool {
+    service == "gdm-password" && !experimental_mfa && printer_support
+}
+
+impl AuthenticateState {
+    fn initial_request(&self) -> ClientRequest {
+        if browser_eligible(
+            &self.service,
+            self.cfg.get_enable_experimental_mfa(),
+            self.msg_printer.supports_gdm_browser(),
+        ) {
+            #[cfg(target_os = "linux")]
+            if greeter_browser::transport::available() {
+                return ClientRequest::PamAuthenticateInitGdm(
+                    self.account_id.clone(),
+                    self.opts.no_hello_pin,
+                    self.opts.force_reauth,
+                );
+            }
+        }
+        ClientRequest::PamAuthenticateInit(
+            self.account_id.clone(),
+            self.service.clone(),
+            self.opts.no_hello_pin,
+            self.opts.force_reauth,
+        )
+    }
 }
 
 fn daemon_connect_error_is_retryable(err: &io::Error) -> bool {
@@ -1588,12 +1636,7 @@ pub fn authenticate_with_client(
     };
 
     // This is the initial request to the daemon
-    let mut req = ClientRequest::PamAuthenticateInit(
-        state.account_id.to_owned(),
-        state.service.to_owned(),
-        state.opts.no_hello_pin,
-        state.opts.force_reauth,
-    );
+    let mut req = state.initial_request();
 
     loop {
         let res = authenticate_request_response(&mut state, &req);
@@ -1657,6 +1700,16 @@ mod tests {
     use std::fs;
     use std::io::Error as IoError;
     use std::sync::Mutex;
+
+    #[test]
+    fn browser_auth_is_limited_to_capable_gdm_without_experimental_mfa() {
+        assert!(browser_eligible("gdm-password", false, true));
+        assert!(!browser_eligible("gdm-password", true, true));
+        assert!(!browser_eligible("gdm-password", false, false));
+        for service in ["sshd", "login", "sudo", "gdm-fingerprint"] {
+            assert!(!browser_eligible(service, false, true));
+        }
+    }
 
     #[test]
     fn mfa_dispatch_prompts_for_emailotp_and_preserves_other_channels() {

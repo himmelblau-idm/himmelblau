@@ -617,6 +617,32 @@ async fn send_client_response(
     }
 }
 
+fn authentication_init_request(
+    request: ClientRequest,
+    peer_uid: u32,
+) -> Result<(String, String, bool, bool, bool), IoError> {
+    match request {
+        ClientRequest::PamAuthenticateInit(account, service, no_pin, reauth) => {
+            Ok((account, service, no_pin, reauth, false))
+        }
+        ClientRequest::PamAuthenticateInitGdm(account, no_pin, reauth) if peer_uid == 0 => {
+            Ok((account, "gdm-password".to_string(), no_pin, reauth, true))
+        }
+        _ => Err(IoError::other("Invalid GDM authentication peer")),
+    }
+}
+
+fn next_request_timeout(response: &ClientResponse) -> Duration {
+    if matches!(
+        response,
+        ClientResponse::PamAuthenticateStepResponse(PamAuthResponse::BrowserSignIn(_))
+    ) {
+        Duration::from_secs(330)
+    } else {
+        CLIENT_REQUEST_IDLE_TIMEOUT
+    }
+}
+
 async fn handle_client(
     sock: UnixStream,
     peer_uid: u32,
@@ -645,7 +671,6 @@ async fn handle_client(
                 break;
             }
         };
-        request_timeout = CLIENT_REQUEST_IDLE_TIMEOUT;
         let resp = match req {
             ClientRequest::NssAccounts => {
                 trace!("nssaccounts req");
@@ -726,7 +751,10 @@ async fn handle_client(
                         ClientResponse::Error
                     })
             }
-            ClientRequest::PamAuthenticateInit(account_id, service, no_hello_pin, force_reauth) => {
+            request @ (ClientRequest::PamAuthenticateInit(..)
+            | ClientRequest::PamAuthenticateInitGdm(..)) => {
+                let (account_id, service, no_hello_pin, force_reauth, browser) =
+                    authentication_init_request(request, peer_uid)?;
                 let account_id = account_id.to_lowercase();
                 let span = span!(Level::INFO, "pam authenticate init");
                 trace!("pam authenticate init");
@@ -735,11 +763,12 @@ async fn handle_client(
                     // We may re-init upon auth failure, at which point we will
                     // disregard the previous state and start over.
                     match cachelayer
-                        .pam_account_authenticate_init(
+                        .pam_account_authenticate_init_with_browser(
                             account_id.as_str(),
                             service.as_str(),
                             no_hello_pin,
                             force_reauth,
+                            browser,
                             shutdown_tx.subscribe(),
                         )
                         .await
@@ -1325,6 +1354,7 @@ async fn handle_client(
                 .await
             }
         };
+        request_timeout = next_request_timeout(&resp);
         if let Err(err) = send_client_response(&mut reqs, resp, CLIENT_RESPONSE_TIMEOUT).await {
             debug!(?err, peer_uid, "Client response failed");
             break;
@@ -1648,6 +1678,43 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     const ACCOUNT_ID: &str = "user@example.com";
+
+    #[test]
+    fn gdm_browser_init_requires_root_and_ordinary_init_stays_available(
+    ) -> Result<(), Box<dyn Error>> {
+        let request = || ClientRequest::PamAuthenticateInitGdm(ACCOUNT_ID.into(), false, true);
+        assert!(authentication_init_request(request(), 1000).is_err());
+        let (_, service, no_pin, reauth, browser) = authentication_init_request(request(), 0)?;
+        assert_eq!(service, "gdm-password");
+        assert!(!no_pin);
+        assert!(reauth && browser);
+        let normal =
+            ClientRequest::PamAuthenticateInit(ACCOUNT_ID.into(), "sshd".into(), false, false);
+        assert!(!authentication_init_request(normal, 1000)?.4);
+        Ok(())
+    }
+
+    #[test]
+    fn browser_challenge_deadline_leaves_time_for_fallback() -> Result<(), Box<dyn Error>> {
+        let challenge = serde_json::from_str(
+            r#"{"authorize_url":"https://example.test/authorize","redirect_uri":"http://localhost:8765/callback"}"#,
+        )?;
+        let browser =
+            ClientResponse::PamAuthenticateStepResponse(PamAuthResponse::BrowserSignIn(challenge));
+        assert_eq!(next_request_timeout(&browser), Duration::from_secs(330));
+        assert!(next_request_timeout(&browser) > Duration::from_secs(300));
+        assert_eq!(
+            next_request_timeout(&ClientResponse::Ok),
+            CLIENT_REQUEST_IDLE_TIMEOUT
+        );
+        assert_eq!(
+            next_request_timeout(&ClientResponse::PamAuthenticateStepResponse(
+                PamAuthResponse::Pin
+            )),
+            CLIENT_REQUEST_IDLE_TIMEOUT
+        );
+        Ok(())
+    }
 
     #[test]
     fn profile_photo_success_requires_zero_status() {
