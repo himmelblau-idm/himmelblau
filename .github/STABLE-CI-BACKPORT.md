@@ -83,8 +83,11 @@ module options. Its generic comparison still detects service drift.
 ## Production boundary and hosted follow-up
 
 Authentication changes now include EmailOTP prompt dispatch, rejection of
-conflicting broker account hints, Hello recovery after sign-in-frequency expiry
-(AADSTS70043), and the requested #2140 request-loop recovery (AADSTS50196).
+conflicting broker account hints, configured Graph targets, downstream MFA
+recovery, cached-user refresh credential selection, Hello recovery after
+sign-in-frequency expiry (AADSTS70043), and #2140 request-loop recovery
+(AADSTS50196). The daemon also bounds client admission and request/response
+waiting, with matching service resource caps.
 The broker validates both supplied account hints while preserving stable's
 requirement for an explicit username. Recovery retains the Hello key and
 validated PIN through MFA, password fallback and password change. Rejected
@@ -119,7 +122,8 @@ these fixes before claiming CI success or release readiness.
 
 ## Local verification of the CI repairs
 
-On openSUSE Tumbleweed (20261206), the repaired tree passed:
+Before the additional backports below, `8d564c9d` passed these checks on
+openSUSE Tumbleweed (20261206):
 
 - `cargo test --locked`: 481 passed, none failed or ignored. A process subreaper
   reaped orphaned compliance-test grandchildren because this container's PID 1
@@ -138,3 +142,46 @@ On openSUSE Tumbleweed (20261206), the repaired tree passed:
 Docker and Podman are unavailable in this environment. Candidate package builds,
 installed authentication smoke scenarios, hosted Build status, and Nix builds
 remain required on the repaired PR head.
+
+## Additional requested backports
+
+These follow the CI repairs at `8d564c9d`, in upstream dependency order. Each
+backport retains its upstream commit title, description and attribution, with
+stable adaptation notes.
+
+| Source | Stable adaptation |
+| --- | --- |
+| #2122, `48f159bf` | 256 clients globally, 32 per UID including root; 10-second first request, five-minute idle, 30-second response deadlines; 100-millisecond accept backoff. Peer credentials and admission are checked before spawning. Preserve stable's frame limits, provider and authorization checks. |
+| #2145, `371500c3` | Derive user/Intune resources, default scopes and custom application permissions from the configured Graph endpoint. Normalize trailing slashes, retain empty consumer refresh scopes, stable's Hello-key APIs and its renewal/fallback behavior. |
+| #1786, `9599fd7c` | Only PasswordFirst may transition from a downstream token MFA demand to a fresh ForceMFA flow. Repeated demands after MFA and mixed policy/device failures deny. Retain the provider-flow tests, adapting their keystore to stable JSON and omitting main-only handler/cache-update fields. The scripted calls also check configured Graph scopes. |
+| #1847, `aad0dca4` | Prefer a cached user's PRT or refresh token over app lookup. Retain app-first discovery and LookupOnly fallback when refresh credentials are unavailable; preserve the existing exchanges/retries and identity protections. Verify stale group membership removal in returned tokens and the database. |
+
+#2122 sets LimitNOFILE=4096 and TasksMax=512 in the generator and stable's
+existing NixOS service, and Backlog=128 in the shared main socket and generator.
+Stable's NixOS module does not define sockets; this backport does not import
+main's socket activation structure. Its existing version gates remain intact.
+The PAM PIN-change path drops its initial availability probe before prompting
+and reconnects only after preparing the request.
+
+The requested `b0c64019` (#2140) is already covered by `8d564c9d`. PR #2158's
+narrower 70043 backport is covered by `ecc7af32`; it adds no missing behavior
+here. Keep the existing broader recovery: both SDK error formats, sealed and
+memory PRT removal, and PIN preservation through OTP, password change and FIDO
+fallback. Neither patch is applied a second time.
+
+No SDK/dependency upgrade, configuration option, wire-format change, or database
+migration is introduced. Docker/Podman and Nix remain unavailable locally;
+hosted package smoke and Nix validation are still required before release.
+
+Combined local validation of these four backports on openSUSE Tumbleweed
+(20261206):
+
+- `cargo test --locked`: 500 passed, none failed or ignored, using the same
+  orphan-reaping wrapper described above.
+- `cargo test -p aad-tool --no-default-features --locked`: 37 passed.
+- All-feature/all-target Clippy and native linking passed; formatting and diff
+  checks passed. Cargo.toml, Cargo.lock and regenerated Cargo.nix are unchanged.
+- Smoke tooling: 38 package, 32 protocol and 8 inventory tests passed.
+- Service generator: 3 passed; 4 opt-in live user-systemd tests skipped.
+  Daemon packaging: 10 passed. NixOS comparison helpers: 7 passed, with 25
+  environment/feature-dependent tests skipped; this is not a Nix evaluation.
