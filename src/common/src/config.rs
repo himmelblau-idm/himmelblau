@@ -1936,6 +1936,18 @@ mod tests {
     }
 
     #[test]
+    fn test_request_kerberos_tgt() {
+        assert!(create_empty_config().get_request_kerberos_tgt());
+        for (value, expected) in [("true", true), ("false", false), ("invalid", true)] {
+            let path = create_temp_config(&format!(
+                "[global]\nrequest_kerberos_tgt = {value}\nenable_kerberos_cache = false\n"
+            ));
+            let config = HimmelblauConfig::new(Some(&path)).unwrap();
+            assert_eq!(config.get_request_kerberos_tgt(), expected);
+        }
+    }
+
+    #[test]
     fn test_get_enable_hello() {
         let config_data = r#"
         [global]

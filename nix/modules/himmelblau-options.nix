@@ -1082,6 +1082,20 @@ in
       example = false;
     };
 
+    request_kerberos_tgt = mkOption {
+      type = types.nullOr (types.bool);
+      default = true;
+      description = ''
+        Request a Kerberos ticket-granting ticket (TGT) from Entra ID when acquiring or
+        renewing a Primary Refresh Token (PRT). Set this to false to use PRT-based
+        single sign-on without requesting a TGT. Existing tickets are unaffected.
+        The
+        **enable_kerberos_cache**
+        option controls local ticket storage separately.
+      '';
+      example = false;
+    };
+
     fetch_profile_picture = mkOption {
       type = types.nullOr (types.bool);
       default = true;

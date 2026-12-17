@@ -1284,6 +1284,22 @@ Default: true
 Example: enable_kerberos_cache = false
 
 .TP
+.B request_kerberos_tgt
+.RE
+Request a Kerberos ticket-granting ticket (TGT) from Entra ID when acquiring or
+renewing a Primary Refresh Token (PRT). Set this to false to use PRT-based
+single sign-on without requesting a TGT. Existing tickets are unaffected.
+The
+.B enable_kerberos_cache
+option controls local ticket storage separately.
+
+.P
+Default: true
+
+.P
+Example: request_kerberos_tgt = false
+
+.TP
 .B fetch_profile_picture
 .RE
 Fetch the users profile picture for display in login managers such as Gnome

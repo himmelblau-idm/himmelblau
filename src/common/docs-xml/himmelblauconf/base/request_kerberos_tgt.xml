@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<parameter name="request_kerberos_tgt"
+           section="global"
+           type="bool"
+           rust_type="bool"
+           documented="true"
+           domain_specific="false"
+           order="5750">
+<description>
+Request a Kerberos ticket-granting ticket (TGT) from Entra ID when acquiring or
+renewing a Primary Refresh Token (PRT). Set this to false to use PRT-based
+single sign-on without requesting a TGT. Existing tickets are unaffected.
+The
+.B enable_kerberos_cache
+option controls local ticket storage separately.
+</description>
+<conf_description>Request a Kerberos TGT during PRT acquisition and renewal.</conf_description>
+<default>true</default>
+<example>request_kerberos_tgt = false</example>
+</parameter>

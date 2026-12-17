@@ -4583,6 +4583,9 @@ impl HimmelblauProvider {
         tpm: &mut tpm::provider::BoxedDynTpm,
         machine_key: &tpm::structures::StorageKey,
     ) -> Option<SealedData> {
+        if !self.config.lock().await.get_request_kerberos_tgt() {
+            return None;
+        }
         let remaining = self.prt_cloud_tgt_remaining(prt, tpm, machine_key).await?;
         if cloud_tgt_is_fresh(remaining) {
             return None;

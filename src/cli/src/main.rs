@@ -1237,7 +1237,10 @@ async fn main() -> ExitCode {
                 Duration::from_secs(request_timeout),
                 &ip_versions,
             ) {
-                Ok(app) => app,
+                Ok(mut app) => {
+                    app.set_request_kerberos_tgt($cfg.get_request_kerberos_tgt());
+                    app
+                }
                 Err(e) => {
                     error!("Failed creating app: {:?}", e);
                     return ExitCode::FAILURE;
