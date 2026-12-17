@@ -455,6 +455,15 @@ fn graph_token_target(graph_url: &str) -> (String, String) {
     (resource, scope)
 }
 
+fn graph_refresh_scopes(graph_scope: &str, is_consumer: bool) -> Vec<&str> {
+    // Personal Microsoft accounts reject the Graph /.default scope on refresh.
+    if is_consumer {
+        vec![]
+    } else {
+        vec![graph_scope]
+    }
+}
+
 impl HimmelblauProvider {
     async fn graph_token_target(&self) -> Result<(String, String), IdpError> {
         let graph_url = self.graph.graph_url().await.map_err(|e| {
@@ -1436,8 +1445,10 @@ impl IdProvider for HimmelblauProvider {
                     error!("Failed to create public client application: {:?}", e);
                     IdpError::BadRequest
                 })?;
+                let refresh_scopes =
+                    graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await);
                 let mtoken = client
-                    .acquire_token_by_refresh_token(&refresh_token, vec![graph_scope.as_str()])
+                    .acquire_token_by_refresh_token(&refresh_token, refresh_scopes.clone())
                     .await;
                 match mtoken {
                     Ok(val) => val,
@@ -1446,10 +1457,7 @@ impl IdProvider for HimmelblauProvider {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         net_down_check!(
                             client
-                                .acquire_token_by_refresh_token(
-                                    &refresh_token,
-                                    vec![graph_scope.as_str()],
-                                )
+                                .acquire_token_by_refresh_token(&refresh_token, refresh_scopes)
                                 .await,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -3028,7 +3036,7 @@ impl IdProvider for HimmelblauProvider {
                         };
                         match app.acquire_token_by_refresh_token(
                             &refresh_token,
-                            vec![graph_scope.as_str()],
+                            graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await),
                         ).await {
                             Ok(token) => {
                                 self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -5666,6 +5674,8 @@ mod tests {
                 let (resource, scope) = super::graph_token_target(&format!("{endpoint}{suffix}"));
                 assert_eq!(resource, endpoint);
                 assert_eq!(scope, format!("{endpoint}/.default"));
+                assert!(super::graph_refresh_scopes(&scope, true).is_empty());
+                assert_eq!(super::graph_refresh_scopes(&scope, false), [scope.as_str()]);
             }
         }
     }
