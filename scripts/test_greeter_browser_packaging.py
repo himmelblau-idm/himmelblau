@@ -63,14 +63,17 @@ class BrowserPackagingTests(unittest.TestCase):
                 names += ["deb-systemd-helper", "deb-systemd-invoke"]
             for command in names:
                 (commands / command).symlink_to(mock)
+            # Model an RPM host without leaking Debian helpers from the runner.
+            for command in ("cat", "install", "mkdir", "touch"):
+                (commands / command).symlink_to(Path("/usr/bin") / command)
             script = (GREETER / "scripts" / name).read_text()
             for path in ("/run/systemd/system", "/var/lib/himmelblau-qr-greeter", "/usr/share/gdm", "/etc/dconf", "/usr/lib/systemd/system", "/usr/lib/sysusers.d"):
                 script = script.replace(path, str(fixture / path.lstrip("/")))
             (fixture / "run/systemd/system").mkdir(parents=True)
             tested = fixture / "script"
             tested.write_text(script)
-            subprocess.run(["sh", str(tested), argument], check=True, stdout=subprocess.DEVNULL,
-                           env={**os.environ, "PATH": str(commands) + ":/usr/bin:/bin", "CALL_LOG": str(log), "DISABLED": str(int(not enabled))})
+            subprocess.run(["/bin/sh", str(tested), argument], check=True, stdout=subprocess.DEVNULL,
+                           env={**os.environ, "PATH": str(commands), "CALL_LOG": str(log), "DISABLED": str(int(not enabled))})
             return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def test_debian_install_and_remove_honor_package_helpers(self):
