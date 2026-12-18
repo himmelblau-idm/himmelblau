@@ -7,8 +7,16 @@ case "${1:-}" in
     *) exit 0 ;;
 esac
 
-# The browser worker needs this supplementary group before the socket is enabled.
-systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf || exit 1
+# This service group must exist locally before the socket is enabled. During
+# installation NSS providers (including Himmelblau) may be unavailable. --root
+# makes sysusers consult the local account files instead of those providers.
+systemd-sysusers --root="${DPKG_ROOT:-/}" /usr/lib/sysusers.d/himmelblau-greeter.conf || exit 1
+
+# Some systemd versions report a lookup error but still exit successfully.
+if ! grep -q '^himmelblau-greeter:' "${DPKG_ROOT:-}/etc/group"; then
+    echo 'Failed to provision the local himmelblau-greeter group' >&2
+    exit 1
+fi
 
 if command -v deb-systemd-helper >/dev/null 2>&1; then
     if deb-systemd-helper --quiet was-enabled himmelblau-greeter-browser.socket; then
