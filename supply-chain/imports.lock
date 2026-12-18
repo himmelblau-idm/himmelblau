@@ -446,8 +446,8 @@ user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
 
 [[publisher.libhimmelblau]]
-version = "0.8.47"
-when = "2026-11-18"
+version = "0.8.51"
+when = "2026-12-14"
 user-id = 247655
 user-login = "dmulder"
 user-name = "David Mulder"
@@ -851,7 +851,7 @@ who = "Nick Fitzgerald <fitzgen@gmail.com>"
 criteria = "safe-to-deploy"
 user-id = 696 # Nick Fitzgerald (fitzgen)
 start = "2020-01-14"
-end = "2026-08-21"
+end = "2027-12-09"
 notes = "I am an author of this crate."
 
 [[audits.bytecode-alliance.wildcard-audits.derive_arbitrary]]
@@ -859,7 +859,7 @@ who = "Nick Fitzgerald <fitzgen@gmail.com>"
 criteria = "safe-to-deploy"
 user-id = 696 # Nick Fitzgerald (fitzgen)
 start = "2020-01-14"
-end = "2026-08-21"
+end = "2027-12-09"
 notes = "I am an author of this crate"
 
 [[audits.bytecode-alliance.audits.allocator-api2]]

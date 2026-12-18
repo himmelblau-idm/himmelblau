@@ -471,6 +471,7 @@ fn parse_provider_override(raw: &str) -> Result<Vec<ProviderDefinition>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 

@@ -5,7 +5,7 @@
 msgid ""
 msgstr "Project-Id-Version: himmelblau\n"
 "POT-Creation-Date: 2026-07-22 22:33+0000\n"
-"PO-Revision-Date: 2026-07-23 14:37+0000\n"
+"PO-Revision-Date: 2026-12-08 22:12+0000\n"
 "Last-Translator: Automated via Codex <noreply@himmelblau-idm.org>\n"
 "Language-Team: Bengali\n"
 "Language: bn\n"
@@ -401,6 +401,9 @@ msgid "You have {attempts} attempt left."
 msgid_plural "You have {attempts} attempts left."
 msgstr[0] "আপনার আর {attempts}টি প্রচেষ্টা বাকি আছে।"
 msgstr[1] "আপনার আর {attempts}টি প্রচেষ্টা বাকি আছে।"
+
+msgid "Your account has reached the Microsoft Entra device registration limit. Contact your administrator."
+msgstr "আপনার অ্যাকাউন্টে Microsoft Entra-তে ডিভাইস নিবন্ধনের সর্বোচ্চ সীমা পূর্ণ হয়েছে। আপনার প্রশাসকের সঙ্গে যোগাযোগ করুন।"
 
 msgid "Your session has expired. Please sign in again."
 msgstr "আপনার সেশনের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে আবার সাইন ইন করুন।"

@@ -268,13 +268,21 @@ pub enum CredOpt {
     ///
     /// 4. Copy the Value (not Secret ID) immediately. You won't be able to see it again.
     ///
-    /// 5. Use that value with this command to store it in Himmelblau's encrypted cache.
+    /// 5. Run this command and enter the value at the no-echo prompt to store it
+    ///    in Himmelblau's encrypted cache.
     ///
     /// When this cred needs renewed in the future, simple run this command
     /// again to replace the expired secret.
     ///
     /// Example:
-    ///     aad-tool cred secret --client-id <CLIENT_ID> --secret <SECRET_VALUE>
+    ///     aad-tool cred secret --client-id <CLIENT_ID> --domain <DOMAIN>
+    ///
+    /// For scripted provisioning, use --secret-stdin to read one line from stdin.
+    /// A trailing LF or CRLF is removed; other whitespace is preserved.
+    /// Empty secrets are rejected for both input methods.
+    ///
+    /// Example using a protected secret file:
+    ///     aad-tool cred secret --client-id <CLIENT_ID> --domain <DOMAIN> --secret-stdin < /path/to/secret
     #[command(verbatim_doc_comment)]
     Secret {
         #[clap(short, long)]
@@ -285,9 +293,9 @@ pub enum CredOpt {
         /// The tenant domain this secret is associated with.
         #[arg(long)]
         domain: String,
-        /// The client secret value copied from the Entra ID portal.
+        /// Read the client secret from stdin instead of prompting.
         #[arg(long)]
-        secret: String,
+        secret_stdin: bool,
     },
 
     /// Generate an RS256 HSM-backed key pair with a self-signed certificate

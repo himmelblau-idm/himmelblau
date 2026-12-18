@@ -6,7 +6,7 @@ Usage:
   python gen_dockerfiles.py [--out ./dockerfiles] [--only debian12,ubuntu22.04] [--arch amd64|arm64]
 
 This follows a config-driven pattern inspired by Samba's bootstrap/config.py:
-- deb family => cargo deb chain with per-package feature flags and --deb-revision=<distro>
+- deb family => one cargo build + cargo deb --no-build chain
 - rpm/zypper family => cargo build + strip + cargo generate-rpm chain
 - ebuild family => generates Gentoo ebuild file via gen_ebuild.py
 - arch family => makepkg via scripts/package_arch.py (platform/arch/PKGBUILD)
@@ -75,10 +75,26 @@ RPM_PKGS = COMMON + AUTHSELECT_PKGS + ["rpm-build"] + [q for _, q in PKG_PAIRS i
 
 # enable caching of apt packages: https://docs.docker.com/build/cache/optimize/#use-cache-mounts
 APT_BOOTSTRAP = """\
-RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \n
+RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \\
     --mount=type=cache,target=/var/lib/apt,sharing=locked \\
-    apt-get update && apt-get install -y \\\n    {pkgs} \\\n && rm -rf /var/lib/apt/lists/*\n"""
+    set -eu; \\
+    for apt_attempt in 1 2 3; do \\
+        rm -rf /var/lib/apt/lists/*; \\
+        if apt-get -o APT::Update::Error-Mode=any update && \\
+           apt-get install -y \\
+    {pkgs}; then \\
+            rm -rf /var/lib/apt/lists/*; \\
+            break; \\
+        else \\
+            apt_status=$?; \\
+        fi; \\
+        if [ "$apt_attempt" -eq 3 ]; then exit "$apt_status"; fi; \\
+        echo "APT dependency installation failed (attempt $apt_attempt/3, exit $apt_status); refreshing indexes before retry" >&2; \\
+        sleep "$((apt_attempt * 10))"; \\
+    done
+"""
 
 DNF_BOOTSTRAP = """\
 RUN dnf -y update && dnf -y install \\\n    {pkgs} \\\n && dnf clean all\n"""
@@ -183,27 +199,27 @@ def build_deb_final_cmd(
     cross_target: str = "",
 ) -> str:
     target_arg = f" --target={cross_target}" if cross_target else ""
-    parts = []
-    for pkg, _, needs_tpm in PACKAGES:
-        if pkg == "selinux":  # Debian doesn't use selinux
-            continue
-        # Copy the feature list per-package so that stripping "tpm" for a
-        # package that doesn't need it (e.g. sshd-config) does not mutate the
-        # shared list and accidentally drop the feature for subsequent packages
-        # that DO need it (e.g. sso). Previously this was features.remove()
-        # which permanently modified the caller's list mid-loop.
-        pkg_features = list(features)
-        if not needs_tpm:
-            pkg_features = [f for f in pkg_features if f != "tpm"]
-        feat_str = f" --features {','.join(pkg_features)}" if pkg_features else ""
-        if "pam" in pkg or "nss" in pkg:
-            feat_str += " --multiarch=same"
-        cmd = f"cargo deb ${{CARGO_PATCH_ARG}}{target_arg}{feat_str} --deb-revision={distro_slug}${{DEB_REVISION_APPEND}} -p {pkg}"
+    # Select all Debian package crates together, plus the CLI which is an
+    # asset of the daemon package rather than a separate Debian package.
+    # Avoid unrelated workspace members (fuzz and SELinux).
+    packages = [pkg for pkg, _, _ in PACKAGES if pkg != "selinux"]
+    build_packages = packages + ["aad-tool", "himmelblau_unix_common"]
+    package_args = " ".join(f"-p {pkg}" for pkg in build_packages)
+    # All package binaries share the same feature resolution, as with RPM.
+    # Qualify TPM on the crate that actually declares it.
+    build_features = ["himmelblau_unix_common/tpm" if f == "tpm" else f for f in features]
+    feat_str = f" --features {','.join(build_features)}" if build_features else ""
+    parts = [f"cargo build ${{CARGO_PATCH_ARG}} --release{target_arg} {package_args}{feat_str}"]
+    for pkg in packages:
+        multiarch = " --multiarch=same" if "pam" in pkg or "nss" in pkg else ""
+        cmd = f"cargo deb ${{CARGO_PATCH_ARG}} --no-build{target_arg}{multiarch} --deb-revision={distro_slug}${{DEB_REVISION_APPEND}} -p {pkg}"
         if pkg == "apparmor":
             package_dir = f"target/{cross_target}/debian" if cross_target else "target/debian"
             cmd += f" && python3 scripts/patch_apparmor_deb_relationships.py --distro={distro_slug} --package-dir={package_dir}"
         parts.append(cmd)
-    gen_servicefiles = "make deb-servicefiles"
+    # These assets live outside target/release and are deliberately not part
+    # of a compilation cache. Generate them even when build.rs is up to date.
+    gen_servicefiles = "make conf-examples deb-servicefiles"
     return f'CMD ["/bin/sh", "-c", \\\n{CMD_TAB}"{GEN_MANPAGE} && {gen_servicefiles} && {CMD_SEP.join(parts)} "]'
 
 
@@ -245,9 +261,9 @@ def build_rpm_final_cmd(features: list, selinux: bool, apparmor: bool) -> str:
     rpm_cmds.insert(1, 'RPM_INTERNAL_RELEASE=\\"${RPM_PACKAGE_RELEASE:-1}\\"')
     rpms = CMD_SEP.join(rpm_cmds)
     if apparmor:
-        gen_servicefiles = "make rpm-servicefiles ORCHESTRATOR_APPARMOR_PROFILE=himmelblau-orchestrator-container"
+        gen_servicefiles = "make conf-examples rpm-servicefiles ORCHESTRATOR_APPARMOR_PROFILE=himmelblau-orchestrator-container"
     else:
-        gen_servicefiles = "make rpm-servicefiles"
+        gen_servicefiles = "make conf-examples rpm-servicefiles"
     gen_authselect = "(authselect select minimal --force || authselect select local --force) && make authselect"
     return f'CMD ["/bin/sh", "-c", \\\n{CMD_TAB}"{GEN_MANPAGE} && {gen_servicefiles} && {build}{strip} && {gen_authselect} && \\\n{CMD_TAB}{rpms}"]'
 
@@ -385,9 +401,10 @@ DISTS = {
     # ---- SUSE family ----
     "sle15sp6": {
         "family": "zypper",
-        "image": "registry.suse.com/suse/sle15:15.6",
-        "scc": True,
-        "scc_vers": "15.6",
+        # Leap 15.6 and SLE 15 SP6 share the same binary package base.  Using
+        # Leap keeps the build root coherent and supplies the development
+        # packages omitted from the free SLE_BCI repository.
+        "image": "opensuse/leap:15.6",
         "post_bootstrap": [
             # Python 3.6 doesn't have dataclasses; install python311 and symlink as python3
             "RUN zypper --non-interactive install python311 && ln -sf /usr/bin/python3.11 /usr/bin/python3",
@@ -406,9 +423,16 @@ DISTS = {
     },
     "sle15sp7": {
         "family": "zypper",
-        "image": "registry.suse.com/suse/sle15:15.7",
-        "scc": True,
-        "scc_vers": "15.7",
+        # The Ruby development BCI is an SP7 image that already contains the
+        # matching sqlite3-devel package, which is not published by SLE_BCI.
+        # The remaining SLE development packages come from SLE_BCI, while the
+        # public Backports projects supply authselect and LLVM/Clang.
+        "image": "registry.suse.com/bci/ruby:2.5",
+        "extra_prep": [
+            "RUN zypper ar -e https://download.opensuse.org/repositories/openSUSE:/Backports:/SLE-15-SP7/standard/openSUSE:Backports:SLE-15-SP7.repo",
+            "RUN zypper ar -e https://download.opensuse.org/repositories/openSUSE:/Backports:/SLE-15-SP7:/Update/standard/openSUSE:Backports:SLE-15-SP7:Update.repo",
+            "RUN zypper --non-interactive --gpg-auto-import-keys refresh openSUSE_Backports_SLE-15-SP7 openSUSE_Backports_SLE-15-SP7_Update",
+        ],
         "post_bootstrap": [
             # Python 3.6 doesn't have dataclasses; install python311 and symlink as python3
             "RUN zypper --non-interactive install python311 && ln -sf /usr/bin/python3.11 /usr/bin/python3",
@@ -418,8 +442,10 @@ DISTS = {
             "@development-tools": "",
             "dbus-devel": "dbus-1-devel",
             "tpm2-tss-devel": "tpm2-0-tss-devel",
+            # The generic Backports package is a metapackage for clang17 from
+            # a non-public SLE module; clang14 is fully in Backports itself.
+            "clang": "clang14",
             "sqlite-devel": "sqlite3-devel",
-            "clang": "clang7",
             "policycoreutils-devel": "",
             "selinux-policy-targeted": "",
         },
@@ -428,10 +454,10 @@ DISTS = {
     },
     "sle16": {
         "family": "zypper",
-        "image": "registry.suse.com/bci/bci-sle16-kernel-module-devel:16.0",
-        "scc": True,
-        "scc_vers": "16.0",
+        "image": "registry.suse.com/bci/bci-base:16.0",
         "extra_prep": [
+            "RUN zypper ar -e https://download.opensuse.org/distribution/leap/16.0/repo/oss openSUSE_Leap_16.0_OSS",
+            "RUN zypper --non-interactive --gpg-auto-import-keys refresh openSUSE_Leap_16.0_OSS",
             # Temporary patch for broken SLE libudev1 version in the base image
             "RUN zypper in -y --oldpackage libudev1-257.7-160000.2.2.$(uname -m)",
             # Temporary authselect build, since it hasn't landed in PackageHub yet
@@ -505,7 +531,6 @@ DOCKERFILE_TPL = """\
 {GENERATED_MARKER}{tooling_stage}FROM {base_image}
 
 {env}
-{sle_connect}
 
 # Build argument for optional Cargo patch configuration
 ARG CARGO_PATCH_ARG=""
@@ -695,23 +720,6 @@ RUN sed -i 's/^deb http/deb [arch=amd64] http/' /etc/apt/sources.list && \\
 """
 
 
-SLE_CONNECT_TPL = """\
-# Install SUSEConnect and dependencies for registration
-RUN zypper --non-interactive refresh && \\
-    zypper --non-interactive install --no-recommends \\
-        SUSEConnect \\
-        ca-certificates \\
-        suse-build-key && \\
-    zypper clean --all
-
-RUN --mount=type=secret,id=scc_regcode,dst=/run/secrets/scc_regcode \\
-    set -e && \\
-    source /run/secrets/scc_regcode && \\
-    SUSEConnect --email "$email" --regcode "$regcode" && \\
-    SUSEConnect -p PackageHub/{scc_vers}/$(uname -m)
-"""
-
-
 def build_pkg_list(dist_cfg, selinux):
     fam = FAMILIES[dist_cfg["family"]]
     pkgs = list(fam["pkgs"])
@@ -746,7 +754,6 @@ def render(
     else:
         bootstrap = fam["bootstrap"].rstrip()
     env = fam["env"] or ""
-    sle_connect = SLE_CONNECT_TPL.format(scc_vers=dist_cfg.get("scc_vers")) if dist_cfg.get("scc") else ""
 
     # Features
     tpm = bool(dist_cfg.get("tpm", False))
@@ -836,7 +843,6 @@ def render(
             env=env,
             bootstrap=(extra + bootstrap),
             post_bootstrap=post_bootstrap,
-            sle_connect=("\n" + sle_connect + "\n" if sle_connect else ""),
             rust_install=rust_install,
             selinux_enabled=("ENV HIMMELBLAU_ALLOW_MISSING_SELINUX=1" if not selinux else ""),
             patch_libhimmelblau="COPY ./scripts/cargo-patch-config.toml /root/.cargo/config.toml" if patch_libhimmelblau else "",

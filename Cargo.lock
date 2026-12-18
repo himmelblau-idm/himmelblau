@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aad-tool"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "anyhow",
  "broker-client",
@@ -21,6 +21,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -173,7 +174,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apparmor"
-version = "4.0.11"
+version = "4.0.12"
 
 [[package]]
 name = "ar_archive_writer"
@@ -771,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "broker"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "dbus",
  "himmelblau_unix_common",
@@ -787,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "broker-client"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "serde_json",
  "zbus",
@@ -845,9 +846,9 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
-version = "1.12.1"
+version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "c-types"
@@ -956,6 +957,7 @@ version = "0.4.45"
 dependencies = [
  "jiff",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1323,7 +1325,7 @@ dependencies = [
  "cts",
  "der 0.8.3",
  "digest 0.11.3",
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "hex",
  "hkdf 0.13.0",
@@ -1341,7 +1343,7 @@ dependencies = [
  "sec1 0.8.1",
  "serde",
  "sha1 0.11.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signature 3.0.0",
  "spki 0.8.1",
  "subtle",
@@ -1803,9 +1805,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -2315,6 +2317,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8d1add55171497b4705a648c6b583acafb01d58050a51727785f0b2c8e0a2b2"
 
 [[package]]
+name = "greeter-browser"
+version = "4.0.12"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "group"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2379,14 +2393,14 @@ name = "hashbrown"
 version = "0.15.5"
 dependencies = [
  "foldhash 0.1.5",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
 name = "hashbrown"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
  "equivalent",
@@ -2481,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau-fuzz"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "arbitrary",
  "himmelblau_unix_common",
@@ -2493,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau-orchestrator"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "anyhow",
  "clap",
@@ -2512,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau_policies"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2532,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblau_unix_common"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2544,7 +2558,8 @@ dependencies = [
  "der 0.8.3",
  "futures",
  "gettext-rs",
- "hashbrown 0.17.1",
+ "greeter-browser",
+ "hashbrown 0.17.2",
  "hostname",
  "idmap",
  "kanidm-hsm-crypto",
@@ -2565,7 +2580,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "sketching",
  "tokio",
  "tokio-util",
@@ -2581,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "himmelblaud"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2934,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "idmap"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "murmur3",
  "unicode-normalization",
@@ -3193,7 +3208,7 @@ dependencies = [
  "rand 0.10.3",
  "serde",
  "sha-crypt",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tracing",
 ]
 
@@ -3314,9 +3329,9 @@ dependencies = [
 
 [[package]]
 name = "libhimmelblau"
-version = "0.8.47"
+version = "0.8.51"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c705443663e0e249731c3dade447ad3ded28c47098c93ec93fd9997583474e2"
+checksum = "7126a6508b00fa7ec90fb3a1b722d7ddc1cfafa39ed8412bb578a39d845d9bf4"
 dependencies = [
  "base64 0.23.1",
  "cbindgen",
@@ -3329,7 +3344,6 @@ dependencies = [
  "libkrimes",
  "openssl",
  "os-release",
- "pastey 0.2.1",
  "pem-rfc7468 1.0.0",
  "percent-encoding",
  "regex",
@@ -3567,7 +3581,7 @@ version = "0.18.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -3782,7 +3796,7 @@ checksum = "5e0826a989adedc2a244799e823aece04662b66609d96af8dff7ac6df9a8925d"
 
 [[package]]
 name = "nss_himmelblau"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "himmelblau_unix_common",
  "libc",
@@ -3869,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "o365"
-version = "4.0.11"
+version = "4.0.12"
 
 [[package]]
 name = "oauth2"
@@ -4172,11 +4186,11 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "primefield",
  "primeorder 0.14.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -4197,31 +4211,31 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "fiat-crypto",
  "primefield",
  "primeorder 0.14.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct 1.0.0",
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "primefield",
  "primeorder 0.14.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
 name = "pam_himmelblau"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "himmelblau_unix_common",
  "libc",
@@ -4534,7 +4548,7 @@ dependencies = [
  "pbkdf2",
  "rand_core 0.10.0",
  "scrypt",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "spki 0.8.1",
 ]
 
@@ -4797,7 +4811,14 @@ dependencies = [
 
 [[package]]
 name = "qr-greeter"
-version = "4.0.11"
+version = "4.0.12"
+dependencies = [
+ "greeter-browser",
+ "libc",
+ "libloading",
+ "nix",
+ "serde_json",
+]
 
 [[package]]
 name = "qrcodegen"
@@ -5081,7 +5102,7 @@ dependencies = [
  "pkcs1",
  "pkcs8 0.11.0",
  "rand_core 0.10.0",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
@@ -5316,7 +5337,7 @@ dependencies = [
  "cfg-if",
  "pbkdf2",
  "salsa20",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -5396,7 +5417,7 @@ dependencies = [
 
 [[package]]
 name = "selinux"
-version = "4.0.11"
+version = "4.0.12"
 
 [[package]]
 name = "semver"
@@ -5415,9 +5436,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -5506,18 +5527,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5695,9 +5716,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -5817,7 +5838,7 @@ dependencies = [
  "p256 0.14.0",
  "ring",
  "rustc_version",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "subtle",
 ]
 
@@ -5857,16 +5878,16 @@ dependencies = [
  "base64ct",
  "der 0.8.3",
  "digest 0.11.3",
- "sha2 0.11.1",
+ "sha2 0.11.3",
 ]
 
 [[package]]
 name = "sshd-config"
-version = "4.0.11"
+version = "4.0.12"
 
 [[package]]
 name = "sso"
-version = "4.0.11"
+version = "4.0.12"
 dependencies = [
  "broker-client",
  "clap",
@@ -5878,7 +5899,7 @@ dependencies = [
 
 [[package]]
 name = "sso-policies"
-version = "4.0.11"
+version = "4.0.12"
 
 [[package]]
 name = "stable_deref_trait"
@@ -6677,9 +6698,9 @@ dependencies = [
 
 [[package]]
 name = "walkdir"
-version = "2.5.0"
+version = "2.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
+checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",

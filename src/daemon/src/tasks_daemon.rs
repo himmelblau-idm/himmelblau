@@ -34,7 +34,7 @@ use futures::{SinkExt, StreamExt};
 use himmelblau::graph::Graph;
 use himmelblau_policies::policies::apply_intune_policy;
 use himmelblau_policies::scripts_ext::retire_legacy_configuration_policy_schedules;
-use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{split_username, HimmelblauConfig, KerberosPrimaryCcache};
 use himmelblau_unix_common::constants::{DEFAULT_CONFIG_PATH, DEFAULT_KERBEROS_CONF_DIR};
 use himmelblau_unix_common::unix_proto::{HomeDirectoryInfo, TaskRequest, TaskResponse};
 use himmelblau_unix_common::user_map::UserMap;
@@ -129,6 +129,61 @@ fn chown(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Copy the contents of `skel_dir` into the new home `hd_path`, the way
+/// `useradd -m` does: symlinks are recreated as symlinks with the same target
+/// (never followed, so a link that dangles inside the skeleton is fine), and
+/// every created entry is owned by `uid`/`gid`.
+fn copy_skel(
+    skel_dir: &Path,
+    hd_path: &Path,
+    uid: u32,
+    gid: u32,
+    #[cfg(all(target_family = "unix", feature = "selinux"))] labeler: &selinux_util::SelinuxLabeler,
+    #[cfg(all(target_family = "unix", feature = "selinux"))] hd_path_raw: &str,
+) -> Result<(), String> {
+    for entry in WalkDir::new(skel_dir) {
+        // Skip what can't be read rather than abandon the rest of the copy.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                warn!("Skipping unreadable skeleton entry: {}", e);
+                continue;
+            }
+        };
+        let rel = entry
+            .path()
+            .strip_prefix(skel_dir)
+            .map_err(|e| e.to_string())?;
+        let dest = hd_path.join(rel);
+
+        #[cfg(all(target_family = "unix", feature = "selinux"))]
+        labeler.label_path(rel)?;
+
+        // DirEntry::file_type() does not follow symlinks.
+        let file_type = entry.file_type();
+        let copied = if file_type.is_symlink() {
+            fs::read_link(entry.path()).and_then(|target| symlink(target, &dest))
+        } else if file_type.is_dir() {
+            fs::create_dir_all(&dest)
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &dest).map(|_| ())
+        } else {
+            warn!(
+                "Skipping skeleton entry {} that is not a file, directory or symlink",
+                entry.path().display()
+            );
+            continue;
+        };
+        copied.map_err(|e| format!("Copying {}: {}", entry.path().display(), e))?;
+        chown(&dest, uid, gid)?;
+
+        // Create equivalence rule in the SELinux policy
+        #[cfg(all(target_family = "unix", feature = "selinux"))]
+        labeler.setup_equivalence_rule(hd_path_raw)?;
+    }
+    Ok(())
+}
+
 fn create_home_directory(
     info: &HomeDirectoryInfo,
     home_prefix: &str,
@@ -189,34 +244,16 @@ fn create_home_directory(
         let skel_dir = Path::new("/etc/skel/");
         if use_etc_skel && skel_dir.exists() {
             info!("preparing homedir using /etc/skel");
-            for entry in WalkDir::new(skel_dir).into_iter().filter_map(|e| e.ok()) {
-                let dest = &hd_path.join(
-                    entry
-                        .path()
-                        .strip_prefix(skel_dir)
-                        .map_err(|e| e.to_string())?,
-                );
-
+            copy_skel(
+                skel_dir,
+                hd_path,
+                info.uid,
+                info.gid,
                 #[cfg(all(target_family = "unix", feature = "selinux"))]
-                {
-                    let p = entry
-                        .path()
-                        .strip_prefix(skel_dir)
-                        .map_err(|e| e.to_string())?;
-                    labeler.label_path(p)?;
-                }
-
-                if entry.path().is_dir() {
-                    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-                } else {
-                    fs::copy(entry.path(), dest).map_err(|e| e.to_string())?;
-                }
-                chown(dest, info.uid, info.gid)?;
-
-                // Create equivalence rule in the SELinux policy
+                &labeler,
                 #[cfg(all(target_family = "unix", feature = "selinux"))]
-                labeler.setup_equivalence_rule(&hd_path_raw)?;
-            }
+                &hd_path_raw,
+            )?;
         }
     }
 
@@ -492,7 +529,86 @@ fn create_profile_photo_temp_file(icons_dir: &Path) -> io::Result<NamedTempFile>
     Ok(file)
 }
 
-fn store_tgt(tgt: &KerberosCredentials, uid: uid_t, gid: uid_t) -> Result<(), String> {
+fn resolve_profile_photo_account_id(cfg: &HimmelblauConfig, upn: &str) -> String {
+    let user_map = UserMap::new(&cfg.get_user_map_file());
+    user_map
+        .get_local_from_upn(&upn.to_lowercase())
+        .unwrap_or_else(|| cfg.map_upn_to_name(upn))
+}
+
+async fn load_profile_photo(
+    cfg: &HimmelblauConfig,
+    upn: &str,
+    access_token: &str,
+) -> Result<(), String> {
+    let icons_dir = Path::new("/var/lib/AccountsService/icons/");
+    if !icons_dir.exists() {
+        return Err(format!(
+            "Profile photo directory '{}' doesn't exist",
+            icons_dir.display()
+        ));
+    }
+
+    let domain = split_username(upn)
+        .map(|(_, domain)| domain)
+        .ok_or_else(|| format!("Couldn't parse domain from UPN '{upn}'"))?;
+
+    // Resolve mapped UPNs back to the local account that owns the avatar.
+    let account_id = resolve_profile_photo_account_id(cfg, upn);
+
+    // Reject invalid account identifiers before resolving them through
+    // AccountsService. Stripping characters could select a different user.
+    if account_id.is_empty()
+        || !account_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-'))
+    {
+        return Err(format!(
+            "Invalid account_id '{account_id}' for profile photo - disallowed characters"
+        ));
+    }
+
+    let profile_photo = create_profile_photo_temp_file(icons_dir)
+        .map_err(|e| format!("Failed creating profile photo: {e:?}"))?;
+    let file = profile_photo
+        .reopen()
+        .map_err(|e| format!("Failed opening profile photo: {e:?}"))?;
+    let authority_host = cfg.get_authority_host(domain);
+    let tenant_id = cfg.get_tenant_id(domain);
+    let graph_url = cfg.get_graph_url(domain);
+    let ip_versions = cfg.get_ip_versions();
+    let request_timeout = cfg.get_request_timeout();
+    let graph = Graph::new(
+        &cfg.get_odc_provider(domain),
+        domain,
+        Some(&authority_host),
+        tenant_id.as_deref(),
+        graph_url.as_deref(),
+        Duration::from_secs(request_timeout),
+        &ip_versions,
+    )
+    .await
+    .map_err(|e| format!("Failed creating Graph client: {e:?}"))?;
+    graph
+        .fetch_user_profile_photo(access_token, file)
+        .await
+        .map_err(|e| format!("Failed fetching profile photo: {e:?}"))?;
+    set_accountsservice_icon(&account_id, profile_photo.path())
+        .await
+        .map_err(|e| format!("Failed updating AccountsService profile photo: {e:?}"))?;
+    Ok(())
+}
+
+/// Store a Kerberos TGT in the user's `KEYRING:persistent:<uid>` collection.
+///
+/// When `make_primary` is set, the cache holding this TGT is made the primary
+/// (default) cache of the collection afterwards, like MIT `kswitch` does.
+fn store_tgt(
+    tgt: &KerberosCredentials,
+    uid: uid_t,
+    gid: uid_t,
+    make_primary: bool,
+) -> Result<(), String> {
     // Usually default_ccache_name in /etc/krb5.conf contains a %{uid} substitution,
     // which will be '0' (root) for the tasks daemon because it runs as root. Force
     // the ccache name.
@@ -540,15 +656,36 @@ fn store_tgt(tgt: &KerberosCredentials, uid: uid_t, gid: uid_t) -> Result<(), St
                             format!("Failed to store credentials in credential cache: {:?}", e)
                         })
                     })
-            }),
-            libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => cc
-                .init(tgt.name(), None)
-                .map_err(|e| format!("Failed to init credential cache: {:?}", e))
-                .and_then(|_| {
-                    cc.store(tgt).map_err(|e| {
-                        format!("Failed to store credentials in credential cache: {:?}", e)
+                    .map(|_| {
+                        if make_primary {
+                            debug!("Switching primary credential cache to the stored ticket");
+                            let mut collection = collection;
+                            // The ticket is already stored at this point, so failing to
+                            // make it the primary cache does not fail the whole store.
+                            if let Err(e) = collection.switch(&*cc) {
+                                warn!(
+                                    ?e,
+                                    "Ticket stored, but switching the primary credential cache failed"
+                                );
+                            }
+                        }
                     })
-                }),
+            }),
+            libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => {
+                if make_primary {
+                    warn!(
+                        ?ccname,
+                        "kerberos_primary_ccache cannot be applied: the credential cache name resolves to a single cache, not a collection"
+                    );
+                }
+                cc.init(tgt.name(), None)
+                    .map_err(|e| format!("Failed to init credential cache: {:?}", e))
+                    .and_then(|_| {
+                        cc.store(tgt).map_err(|e| {
+                            format!("Failed to store credentials in credential cache: {:?}", e)
+                        })
+                    })
+            }
         });
 
     drop(guard);
@@ -723,14 +860,22 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
             Some(Ok(TaskRequest::KerberosTGTs(uid, gid, tgt_cloud, tgt_ad))) => {
                 debug!("Received task -> KerberosTGTs({}, {}, ...)", uid, gid);
 
+                // The primary cache pointer is persisted in the user's keyring, and
+                // init()/store() do not change it. Enforce the configured choice
+                // explicitly on every authentication (so unlock and renewal are
+                // covered too), in both directions: the cloud TGT is switched to
+                // primary in "cloud" mode, the AD TGT in "ad" mode. The cloud TGT is
+                // stored first, so the AD store cannot take the primary back.
+                let ad_primary = cfg.get_kerberos_primary_ccache() == KerberosPrimaryCcache::Ad;
+
                 let cloud_ret = if let Some(tgt_cloud) = tgt_cloud {
-                    store_tgt(tgt_cloud.as_ref(), uid, gid)
+                    store_tgt(tgt_cloud.as_ref(), uid, gid, !ad_primary)
                 } else {
                     Ok(())
                 };
 
                 let ad_ret = if let Some(tgt_ad) = tgt_ad {
-                    store_tgt(tgt_ad.as_ref(), uid, gid)
+                    store_tgt(tgt_ad.as_ref(), uid, gid, ad_primary)
                 } else {
                     Ok(())
                 };
@@ -746,81 +891,16 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
             }
             Some(Ok(TaskRequest::LoadProfilePhoto(account_id, access_token))) => {
                 debug!("Received task -> LoadProfilePhoto(...)");
-                let icons_dir = Path::new("/var/lib/AccountsService/icons/");
-
-                let outcome: Result<(), String> = async {
-                    if !icons_dir.exists() {
-                        return Err(format!(
-                            "Profile photo directory '{}' doesn't exist",
-                            icons_dir.display()
-                        ));
+                // Reply before Graph runs. This socket also serves HomeDirectory,
+                // and that request gives up after one second.
+                let cfg = cfg.clone();
+                tokio::spawn(async move {
+                    match load_profile_photo(&cfg, &account_id, &access_token).await {
+                        Ok(()) => info!("Fetching user profile picture succeeded"),
+                        Err(e) => error!("{e}"),
                     }
-
-                    let upn = account_id.clone();
-                    let domain = split_username(&upn)
-                        .map(|(_, domain)| domain)
-                        .ok_or_else(|| format!("Couldn't parse domain from UPN '{upn}'"))?;
-
-                    // A user_map maps a local login to this UPN; resolve back to the local
-                    // name so AccountsService keys the avatar to the account the user logs in as.
-                    let user_map = UserMap::new(&cfg.get_user_map_file());
-                    let account_id = match user_map.get_local_from_upn(&upn.to_lowercase()) {
-                        Some(local) => local,
-                        None => cfg.map_upn_to_name(&account_id),
-                    };
-
-                    // Reject invalid account identifiers before resolving them through
-                    // AccountsService. Stripping characters could select a different user.
-                    if account_id.is_empty()
-                        || !account_id.chars().all(|c| {
-                            c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-')
-                        })
-                    {
-                        return Err(format!(
-                            "Invalid account_id '{account_id}' for profile photo - disallowed characters"
-                        ));
-                    }
-
-                    let profile_photo = create_profile_photo_temp_file(icons_dir)
-                        .map_err(|e| format!("Failed creating profile photo: {e:?}"))?;
-                    let file = profile_photo
-                        .reopen()
-                        .map_err(|e| format!("Failed opening profile photo: {e:?}"))?;
-                    let authority_host = cfg.get_authority_host(domain);
-                    let tenant_id = cfg.get_tenant_id(domain);
-                    let graph_url = cfg.get_graph_url(domain);
-                    let ip_versions = cfg.get_ip_versions();
-                    let request_timeout = cfg.get_request_timeout();
-                    let graph = Graph::new(
-                        &cfg.get_odc_provider(domain),
-                        domain,
-                        Some(&authority_host),
-                        tenant_id.as_deref(),
-                        graph_url.as_deref(),
-                        Duration::from_secs(request_timeout),
-                        &ip_versions,
-                    )
-                    .await
-                    .map_err(|e| format!("Failed creating Graph client: {e:?}"))?;
-                    graph
-                        .fetch_user_profile_photo(&access_token, file)
-                        .await
-                        .map_err(|e| format!("Failed fetching profile photo: {e:?}"))?;
-                    set_accountsservice_icon(&account_id, profile_photo.path())
-                        .await
-                        .map_err(|e| format!("Failed updating AccountsService profile photo: {e:?}"))?;
-                    Ok(())
-                }
-                .await;
-
-                let response = match outcome {
-                    Ok(()) => TaskResponse::Success(0),
-                    Err(e) => {
-                        error!("{}", e);
-                        TaskResponse::Error(e)
-                    }
-                };
-                if let Err(e) = reqs.send(response).await {
+                });
+                if let Err(e) = reqs.send(TaskResponse::Success(0)).await {
                     error!("Error -> {:?}", e);
                     return;
                 }
@@ -1191,6 +1271,36 @@ mod tests {
     }
 
     #[test]
+    fn profile_photo_account_resolution_reloads_user_map() {
+        let tempdir = tempfile::tempdir().expect("failed to create temp directory");
+        let user_map_path = tempdir.path().join("user-map");
+        let config_path = tempdir.path().join("himmelblau.conf");
+        std::fs::write(&user_map_path, "alice:user@example.com\n")
+            .expect("failed to write user map");
+        std::fs::write(
+            &config_path,
+            format!("[global]\nuser_map_file = {}\n", user_map_path.display()),
+        )
+        .expect("failed to write config");
+        let cfg = HimmelblauConfig::new(Some(
+            config_path.to_str().expect("config path is not UTF-8"),
+        ))
+        .expect("failed to parse config");
+
+        assert_eq!(
+            resolve_profile_photo_account_id(&cfg, "User@Example.com"),
+            "alice"
+        );
+
+        std::fs::write(&user_map_path, "bob:user@example.com\n")
+            .expect("failed to update user map");
+        assert_eq!(
+            resolve_profile_photo_account_id(&cfg, "user@example.com"),
+            "bob"
+        );
+    }
+
+    #[test]
     fn profile_photo_temp_file_is_private() {
         let icons_dir = tempfile::tempdir().expect("failed to create temp icon directory");
         let profile_photo = create_profile_photo_temp_file(icons_dir.path())
@@ -1263,5 +1373,107 @@ mod tests {
 
         assert!(err.contains("Failed to validate tenant ID"));
         assert!(!krb_conf_dir.exists());
+    }
+
+    /// A skeleton dir and an empty home in one temp dir. Ownership goes to the
+    /// current user, so lchown works unprivileged.
+    fn copy_test_skel(build: impl FnOnce(&Path)) -> tempfile::TempDir {
+        let tmpdir = tempfile::tempdir().expect("failed to create temp dir");
+        let skel = tmpdir.path().join("skel");
+        let home = tmpdir.path().join("home");
+        fs::create_dir(&skel).expect("failed to create skel");
+        fs::create_dir(&home).expect("failed to create home");
+        build(&skel);
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        copy_skel(&skel, &home, uid, gid).expect("copy_skel failed");
+        tmpdir
+    }
+
+    fn assert_symlink(path: &Path, target: &str) {
+        let meta = fs::symlink_metadata(path)
+            .unwrap_or_else(|e| panic!("{} is missing: {}", path.display(), e));
+        assert!(
+            meta.file_type().is_symlink(),
+            "{} is not a symlink",
+            path.display()
+        );
+        assert_eq!(fs::read_link(path).unwrap(), Path::new(target));
+    }
+
+    #[test]
+    fn copy_skel_keeps_dangling_symlink_and_copies_the_rest() {
+        // The shape Omarchy 4.6 ships: a relative link that only resolves
+        // inside a real home, next to ordinary files.
+        let target = "../../../../.local/state/omarchy/current/theme/neovim.lua";
+        let tmpdir = copy_test_skel(|skel| {
+            let plugins = skel.join(".config/nvim/lua/plugins");
+            fs::create_dir_all(&plugins).unwrap();
+            symlink(target, plugins.join("theme.lua")).unwrap();
+            fs::write(plugins.join("editor.lua"), "-- editor\n").unwrap();
+            fs::create_dir_all(skel.join(".config/hypr")).unwrap();
+            fs::write(skel.join(".config/hypr/hyprland.conf"), "# hypr\n").unwrap();
+            fs::write(skel.join(".bashrc"), "# bashrc\n").unwrap();
+        });
+        let home = tmpdir.path().join("home");
+
+        assert_symlink(&home.join(".config/nvim/lua/plugins/theme.lua"), target);
+        assert_eq!(
+            fs::read_to_string(home.join(".config/nvim/lua/plugins/editor.lua")).unwrap(),
+            "-- editor\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".config/hypr/hyprland.conf")).unwrap(),
+            "# hypr\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".bashrc")).unwrap(),
+            "# bashrc\n"
+        );
+    }
+
+    #[test]
+    fn copy_skel_keeps_symlink_to_directory() {
+        let tmpdir = copy_test_skel(|skel| {
+            fs::create_dir_all(skel.join("real/sub")).unwrap();
+            fs::write(skel.join("real/sub/file"), "data\n").unwrap();
+            symlink("real", skel.join("linked")).unwrap();
+        });
+        let home = tmpdir.path().join("home");
+
+        assert_symlink(&home.join("linked"), "real");
+        // Reached through the link, not duplicated under it.
+        assert_eq!(
+            fs::read_to_string(home.join("linked/sub/file")).unwrap(),
+            "data\n"
+        );
+        assert!(fs::symlink_metadata(home.join("real/sub"))
+            .unwrap()
+            .file_type()
+            .is_dir());
+    }
+
+    #[test]
+    fn copy_skel_copies_nested_files_and_dirs() {
+        let tmpdir = copy_test_skel(|skel| {
+            fs::create_dir_all(skel.join("a/b/c")).unwrap();
+            fs::create_dir_all(skel.join("empty")).unwrap();
+            fs::write(skel.join("a/top"), "top\n").unwrap();
+            fs::write(skel.join("a/b/c/deep"), "deep\n").unwrap();
+        });
+        let home = tmpdir.path().join("home");
+
+        assert_eq!(fs::read_to_string(home.join("a/top")).unwrap(), "top\n");
+        assert_eq!(
+            fs::read_to_string(home.join("a/b/c/deep")).unwrap(),
+            "deep\n"
+        );
+        assert!(home.join("empty").is_dir());
+        // Nothing beyond what the skeleton holds.
+        let mut top: Vec<_> = fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        top.sort();
+        assert_eq!(top, ["a", "empty"]);
     }
 }

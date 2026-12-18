@@ -1,4 +1,4 @@
-.TH HIMMELBLAU.CONF "5" "October 2026" "Himmelblau Configuration" "File Formats"
+.TH HIMMELBLAU.CONF "5" "December 2026" "Himmelblau Configuration" "File Formats"
 .SH NAME
 himmelblau.conf \- Configuration file for Himmelblau, enabling Azure Entra ID authentication on Linux.
 
@@ -144,6 +144,20 @@ grant continue to use the device flow.
 
 .P
 Example: oidc_issuer_url = https://login.microsoftonline.com/0656e57d-a8fc-4aa4-8366-8045787115ca/v2.0
+
+.TP
+.B oidc_redirect_uri
+.RE
+Redirect URI supplied to generic OIDC authorization-code requests in the GDM
+browser. Register this
+exact URI on the public OIDC application identified by app_id, or configure
+the URI already registered there. For the GDM browser use an HTTPS URI or an
+HTTP URI with localhost, 127.0.0.1, or [::1] as the host. The browser captures
+the redirect locally. Use a URI without embedded credentials, a query, or a
+fragment.
+
+.P
+Default: http://localhost:8765/callback
 
 .TP
 .B oidc_account_id_claims
@@ -631,7 +645,7 @@ Example: logon_token_app_id = 544e695f-5d78-442e-b14e-e114e95e640c
 .TP
 .B enable_experimental_mfa
 .RE
-A boolean option that enables the experimental multi-factor authentication (MFA) flow, which permits Hello authentication. This experimental flow may encounter failures in certain edge cases. If disabled, the system enforces the Device Authorization Grant (DAG) flow for MFA, which is more robust but does not support Hello authentication.
+A boolean option that enables the experimental multi-factor authentication (MFA) flow, which permits Hello authentication. This experimental flow may encounter failures in certain edge cases. If disabled, a supported GDM login screen with the Himmelblau greeter and its browser service uses interactive browser sign-in where device authorization would normally be offered. Other services, and GDM when the browser is unavailable, can continue with device authorization.
 
 .P
 Default: true
@@ -1201,6 +1215,26 @@ Default: true
 
 .P
 Example: enable_kerberos_cache = false
+
+.TP
+.B kerberos_primary_ccache
+.RE
+Controls which Kerberos TGT is the primary (default) credential cache in the user's KEYRING:persistent collection when Cloud Kerberos Trust provides both a cloud TGT and an on-premises AD TGT. The choice is applied only when an authentication retrieves and stores the selected TGT. An offline unlock stores no TGT and leaves the primary cache unchanged. If switching the primary cache fails, a warning is logged and the current primary cache is kept. A primary cache chosen manually with kswitch is therefore reset only when the selected TGT is stored and the switch succeeds. The tasks daemon reads the option at startup, so himmelblaud-tasks must be restarted after changing it.
+
+.RS
+.IP \(bu 2
+cloud \(em whenever the cloud TGT is stored, it is made the primary cache, as if kswitch had been run (default). Choose this for Azure Files and other services that authenticate against Entra ID.
+.IP \(bu 2
+ad \(em whenever the on-premises AD TGT is stored, it is made the primary cache, as if kswitch had been run. Programs that only read the default cache, such as cifs.upcall, smbclient and kvno, then use the AD TGT. If no AD TGT is available, the primary cache is not changed.
+.RE
+
+In both modes the other TGT remains available in its own cache.
+
+.P
+Default: cloud
+
+.P
+Example: kerberos_primary_ccache = <cloud|ad>
 
 .TP
 .B fetch_profile_picture

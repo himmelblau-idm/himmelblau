@@ -14,6 +14,7 @@ PartOf=himmelblaud.service
 ListenStream=/run/himmelblaud/socket
 FileDescriptorName=himmelblaud
 SocketMode=0666
+Backlog=128
 DirectoryMode=0755
 Accept=false
 Service=himmelblaud.service

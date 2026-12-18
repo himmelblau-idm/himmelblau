@@ -40,6 +40,7 @@ pub struct NssGroup {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum PamAuthResponse {
+    BrowserSignIn(greeter_browser::Challenge),
     Unknown,
     Success,
     Denied(String),
@@ -135,6 +136,7 @@ impl PamAuthResponse {
                 msg: i18n::translate_external_message(&msg),
             },
             PamAuthResponse::Unknown
+            | PamAuthResponse::BrowserSignIn(_)
             | PamAuthResponse::Success
             | PamAuthResponse::MFAPollWait
             | PamAuthResponse::Pin
@@ -145,6 +147,8 @@ impl PamAuthResponse {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum PamAuthRequest {
+    BrowserSignIn(greeter_browser::Callback),
+    BrowserUnavailable,
     Password {
         cred: String,
     },
@@ -182,6 +186,7 @@ pub enum ClientRequest {
     NssGroupByName(String),
     NssInitgroups(String),
     PamAuthenticateInit(String, String, bool, bool),
+    PamAuthenticateInitGdm(String, bool, bool),
     PamAuthenticateStep(PamAuthRequest),
     PamAccountAllowed(String),
     PamAccountBeginSession(String),
@@ -211,6 +216,7 @@ impl ClientRequest {
                     id, service, no_hello_pin, force_reauth
                 )
             }
+            ClientRequest::PamAuthenticateInitGdm(..) => "PamAuthenticateInitGdm".to_string(),
             ClientRequest::PamAuthenticateStep(_) => "PamAuthenticateStep".to_string(),
             ClientRequest::PamAccountAllowed(id) => {
                 format!("PamAccountAllowed({})", id)
@@ -330,6 +336,7 @@ fn test_clientrequest_as_safe_string() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_legacy_mfa_code_response_defaults_to_hidden_input() {
     let response: PamAuthResponse = serde_json::from_str(r#"{"MFACode":{"msg":"Code:"}}"#).unwrap();
 
@@ -343,6 +350,7 @@ fn test_legacy_mfa_code_response_defaults_to_hidden_input() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_password_response_preserves_prompt() {
     let response = PamAuthResponse::Password {
         prompt: Some("New password".to_string()),
@@ -364,6 +372,7 @@ fn test_password_response_preserves_prompt() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
     let response: PamAuthResponse =
         serde_json::from_str(r#"{"MFAPoll":{"msg":"Approve","polling_interval":5}}"#).unwrap();
@@ -383,6 +392,7 @@ fn test_legacy_mfa_poll_response_defaults_to_push_hint() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_mfa_poll_response_preserves_push_hint_opt_out() {
     let response = PamAuthResponse::MFAPoll {
         msg: "Waiting for browser authentication to complete...".to_string(),
@@ -407,6 +417,7 @@ fn test_mfa_poll_response_preserves_push_hint_opt_out() {
 }
 
 #[test]
+#[allow(clippy::panic, clippy::unwrap_used)]
 fn test_legacy_mfa_code_request_aliases_to_input() {
     let request: PamAuthRequest = serde_json::from_str(r#"{"MFACode":{"cred":"123456"}}"#).unwrap();
 

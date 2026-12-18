@@ -12,12 +12,14 @@ members = [
 	"src/sso",
 	"src/sso-policies",
 	"src/qr-greeter",
+	"src/greeter-browser",
 	"src/broker-client",
 	"src/selinux",
 	"src/apparmor",
 	"src/o365",
 	"fuzz",
 	"src/orchestrator",
+	"src/overrides/chrono/0.4.45",
 ]
 resolver = "2"
 
@@ -116,7 +118,7 @@ winnow-0-7-10 = { package = "winnow", path = "src/overrides/winnow/0.7.10" }
 zerocopy-derive-0-8-25 = { package = "zerocopy-derive", path = "src/overrides/zerocopy-derive/0.8.25" }
 
 [workspace.package]
-version = "4.0.11"
+version = "4.0.12"
 authors = [
     "David Mulder <dmulder@suse.com>"
 ]
@@ -136,7 +138,7 @@ serde_json = "^1.0.154"
 tracing-subscriber = "^0.3.23"
 tracing = "^0.1.37"
 himmelblau_unix_common = { path = "src/common" }
-libhimmelblau = { version = "0.8.47", features = ["broker", "changepassword", "on_behalf_of", "mfa_method_selection", "optional_mfa", "intune_portal_vers_selection", "redirect_uri", "pop_support", "ipvers", "set_timeout"] }
+libhimmelblau = { version = "0.8.51", features = ["broker", "changepassword", "on_behalf_of", "mfa_method_selection", "optional_mfa", "intune_portal_vers_selection", "redirect_uri", "pop_support", "ipvers", "set_timeout"] }
 clap = { version = "^4.6", features = ["derive", "env"] }
 clap_complete = "^4.6.2"
 reqwest = { version = "^0.13.1", features = ["json"] }
@@ -180,11 +182,11 @@ tss-esapi = "^7.2.0"
 sketching = "1.10.0"
 tracing-forest = "^0.1.6"
 rusqlite = "^0.37.0"
-hashbrown = { version = "0.17.0", features = ["serde", "inline-more"] }
+hashbrown = { version = "0.17.2", features = ["serde", "inline-more"] }
 lru = "^0.18.0"
 kanidm_lib_crypto = { version = "1.12.1" }
 kanidm_utils_users = { version = "1.12.1" }
-walkdir = "2"
+walkdir = "2.5.1"
 csv = "1.4.0"
 notify-debouncer-full = { version = "0.5" }
 gettextrs = { package = "gettext-rs", version = "0.8", features = ["gettext-system"] }

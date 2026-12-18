@@ -73,9 +73,8 @@ def transpile_extension(source: str) -> str:
             imports, module_name = local_match.groups()
             import_vars = [v.strip() for v in imports.split(',')]
             # We'll handle this specially - qrcodegen exports to a global
-            local_imports.append(
-                f"const Me = imports.misc.extensionUtils.getCurrentExtension();"
-            )
+            if not local_imports:
+                local_imports.append("const Me = imports.misc.extensionUtils.getCurrentExtension();")
             for var in import_vars:
                 local_imports.append(f"const {var} = Me.imports.{module_name}.{var};")
             continue
@@ -286,6 +285,21 @@ def main():
     with open(qrselection_dst, 'w') as f:
         f.write(transpiled)
 
+    browser = (src_dir / "browser.js").read_text().replace("Gdk?version=4.0", "Gdk?version=3.0")
+    browser = browser.replace("import Cairo from 'cairo';", "const Cairo = imports.cairo;")
+    browser = re.sub(
+        r"import (\w+) from 'gi://(\w+)(?:\?version=([0-9.]+))?';",
+        lambda m: (f"imports.gi.versions.{m[2]} = '{m[3]}';\n" if m[3] else "")
+        + f"const {m[1]} = imports.gi.{m[2]};",
+        browser,
+    )
+    browser = re.sub(
+        r"import \* as (\w+) from 'resource:///org/gnome/shell/([\w/]+)\.js';",
+        lambda m: f"const {m[1]} = imports.{m[2].replace('/', '.')};",
+        browser,
+    )
+    (legacy_dir / "browser.js").write_text(browser.replace("export function ", "function "))
+
     # Transpile qrcodegen.js
     qrcodegen_src = src_dir / "qrcodegen.js"
     qrcodegen_dst = legacy_dir / "qrcodegen.js"
@@ -317,10 +331,11 @@ def main():
     print(f"Copying {css_src} -> {css_dst}")
     shutil.copy(css_src, css_dst)
 
-    for svg in src_dir.glob("*.svg"):
-        svg_dst = legacy_dir / svg.name
-        print(f"Copying {svg} -> {svg_dst}")
-        shutil.copy(svg, svg_dst)
+    for pattern in ("*.svg", "*.png"):
+        for asset in src_dir.glob(pattern):
+            asset_dst = legacy_dir / asset.name
+            print(f"Copying {asset} -> {asset_dst}")
+            shutil.copy(asset, asset_dst)
 
     # Create legacy metadata.json
     metadata_dst = legacy_dir / "metadata.json"
@@ -328,7 +343,7 @@ def main():
     metadata = """{
   "uuid": "qr-greeter@himmelblau-idm.org",
   "name": "Himmelblau QR Greeter",
-  "description": "Adds a QR code to authentication prompts when a URL is detected.",
+  "description": "Shows organization browser sign-in and device authorization QR codes in GNOME.",
   "version": 1,
   "shell-version": ["40", "41", "42", "43", "44"],
   "session-modes": ["gdm"],

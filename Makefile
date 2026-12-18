@@ -74,13 +74,30 @@ all: .packaging dockerfiles ## Auto-detect host distro and build packages just f
 	$(MAKE) $$TARGET; \
 	echo "Packages written to ./packaging/"
 
-test: dockerfiles ## Run cargo tests in a container
+test: test-build-options test-daemon-postinst test-hsm-pin-init test-sso-policies test-nss-scripts dockerfiles ## Run shell regressions and cargo tests in a container
 	mkdir -p target/test
 	$(DOCKER) build -t himmelblau-test-build -f images/Dockerfile.test .
 	$(DOCKER) run --rm --security-opt label=disable -it \
                 -v $(CURDIR):/himmelblau \
 		-v $(CURDIR)/target/test:/himmelblau/target \
                 himmelblau-test-build
+
+.PHONY: test-build-options test-daemon-postinst test-hsm-pin-init test-sso-policies test-nss-scripts
+test-build-options: ## Run stable packaging generator regressions
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_gen_dockerfiles.py scripts/test_daemon_packaging.py \
+		scripts/test_greeter_browser_packaging.py scripts/test_greeter_postinst.py
+
+test-daemon-postinst: ## Run daemon post-install regressions
+	python3 -B scripts/test_daemon_postinst.py
+
+test-hsm-pin-init: ## Run isolated HSM credential initializer regressions
+	python3 -B scripts/test_hsm_pin_init.py
+
+test-sso-policies: ## Run isolated browser policy regressions
+	python3 -B scripts/test_sso_policies_scripts.py
+
+test-nss-scripts: ## Run isolated stable NSS script regressions
+	python3 -B scripts/test_nss_scripts.py
 
 test-selinux: ## Test the SELinux policy to ensure it builds
 	./scripts/test_selinux_policy.py --fix -v --distros rocky8,rocky9,rocky10,fedora43,fedora44,fedora45,tumbleweed,sle16
@@ -377,7 +394,7 @@ $(RPM_TARGETS): %: .packaging dockerfiles
 $(SLE_TARGETS): %: .packaging dockerfiles
 	@echo "Building $@ SLE RPM packages"
 	mkdir -p target/$@
-	$(DOCKER) build --secret id=scc_regcode,src=${HOME}/.secrets/scc_regcode $(LIBHIMMELBLAU_BUILD_ARG) -t himmelblau-$@-build -f images/Dockerfile.$@ .
+	$(DOCKER) build $(LIBHIMMELBLAU_BUILD_ARG) -t himmelblau-$@-build -f images/Dockerfile.$@ .
 	$(DOCKER) run --rm --security-opt label=disable -it \
 		-v $(CURDIR):/himmelblau \
 		-v $(CURDIR)/target/$@:/himmelblau/target \
@@ -513,7 +530,7 @@ $(SLE_ARM64_TARGETS): arm64-%: .packaging dockerfiles-arm64
 	@distro=$*; \
 	echo "Building ARM64 $$distro SLE RPM packages"; \
 	mkdir -p target/arm64-$$distro
-	$(DOCKER_BUILDX) --secret id=scc_regcode,src=${HOME}/.secrets/scc_regcode \
+	$(DOCKER_BUILDX) \
 		$(LIBHIMMELBLAU_BUILD_ARG) \
 		-t himmelblau-arm64-$*-build \
 		-f images/Dockerfile.$*.arm64 .
