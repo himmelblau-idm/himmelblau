@@ -72,7 +72,7 @@ still apply. Issuance creates a `package_<uuid>` user in Entra; Linux enrollment
 does not attempt bulk Intune enrollment.
 
 Choose an expiration 1–90 days after today's UTC date. Replace `YYYY-MM-DD` in
-these examples with that date. Clients stop using the package at midnight UTC
+the example with that date. Clients stop using the package at midnight UTC
 at the **start** of its expiration date.
 
 ```sh
@@ -84,25 +84,10 @@ aad-tool create-bulk-enrollment \
   --output ./linux-deployment
 ```
 
-Enter the password at the hidden terminal prompt, then complete code-based or
-approval-based MFA when requested. Incorrect or expired MFA codes can be retried.
-For browser consent, password changes, FIDO, or unsupported native challenges,
-use device-code sign-in instead:
-
-```sh
-aad-tool create-bulk-enrollment \
-  --tenant-id <tenant-uuid> \
-  --device-code \
-  --display-name "Linux deployment" \
-  --expires YYYY-MM-DD \
-  --output ./linux-deployment
-```
-
-Open the displayed URL in a browser and enter the displayed code. You may add
-`--name provisioning@contoso.com` to require that account. Authentication is
-bounded to 15 minutes; requesting the bulk package is bounded to 120 seconds.
-No operator password or token is cached. Debug mode omits upstream dependency
-logs so raw authentication responses are not recorded.
+Open the displayed URL in a browser, enter the device code, and finish Entra
+sign-in there. The optional `--name` checks that you used the expected account.
+Authentication has a 15-minute deadline and package issuance has a 120-second
+deadline.
 
 The output directory must not exist. If authentication fails before issuance,
 the directory may be empty; remove that empty directory with `rmdir` before
@@ -119,6 +104,21 @@ Retain the directory and printed package UUID, inspect `package_<uuid>` in the
 tenant, and reconcile or revoke it before requesting another package. The command
 does not retry creation, replace packages, or overwrite output directories.
 Deleting the associated package user revokes the provisioning package.
+
+If Entra returns AADSTS240004 after browser sign-in, its bulk token service
+could not obtain an authorization code. Check any additional AADSTS code
+reported by `aad-tool`. Search the Entra sign-in logs by correlation ID when
+available, or by request time and operator account. Inspect the failure reason,
+authentication details, and Conditional Access results. Add `--debug` to show
+the full Entra error details available to the command. These may include
+account and tenant identifiers.
+
+If the nested error is AADSTS135010, check **Authentication Details** on the
+operator's successful interactive sign-in. If it shows **Previously satisfied**
+or passwordless authentication, retry with a new code in a private browser
+window. Select **Password** if your tenant permits it and complete any MFA
+challenge. A fresh password sign-in with Microsoft Authenticator MFA resolved
+this error in a live test tenant.
 
 ### Enroll each host
 
@@ -157,11 +157,13 @@ Intune lifecycle as described above.
 
 ### Validate the workflow
 
-In a test tenant, request a package with each authentication method. Enroll two
-fresh hosts with the same package and verify distinct device IDs in Entra. Repeat
-enrollment on one host and confirm the same ID is returned. Start each daemon,
+In a test tenant, request a package using device-code sign-in. Enroll two fresh
+hosts with the same package. Verify that Entra lists distinct device IDs and
+reports Linux as the OS for each. A returned device ID alone only confirms that
+Entra issued device credentials. Repeat enrollment on one host and confirm the
+same ID is returned. Start each daemon,
 then verify normal employee sign-in uses the existing device identity. Test a
-wrong MFA code, denied approval, expired package, and mismatched tenant. Token
+denied browser sign-in, expired package, and mismatched tenant. Token
 rejection tests need an unenrolled host: an already enrolled host returns its
 existing device ID before reading the BPRT. Remove the provisioning secrets from
 each host after use and retire the package when testing finishes. Automated

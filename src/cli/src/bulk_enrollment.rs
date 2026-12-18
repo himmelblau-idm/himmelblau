@@ -3,23 +3,21 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use himmelblau::auth::{
     BulkEnrollmentMetadata, BulkEnrollmentPackage, BulkEnrollmentRequest,
-    DeviceAuthorizationResponse, MFAAuthContinue,
+    DeviceAuthorizationResponse,
 };
-use himmelblau::{error::MsalError, AuthOption, PublicClientApplication, UserToken};
+use himmelblau::{error::MsalError, PublicClientApplication, UserToken};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::io::unix::AsyncFd;
 use tokio::time::{sleep, timeout, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const CLIENT_ID: &str = "1b730954-1685-4b74-9bfd-dac224a7b894";
-const DRS_RESOURCE: &str = "urn:ms-drs:enterpriseregistration.windows.net";
 const DRS_SCOPE: &str = "urn:ms-drs:enterpriseregistration.windows.net/.default";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(900);
 const ISSUE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -34,17 +32,18 @@ pub fn log_filter(debug: bool) -> &'static str {
 
 #[derive(Debug, Args)]
 pub struct CreateOptions {
+    /// Include the full Entra error details returned by the authentication library.
     #[arg(short, long)]
     pub debug: bool,
     /// Microsoft Entra tenant UUID (public cloud only).
     #[arg(long)]
     tenant_id: Uuid,
-    /// Operator UPN; required for password authentication, optional for device code.
-    #[arg(long = "name", required_unless_present = "device_code")]
+    /// Expected operator UPN. The command checks the account after browser sign-in.
+    #[arg(long = "name")]
     account: Option<String>,
-    /// Authenticate in a browser using a device code instead of password/MFA prompts.
-    #[arg(long)]
-    device_code: bool,
+    // Accept the old explicit flag so existing invocations still work.
+    #[arg(long = "device-code", hide = true)]
+    _device_code: bool,
     /// Display name for the new provisioning package account.
     #[arg(long)]
     display_name: String,
@@ -221,9 +220,12 @@ pub async fn create(options: CreateOptions) -> Result<()> {
         PublicClientApplication::new(CLIENT_ID, Some(&authority), Duration::from_secs(30), &[])
             .map_err(safe_error)?;
     let token = cancellable(async {
-        timeout(AUTH_TIMEOUT, authenticate(&app, &TerminalPrompt, &options))
-            .await
-            .context("Operator authentication timed out")?
+        timeout(
+            AUTH_TIMEOUT,
+            authenticate(&app, options.account.as_deref(), options.debug),
+        )
+        .await
+        .context("Operator authentication timed out")?
     })
     .await?;
     let access_token = token
@@ -237,7 +239,7 @@ pub async fn create(options: CreateOptions) -> Result<()> {
         cancellable(async {
             app.create_bulk_enrollment_token(access_token, &request, ISSUE_TIMEOUT)
                 .await
-                .map_err(safe_error)
+                .map_err(|error| command_error(error, options.debug))
         }),
     )
     .await?;
@@ -286,27 +288,15 @@ async fn until_cancelled<T>(
 
 // Mock only the SDK boundary in orchestration tests. Production always uses the
 // tenant-specific public client, without a broker session or machine keys.
-trait OperatorClient {
+trait DeviceCodeClient {
     async fn device_flow(&self) -> std::result::Result<DeviceAuthorizationResponse, MsalError>;
     async fn device_token(
         &self,
         flow: DeviceAuthorizationResponse,
     ) -> std::result::Result<UserToken, MsalError>;
-    async fn password_flow(
-        &self,
-        account: &str,
-        password: &str,
-    ) -> std::result::Result<MFAAuthContinue, MsalError>;
-    async fn continue_mfa(
-        &self,
-        account: &str,
-        code: Option<&str>,
-        attempt: Option<u32>,
-        flow: &mut MFAAuthContinue,
-    ) -> std::result::Result<UserToken, MsalError>;
 }
 
-impl OperatorClient for PublicClientApplication {
+impl DeviceCodeClient for PublicClientApplication {
     async fn device_flow(&self) -> std::result::Result<DeviceAuthorizationResponse, MsalError> {
         self.initiate_device_flow(vec![DRS_SCOPE]).await
     }
@@ -316,56 +306,15 @@ impl OperatorClient for PublicClientApplication {
     ) -> std::result::Result<UserToken, MsalError> {
         self.acquire_token_by_device_flow(flow).await
     }
-    async fn password_flow(
-        &self,
-        account: &str,
-        password: &str,
-    ) -> std::result::Result<MFAAuthContinue, MsalError> {
-        self.initiate_acquire_token_by_mfa_flow(
-            account,
-            Some(password),
-            vec![DRS_SCOPE],
-            Some(DRS_RESOURCE),
-            &[AuthOption::NoDAGFallback],
-            None,
-            None,
-        )
-        .await
-    }
-    async fn continue_mfa(
-        &self,
-        account: &str,
-        code: Option<&str>,
-        attempt: Option<u32>,
-        flow: &mut MFAAuthContinue,
-    ) -> std::result::Result<UserToken, MsalError> {
-        self.acquire_token_by_mfa_flow(account, code, attempt, flow)
-            .await
-    }
-}
-
-trait SecretPrompt {
-    async fn secret(&self, prompt: &str) -> Result<Zeroizing<String>>;
-}
-struct TerminalPrompt;
-impl SecretPrompt for TerminalPrompt {
-    async fn secret(&self, prompt: &str) -> Result<Zeroizing<String>> {
-        prompt_secret(prompt).await
-    }
 }
 
 async fn authenticate(
-    app: &impl OperatorClient,
-    prompt: &impl SecretPrompt,
-    options: &CreateOptions,
+    app: &impl DeviceCodeClient,
+    expected_account: Option<&str>,
+    debug: bool,
 ) -> Result<UserToken> {
-    let token = if options.device_code {
-        device_authenticate(app).await?
-    } else {
-        let account = options.account.as_deref().context("--name is required")?;
-        password_authenticate(app, prompt, account).await?
-    };
-    if let Some(account) = &options.account {
+    let token = device_authenticate(app, debug).await?;
+    if let Some(account) = expected_account {
         if !token
             .spn()
             .map_err(safe_error)?
@@ -389,8 +338,11 @@ fn device_poll_interval(error: &MsalError, interval: Duration) -> Option<Duratio
     }
 }
 
-async fn device_authenticate(app: &impl OperatorClient) -> Result<UserToken> {
-    let flow = app.device_flow().await.map_err(safe_error)?;
+async fn device_authenticate(app: &impl DeviceCodeClient, debug: bool) -> Result<UserToken> {
+    let flow = app
+        .device_flow()
+        .await
+        .map_err(|error| command_error(error, debug))?;
     eprintln!(
         "Open {} and enter code {}",
         flow.verification_uri, flow.user_code
@@ -404,7 +356,7 @@ async fn device_authenticate(app: &impl OperatorClient) -> Result<UserToken> {
                 Ok(token) => return Ok(token),
                 Err(error) => match device_poll_interval(&error, interval) {
                     Some(next) => interval = next,
-                    None => return Err(safe_error(error)),
+                    None => return Err(command_error(error, debug)),
                 },
             }
         }
@@ -413,166 +365,78 @@ async fn device_authenticate(app: &impl OperatorClient) -> Result<UserToken> {
     .context("Device-code authentication expired")?
 }
 
-async fn password_authenticate(
-    app: &impl OperatorClient,
-    prompt: &impl SecretPrompt,
-    account: &str,
-) -> Result<UserToken> {
-    let password = prompt.secret(&format!("{account} password: ")).await?;
-    let mut flow = app
-        .password_flow(account, &password)
-        .await
-        .map_err(safe_error)?;
-    drop(password);
-    if flow.dag.is_some() {
-        bail!("Browser authentication is required; retry with --device-code");
-    }
-    // A password-only result has an authorization code and needs no MFA prompt.
-    if flow.auth_code.is_some() {
-        return app
-            .continue_mfa(account, None, None, &mut flow)
-            .await
-            .map_err(safe_error);
-    }
-    eprintln!("{}", flow.msg);
-    let method = flow
-        .get_default_mfa_method_details()
-        .map(|method| method.auth_method_id);
-    match method.as_deref() {
-        Some("FidoKey") => {
-            bail!("Native FIDO authentication is unavailable here; retry with --device-code")
-        }
-        Some("AccessPass" | "PhoneAppOTP" | "OneWaySMS" | "ConsolidatedTelephony" | "EmailOTP") => {
-            loop {
-                let code = prompt.secret("Authentication code: ").await?;
-                match app
-                    .continue_mfa(account, Some(&code), None, &mut flow)
-                    .await
-                {
-                    Ok(token) => break Ok(token),
-                    Err(MsalError::MFAInvalidCode(_)) => {
-                        eprintln!("Invalid or expired authentication code; try again")
-                    }
-                    Err(error) => break Err(safe_error(error)),
+/// Keep numeric error codes, including any cause nested inside AADSTS240004.
+fn entra_error(mut codes: Vec<u32>, description: &str) -> anyhow::Error {
+    for (index, prefix) in description.match_indices("AADSTS").take(8) {
+        let tail = &description[index + prefix.len()..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if (5..=8).contains(&digits) && tail[digits..].starts_with(':') {
+            if let Ok(code) = tail[..digits].parse() {
+                if !codes.contains(&code) {
+                    codes.push(code);
                 }
             }
         }
-        Some(
-            "PhoneAppNotification"
-            | "CompanionAppsNotification"
-            | "RemoteNGC"
-            | "TwoWayVoiceOffice"
-            | "TwoWayVoiceMobile"
-            | "TwoWayVoiceAlternateMobile",
-        )
-        | None => {
-            let interval =
-                Duration::from_millis(flow.polling_interval.unwrap_or(5000).max(1).into());
-            let max_attempts = flow.max_poll_attempts.unwrap_or(u32::MAX);
-            for attempt in 1..=max_attempts {
-                match app
-                    .continue_mfa(account, None, Some(attempt), &mut flow)
-                    .await
-                {
-                    Ok(token) => return Ok(token),
-                    Err(MsalError::MFAPollContinue) => sleep(interval).await,
-                    Err(error) => return Err(safe_error(error)),
-                }
-            }
-            bail!("MFA approval timed out; retry with --device-code")
+    }
+    let message = if codes.contains(&240004) {
+        format!("Entra did not receive an authorization code during bulk token issuance (AADSTS codes: {codes:?}). Check the nested code or the Entra sign-in logs for the underlying error")
+    } else if codes.is_empty() {
+        "Entra rejected the request. Check the Entra sign-in logs for details".to_owned()
+    } else {
+        format!("Entra rejected the request (AADSTS codes: {codes:?}). Check the Entra sign-in logs for details")
+    };
+    // A wrapped authorization error can contain IDs for both the inner and
+    // outer requests. Entra can put the labels inline or on separate lines.
+    let mut correlation_ids = Vec::new();
+    for id in description
+        .split("Correlation ID:")
+        .skip(1)
+        .filter_map(|value| value.split_ascii_whitespace().next())
+        .filter_map(|value| Uuid::parse_str(value).ok())
+        .take(4)
+    {
+        if !correlation_ids.contains(&id) {
+            correlation_ids.push(id);
         }
-        _ => bail!("Unsupported MFA challenge; retry with --device-code"),
+    }
+    if correlation_ids.is_empty() {
+        anyhow!(message)
+    } else {
+        anyhow!("{message}. Entra correlation IDs: {correlation_ids:?}")
     }
 }
 
-/// Never format upstream errors: their free-form strings may contain response bodies or URLs.
+fn command_error(error: MsalError, debug: bool) -> anyhow::Error {
+    // Only show typed Entra rejections. Transport and parsing errors can
+    // include request URLs, bearer credentials, or bulk polling tokens.
+    let details = match (debug, &error) {
+        (true, MsalError::AcquireTokenFailed(response)) => Some(format!("{response:#?}")),
+        (true, MsalError::AADSTSError(response)) => Some(format!("{response:#?}")),
+        _ => None,
+    };
+    let summary = safe_error(error);
+    if let Some(details) = details {
+        anyhow!("{summary}\nEntra error response:\n{details}")
+    } else {
+        summary
+    }
+}
+
+/// Summarize errors without printing free-form response text.
 fn safe_error(error: MsalError) -> anyhow::Error {
     match error {
-        MsalError::AcquireTokenFailed(response) => {
-            anyhow!("Entra rejected the request (AADSTS codes: {:?}); check tenant permissions and consent, or retry authentication with --device-code", response.error_codes)
-        }
-        MsalError::AADSTSError(error) => anyhow!("Entra rejected the request (AADSTS{}); check tenant permissions and consent, or retry authentication with --device-code", error.code),
+        MsalError::AcquireTokenFailed(response) => match response.error.as_str() {
+            "authorization_declined" | "access_denied" if response.error_codes.is_empty() => {
+                anyhow!("Operator authentication was denied")
+            }
+            "expired_token" => anyhow!("Device-code authentication expired"),
+            _ => entra_error(response.error_codes, &response.error_description),
+        },
+        MsalError::AADSTSError(error) => entra_error(vec![error.code], ""),
         MsalError::AuthorizationDenied => anyhow!("Operator authentication was denied"),
         MsalError::ConfigError(_) => anyhow!("Invalid bulk enrollment request or operator token: verify tenant, DRS audience, name, and expiration 1-90 days in the future"),
-        MsalError::MFARequired | MsalError::PasswordRequired | MsalError::ConsentRequested(_)
-        | MsalError::ChangePassword | MsalError::MFADAGFallbackDisabled => {
-            anyhow!("Authentication requires an additional or unsupported step; retry with --device-code")
-        }
-        _ => anyhow!("Entra authentication or bulk package request failed; verify tenant policy, consent and connectivity, or retry authentication with --device-code"),
+        _ => anyhow!("Entra authentication or bulk package request failed. Check connectivity and the Entra sign-in logs"),
     }
-}
-
-// A nonblocking terminal keeps prompts cancellable and restores echo on every exit path.
-struct SecretTerminal {
-    file: File,
-    original: libc::termios,
-}
-
-impl AsRawFd for SecretTerminal {
-    fn as_raw_fd(&self) -> RawFd {
-        self.file.as_raw_fd()
-    }
-}
-
-impl Drop for SecretTerminal {
-    fn drop(&mut self) {
-        unsafe {
-            libc::tcsetattr(self.as_raw_fd(), libc::TCSANOW, &self.original);
-        }
-        eprintln!();
-    }
-}
-
-async fn prompt_secret(prompt: &str) -> Result<Zeroizing<String>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open("/dev/tty")
-        .context("A terminal is required for password/MFA prompts; use --device-code")?;
-    read_secret(file, prompt).await
-}
-
-async fn read_secret(file: File, prompt: &str) -> Result<Zeroizing<String>> {
-    let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
-    if unsafe { libc::tcgetattr(file.as_raw_fd(), original.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("Could not inspect terminal");
-    }
-    let original = unsafe { original.assume_init() };
-    let terminal = SecretTerminal { file, original };
-    let mut hidden = original;
-    hidden.c_lflag &= !(libc::ECHO | libc::ECHONL);
-    if unsafe { libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, &hidden) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("Could not hide terminal input");
-    }
-    (&terminal.file).write_all(prompt.as_bytes())?;
-    // SAFETY: SecretTerminal owns its descriptor and never replaces or exposes it.
-    let terminal = unsafe { AsyncFd::register(terminal) }?;
-    let mut bytes = Zeroizing::new(Vec::new());
-    loop {
-        let mut ready = terminal.readable().await?;
-        let mut byte = [0_u8; 1];
-        match ready.try_io(|inner| (&inner.get_ref().file).read(&mut byte)) {
-            Ok(Ok(0)) => bail!("Terminal input ended"),
-            Ok(Ok(_)) => {
-                if byte[0] == b'\n' {
-                    break;
-                }
-                bytes.push(byte[0]);
-                if bytes.len() > 4096 {
-                    bail!("Terminal input exceeds 4096 bytes");
-                }
-            }
-            Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Ok(Err(error)) => return Err(error.into()),
-            Err(_) => continue,
-        }
-    }
-    let input = std::str::from_utf8(&bytes).context("Terminal input must be UTF-8")?;
-    if input.is_empty() {
-        bail!("Empty terminal input");
-    }
-    Ok(Zeroizing::new(input.to_owned()))
 }
 
 #[cfg(test)]

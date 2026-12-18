@@ -3,7 +3,6 @@
 use super::*;
 use crate::HimmelblauUnixParser;
 use clap::Parser;
-use himmelblau::auth::MfaMethodInfo;
 use himmelblau::error::ErrorResponse;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -53,7 +52,7 @@ fn token() -> UserToken {
 }
 
 #[test]
-fn cli_requires_operator_or_device_code_and_complete_package_options() {
+fn cli_defaults_to_device_code_and_requires_complete_package_options() {
     let args = [
         "aad-tool",
         "create-bulk-enrollment",
@@ -66,19 +65,18 @@ fn cli_requires_operator_or_device_code_and_complete_package_options() {
         "--output",
         "new-package",
     ];
-    assert!(HimmelblauUnixParser::try_parse_from(args).is_err());
-    assert!(
-        HimmelblauUnixParser::try_parse_from(args.into_iter().chain(["--device-code"])).is_ok()
-    );
+    assert!(HimmelblauUnixParser::try_parse_from(args).is_ok());
     assert!(HimmelblauUnixParser::try_parse_from(
         args.into_iter().chain(["--name", "operator@example.com"])
     )
     .is_ok());
+    assert!(
+        HimmelblauUnixParser::try_parse_from(args.into_iter().chain(["--device-code"])).is_ok()
+    );
     for flag in ["--tenant-id", "--display-name", "--expires", "--output"] {
         let mut missing = args.to_vec();
         let index = missing.iter().position(|arg| *arg == flag).unwrap();
         missing.drain(index..index + 2);
-        missing.push("--device-code");
         assert!(
             HimmelblauUnixParser::try_parse_from(missing).is_err(),
             "missing {flag}"
@@ -86,9 +84,7 @@ fn cli_requires_operator_or_device_code_and_complete_package_options() {
     }
     let mut invalid = args;
     invalid[3] = "not-a-uuid";
-    assert!(
-        HimmelblauUnixParser::try_parse_from(invalid.into_iter().chain(["--device-code"])).is_err()
-    );
+    assert!(HimmelblauUnixParser::try_parse_from(invalid).is_err());
 }
 
 #[test]
@@ -252,47 +248,47 @@ fn upstream_error_details_are_never_exposed() {
     }
 }
 
+#[test]
+fn bulk_authorization_error_keeps_nested_codes_and_correlation_ids() {
+    let error = safe_error(MsalError::AcquireTokenFailed(ErrorResponse {
+        error: "invalid_request".into(),
+        error_description: concat!(
+            "AADSTS240004: Authorization code not received. Error: AADSTS135010: KeyNotFound ",
+            "Trace ID: 33333333-3333-3333-3333-333333333333 ",
+            "Correlation ID: 11111111-1111-1111-1111-111111111111 Timestamp: 2026-12-18 21:54:50Z ",
+            "Correlation ID: 11111111-1111-1111-1111-111111111111\r\n",
+            "Correlation ID: 22222222-2222-2222-2222-222222222222\r\n",
+            "Correlation ID: SECRET-SENTINEL",
+        )
+        .into(),
+        suberror: None,
+        error_codes: vec![240004],
+    }));
+    let message = error.to_string();
+    assert!(message.contains("authorization code during bulk token issuance"));
+    assert!(message.contains("[240004, 135010]"));
+    assert!(message.contains(
+        "Entra correlation IDs: [11111111-1111-1111-1111-111111111111, 22222222-2222-2222-2222-222222222222]"
+    ));
+    assert!(!message.contains("33333333-3333-3333-3333-333333333333"));
+    assert!(!message.contains("SECRET-SENTINEL"));
+}
+
 struct MockClient {
-    native: RefCell<Option<MFAAuthContinue>>,
     results: RefCell<VecDeque<std::result::Result<UserToken, MsalError>>>,
-    calls: RefCell<Vec<(Instant, Option<String>, Option<u32>)>>,
+    calls: RefCell<Vec<Instant>>,
     device_expires: u32,
 }
 impl MockClient {
-    fn new(method: Option<&str>, results: Vec<std::result::Result<UserToken, MsalError>>) -> Self {
-        let mut flow = MFAAuthContinue::default();
-        if let Some(method) = method {
-            flow.mfa_method_details.push(MfaMethodInfo {
-                auth_method_id: method.into(),
-                display: "Test method".into(),
-                is_default: true,
-            });
-        } else {
-            flow.auth_code = Some("SECRET-CODE".into());
-        }
-        flow.polling_interval = Some(5000);
+    fn new(results: Vec<std::result::Result<UserToken, MsalError>>) -> Self {
         Self {
-            native: RefCell::new(Some(flow)),
             results: RefCell::new(results.into()),
             calls: RefCell::new(Vec::new()),
             device_expires: 100,
         }
     }
-    fn next(
-        &self,
-        code: Option<&str>,
-        attempt: Option<u32>,
-    ) -> std::result::Result<UserToken, MsalError> {
-        self.calls
-            .borrow_mut()
-            .push((Instant::now(), code.map(str::to_owned), attempt));
-        self.results
-            .borrow_mut()
-            .pop_front()
-            .expect("unexpected token request")
-    }
 }
-impl OperatorClient for MockClient {
+impl DeviceCodeClient for MockClient {
     async fn device_flow(&self) -> std::result::Result<DeviceAuthorizationResponse, MsalError> {
         Ok(DeviceAuthorizationResponse {
             device_code: "SECRET-DEVICE-CODE".into(),
@@ -308,164 +304,51 @@ impl OperatorClient for MockClient {
         &self,
         _: DeviceAuthorizationResponse,
     ) -> std::result::Result<UserToken, MsalError> {
-        self.next(None, None)
+        self.calls.borrow_mut().push(Instant::now());
+        self.results
+            .borrow_mut()
+            .pop_front()
+            .expect("unexpected token request")
     }
-    async fn password_flow(
-        &self,
-        account: &str,
-        password: &str,
-    ) -> std::result::Result<MFAAuthContinue, MsalError> {
-        assert_eq!(account, "operator@example.com");
-        assert_eq!(password, "test-password");
-        Ok(self.native.borrow_mut().take().unwrap())
-    }
-    async fn continue_mfa(
-        &self,
-        _: &str,
-        code: Option<&str>,
-        attempt: Option<u32>,
-        _: &mut MFAAuthContinue,
-    ) -> std::result::Result<UserToken, MsalError> {
-        self.next(code, attempt)
-    }
-}
-struct MockPrompt(RefCell<VecDeque<&'static str>>);
-impl SecretPrompt for MockPrompt {
-    async fn secret(&self, _: &str) -> Result<Zeroizing<String>> {
-        Ok(Zeroizing::new(
-            self.0
-                .borrow_mut()
-                .pop_front()
-                .expect("unexpected credential prompt")
-                .to_string(),
-        ))
-    }
-}
-fn prompts(values: &[&'static str]) -> MockPrompt {
-    MockPrompt(RefCell::new(values.iter().copied().collect()))
 }
 
 #[tokio::test(start_paused = true)]
 async fn device_auth_waits_and_slows_down_before_success() {
-    let client = MockClient::new(
-        None,
-        vec![
-            Err(pending_error("authorization_pending")),
-            Err(pending_error("slow_down")),
-            Ok(token()),
-        ],
-    );
+    let client = MockClient::new(vec![
+        Err(pending_error("authorization_pending")),
+        Err(pending_error("slow_down")),
+        Ok(token()),
+    ]);
     let start = Instant::now();
-    assert!(device_authenticate(&client).await.is_ok());
+    assert!(authenticate(&client, None, false).await.is_ok());
     let times: Vec<_> = client
         .calls
         .borrow()
         .iter()
-        .map(|call| call.0.duration_since(start).as_secs())
+        .map(|call| call.duration_since(start).as_secs())
         .collect();
     assert_eq!(times, [5, 10, 20]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn device_auth_stops_at_expiry_before_polling() {
-    let mut client = MockClient::new(None, vec![]);
+    let mut client = MockClient::new(vec![]);
     client.device_expires = 3;
-    assert!(device_authenticate(&client).await.is_err());
+    assert!(device_authenticate(&client, false).await.is_err());
     assert!(client.calls.borrow().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn device_auth_denial_is_terminal() {
-    let client = MockClient::new(None, vec![Err(pending_error("access_denied"))]);
-    assert!(device_authenticate(&client).await.is_err());
+    let client = MockClient::new(vec![Err(pending_error("access_denied"))]);
+    assert!(device_authenticate(&client, false).await.is_err());
     assert_eq!(client.calls.borrow().len(), 1);
 }
 
-#[tokio::test]
-async fn native_password_only_needs_no_mfa_prompt() {
-    let client = MockClient::new(None, vec![Ok(token())]);
-    let prompt = prompts(&["test-password"]);
-    assert!(
-        password_authenticate(&client, &prompt, "operator@example.com")
-            .await
-            .is_ok()
-    );
-    assert!(prompt.0.borrow().is_empty());
-    assert!(client.calls.borrow()[0].1.is_none());
-}
-
-#[tokio::test]
-async fn native_code_rejection_allows_correct_code_without_restarting_authentication() {
-    let client = MockClient::new(
-        Some("PhoneAppOTP"),
-        vec![Err(MsalError::MFAInvalidCode("SECRET".into())), Ok(token())],
-    );
-    let prompt = prompts(&["test-password", "wrong-code", "right-code"]);
-    assert!(
-        password_authenticate(&client, &prompt, "operator@example.com")
-            .await
-            .is_ok()
-    );
-    let codes: Vec<_> = client
-        .calls
-        .borrow()
-        .iter()
-        .map(|call| call.1.clone())
-        .collect();
-    assert_eq!(
-        codes,
-        [Some("wrong-code".into()), Some("right-code".into())]
-    );
-}
-
 #[tokio::test(start_paused = true)]
-async fn native_approval_polls_asynchronously_and_preserves_attempts() {
-    let client = MockClient::new(
-        Some("PhoneAppNotification"),
-        vec![Err(MsalError::MFAPollContinue), Ok(token())],
-    );
-    let start = Instant::now();
-    assert!(password_authenticate(
-        &client,
-        &prompts(&["test-password"]),
-        "operator@example.com"
-    )
-    .await
-    .is_ok());
-    let calls = client.calls.borrow();
-    assert_eq!(calls[0].2, Some(1));
-    assert_eq!(calls[1].2, Some(2));
-    assert_eq!(calls[1].0.duration_since(start), Duration::from_secs(5));
-}
-
-#[tokio::test]
-async fn native_fido_exits_with_device_code_guidance() {
-    let client = MockClient::new(Some("FidoKey"), vec![]);
-    let error = password_authenticate(
-        &client,
-        &prompts(&["test-password"]),
-        "operator@example.com",
-    )
-    .await
-    .err()
-    .unwrap();
-    assert!(error.to_string().contains("--device-code"));
-    assert!(client.calls.borrow().is_empty());
-}
-
-#[tokio::test]
 async fn expected_account_mismatch_is_rejected() {
-    let client = MockClient::new(None, vec![Ok(token())]);
-    let options = CreateOptions {
-        debug: false,
-        tenant_id: Uuid::new_v4(),
-        account: Some("different@example.com".into()),
-        device_code: true,
-        display_name: "Test".into(),
-        expires: "2099-01-01".into(),
-        output: PathBuf::new(),
-    };
-    let error = authenticate(&client, &prompts(&[]), &options)
+    let client = MockClient::new(vec![Ok(token())]);
+    let error = authenticate(&client, Some("different@example.com"), false)
         .await
         .err()
         .unwrap();
@@ -504,44 +387,6 @@ async fn cancelled_issuance_retains_pending_inventory() {
     assert!(read_metadata(&output.path("metadata.json")).is_err());
 }
 
-#[tokio::test(start_paused = true)]
-async fn authentication_timeout_interrupts_an_unanswered_prompt() {
-    struct UnansweredPrompt;
-    impl SecretPrompt for UnansweredPrompt {
-        async fn secret(&self, _: &str) -> Result<Zeroizing<String>> {
-            std::future::pending().await
-        }
-    }
-    let client = MockClient::new(None, vec![]);
-    let start = Instant::now();
-    assert!(timeout(
-        AUTH_TIMEOUT,
-        password_authenticate(&client, &UnansweredPrompt, "operator@example.com")
-    )
-    .await
-    .is_err());
-    assert_eq!(Instant::now().duration_since(start), AUTH_TIMEOUT);
-    assert!(client.calls.borrow().is_empty());
-}
-
-#[tokio::test]
-async fn native_approval_denial_does_not_retry() {
-    let client = MockClient::new(
-        Some("PhoneAppNotification"),
-        vec![Err(MsalError::AuthorizationDenied)],
-    );
-    let error = password_authenticate(
-        &client,
-        &prompts(&["test-password"]),
-        "operator@example.com",
-    )
-    .await
-    .err()
-    .unwrap();
-    assert!(error.to_string().contains("denied"));
-    assert_eq!(client.calls.borrow().len(), 1);
-}
-
 #[tokio::test]
 async fn invalid_request_is_rejected_before_creating_output_or_authenticating() {
     let directory = TestDirectory::new();
@@ -555,7 +400,7 @@ async fn invalid_request_is_rejected_before_creating_output_or_authenticating() 
             debug: false,
             tenant_id: tenant,
             account: None,
-            device_code: true,
+            _device_code: false,
             display_name: name.into(),
             expires: expires.into(),
             output: directory.output(),
@@ -583,7 +428,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
     }
 }
 #[test]
-fn normal_and_debug_logging_hide_upstream_tokens_and_response_bodies() {
+fn debug_prints_entra_error_details_but_keeps_transport_errors_private() {
     for debug in [false, true] {
         let capture = Capture::default();
         let subscriber = tracing_subscriber::fmt()
@@ -595,97 +440,29 @@ fn normal_and_debug_logging_hide_upstream_tokens_and_response_bodies() {
         tracing::subscriber::with_default(subscriber, || {
             tracing::error!(target: "himmelblau::auth", "SECRET upstream response");
             tracing::debug!(target: "reqwest", "SECRET flow-token URL");
-            tracing::error!(target: "aad_tool::bulk_enrollment", "{}", safe_error(MsalError::GeneralFailure("SECRET raw response".into())));
+            let transport_error = command_error(
+                MsalError::RequestFailed("https://example.com?flowToken=SECRET".into()),
+                debug,
+            );
+            tracing::error!(target: "aad_tool::bulk_enrollment", "{transport_error}");
+            let entra_error = command_error(
+                MsalError::AcquireTokenFailed(ErrorResponse {
+                    error: "invalid_request".into(),
+                    error_description: "AADSTS135010: Missing user key detail\u{1b}".into(),
+                    suberror: Some("test_suberror".into()),
+                    error_codes: vec![135010],
+                }),
+                debug,
+            );
+            tracing::error!(target: "aad_tool::bulk_enrollment", "{entra_error}");
         });
         let bytes = capture.0.lock().unwrap();
         let output = std::str::from_utf8(&bytes).unwrap();
         assert!(output.contains("request failed"));
+        assert!(output.contains("135010"));
+        assert_eq!(output.contains("Missing user key detail"), debug);
+        assert_eq!(output.contains("test_suberror"), debug);
+        assert!(!output.contains('\u{1b}'));
         assert!(!output.contains("SECRET"));
     }
-}
-
-fn pseudo_terminal() -> (File, File) {
-    use std::os::fd::FromRawFd;
-    let mut master = -1;
-    let mut slave = -1;
-    // SAFETY: openpty initializes both descriptors on success; each is owned by
-    // exactly one File below. Null pointers request default name/terminal settings.
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        },
-        0
-    );
-    let master = unsafe { File::from_raw_fd(master) };
-    let slave = unsafe { File::from_raw_fd(slave) };
-    for file in [&master, &slave] {
-        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-        assert!(flags >= 0);
-        assert_eq!(
-            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) },
-            0
-        );
-    }
-    (master, slave)
-}
-
-fn terminal_flags(file: &File) -> libc::tcflag_t {
-    let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
-    assert_eq!(
-        unsafe { libc::tcgetattr(file.as_raw_fd(), settings.as_mut_ptr()) },
-        0
-    );
-    unsafe { settings.assume_init() }.c_lflag
-}
-
-#[tokio::test]
-async fn terminal_prompt_hides_password_and_restores_echo_after_success() {
-    let (mut master, slave) = pseudo_terminal();
-    let observer = slave.try_clone().unwrap();
-    let original = terminal_flags(&observer);
-    let (result, ()) = tokio::join!(read_secret(slave, "Password: "), async {
-        tokio::task::yield_now().await;
-        assert_eq!(terminal_flags(&observer) & libc::ECHO, 0);
-        master.write_all(b"SECRET-TERMINAL\n").unwrap();
-    });
-    assert_eq!(result.unwrap().as_str(), "SECRET-TERMINAL");
-    assert_eq!(terminal_flags(&observer), original);
-    let mut output = [0_u8; 256];
-    let len = master.read(&mut output).unwrap();
-    assert_eq!(&output[..len], b"Password: ");
-}
-
-#[tokio::test]
-async fn cancelled_terminal_prompt_restores_echo_immediately() {
-    let (_master, slave) = pseudo_terminal();
-    let observer = slave.try_clone().unwrap();
-    let original = terminal_flags(&observer);
-    let error = until_cancelled(read_secret(slave, "Password: "), async {
-        tokio::task::yield_now().await;
-        assert_eq!(terminal_flags(&observer) & libc::ECHO, 0);
-        Ok(())
-    })
-    .await
-    .unwrap_err();
-    assert!(error.to_string().contains("Cancelled"));
-    assert_eq!(terminal_flags(&observer), original);
-}
-
-#[tokio::test]
-async fn companion_app_approval_uses_the_native_polling_flow() {
-    let client = MockClient::new(Some("CompanionAppsNotification"), vec![Ok(token())]);
-    assert!(password_authenticate(
-        &client,
-        &prompts(&["test-password"]),
-        "operator@example.com"
-    )
-    .await
-    .is_ok());
-    assert_eq!(client.calls.borrow()[0].2, Some(1));
 }

@@ -429,10 +429,9 @@ Request a reusable Microsoft Entra bulk enrollment package (BPRT) using an
 operator account. Public Entra cloud only. No root privileges, local database,
 TPM, daemon, or existing device enrollment are required.
 .PP
-By default, prompt for the operator password and code-based or approval-based
-MFA. Use device-code sign-in for browser consent, FIDO, password changes, or
-unsupported challenges. Authentication has a 15-minute deadline; package
-issuance has a 120-second deadline. No operator credential is cached.
+Open the displayed URL in a browser, enter the device code, and complete
+Entra sign-in. Authentication has a 15-minute deadline and package issuance
+has a 120-second deadline.
 .PP
 The output directory must not exist. It is created with mode 0700. Files bprt
 and metadata.json have mode 0600. The secret is never printed. Metadata is
@@ -443,17 +442,13 @@ never automatically retried; replacement and renewal are not implemented.
 .SS OPTIONS
 .TP
 \fB\-d\fR, \fB\-\-debug\fR
-Enable CLI debug logging; upstream authentication logs remain disabled.
+Show full Entra error details. These may contain account and tenant identifiers.
 .TP
 \fB\-\-tenant\-id\fR <TENANT_ID>
 Required Microsoft Entra tenant UUID.
 .TP
 \fB\-\-name\fR <ACCOUNT>
-Full operator UPN. Required for password authentication; optional with device
-code to enforce the expected account.
-.TP
-\fB\-\-device\-code\fR
-Authenticate in a browser using a device code instead of password/MFA prompts.
+Optional operator UPN. The command checks the account after browser sign-in.
 .TP
 \fB\-\-display\-name\fR <DISPLAY_NAME>
 Required name for the provisioning package account (1-256 characters).

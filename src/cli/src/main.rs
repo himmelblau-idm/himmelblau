@@ -1114,7 +1114,7 @@ async fn main() -> ExitCode {
             "debug,selectors=off,html5ever=off,hyper_util=off,kanidm_lib_crypto=off",
         );
     }
-    // Native authentication dependencies can log free-form server errors. Keep
+    // Authentication dependencies can log free-form server errors. Keep
     // those out of provisioning output, including when RUST_LOG is supplied.
     if matches!(&opt.commands, HimmelblauUnixOpt::CreateBulkEnrollment(_)) {
         std::env::set_var("RUST_LOG", bulk_enrollment::log_filter(debug));

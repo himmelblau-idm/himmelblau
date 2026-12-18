@@ -401,7 +401,7 @@ pub enum HimmelblauUnixOpt {
     /// Request a reusable Entra bulk enrollment package from an administrator workstation.
     ///
     /// No root privileges, enrolled host, local configuration, daemon, database,
-    /// or TPM are required. Authenticate with password/MFA prompts or --device-code.
+    /// or TPM are required. Sign in through your browser using a device code.
     /// Creates a package account in Entra and exports a protected BPRT and metadata.
     /// A timeout may leave the package account created: retain the printed package
     /// UUID and reconcile it before retrying. Existing output paths are refused.
