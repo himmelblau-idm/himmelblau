@@ -1336,14 +1336,14 @@ fn handle_pam_auth_response_fido(
     let bt_state = check_bluetooth();
     let has_bt = matches!(bt_state, BluetoothState::PoweredOn);
     let bt_off = matches!(bt_state, BluetoothState::PoweredOff);
-    let mut can_qr_bluetooth = has_cross_device && has_bt;
+    // QR/Bluetooth is only offered on the graphical login.
+    let mut can_qr_bluetooth = has_cross_device && has_bt && is_graphical;
     // When the security key is the only way in, wait up to fido_timeout for one
     // to be plugged in. Without one, FidoUnavailable lets the daemon restart
-    // the sign-in with a method that needs no key. QR/Bluetooth is only offered
-    // on the graphical login, so elsewhere it doesn't count as another way in.
+    // the sign-in with a method that needs no key.
     let account_has_key = has_physical_security_key;
     let has_physical_security_key = has_physical_security_key
-        && ((can_qr_bluetooth && is_graphical)
+        && (can_qr_bluetooth
             || wait_for_fido_key(state.msg_printer.as_ref(), &fido_prompt, timeout_ms));
     if account_has_key && !has_physical_security_key {
         debug!("FIDO auth: no security key was plugged in within fido_timeout");
