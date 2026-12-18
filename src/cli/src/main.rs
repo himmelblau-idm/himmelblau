@@ -107,6 +107,7 @@ impl x509::profile::BuilderProfile for ConfidentialClientCertProfile {
 
 include!("./opt/tool.rs");
 
+mod device_enrollment;
 mod graph;
 use crate::graph::{CliGraph, GraphResources};
 
@@ -1041,6 +1042,7 @@ async fn main() -> ExitCode {
             account_id: _,
             force_reauth: _,
         } => debug,
+        HimmelblauUnixOpt::EnrollDevice { debug, .. } => debug,
         HimmelblauUnixOpt::CacheClear {
             debug,
             nss: _,
@@ -2046,6 +2048,17 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        HimmelblauUnixOpt::EnrollDevice {
+            account,
+            password_stdin,
+            ..
+        } => match device_enrollment::enroll(&account, password_stdin).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                error!("{error:#}");
+                ExitCode::FAILURE
+            }
+        },
         HimmelblauUnixOpt::CacheClear {
             debug: _,
             nss,
