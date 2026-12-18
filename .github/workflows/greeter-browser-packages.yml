@@ -1,0 +1,144 @@
+name: Publish native greeter browser dependencies
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - .github/scripts/greeter_browser_*.py
+      - .github/scripts/collect_greeter_browser_rpms.py
+      - .github/workflows/greeter-browser-packages.yml
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/scripts/*greeter_browser*.py
+      - .github/workflows/greeter-browser-packages.yml
+      - tests/packaging/greeter-browser/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: greeter-browser-packages
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_greeter_browser*.py'
+      - name: Build controlled signed package repositories
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils gnupg
+          python3 tests/packaging/greeter-browser/build-deb.py "$RUNNER_TEMP/browser-fixtures"
+          docker build -t browser-fixture-tools - <<'DOCKERFILE'
+          FROM rockylinux:9
+          RUN dnf install -y python3 gnupg2 rpm-build rpm-sign createrepo_c dnf-plugins-core
+          DOCKERFILE
+          docker run --rm -v "$RUNNER_TEMP/browser-fixtures:/fixtures" \
+            -v "$PWD/tests/packaging/greeter-browser:/drivers:ro" \
+            browser-fixture-tools python3 /drivers/build-rpm.py
+      - name: Native signed installs and upgrades
+        run: |
+          for image in debian:12 debian:13 ubuntu:22.04 ubuntu:24.04 ubuntu:25.10 ubuntu:26.04; do
+            docker run --rm --network none \
+              -v "$RUNNER_TEMP/browser-fixtures:/fixtures:ro" \
+              -v "$PWD/tests/packaging/greeter-browser:/drivers:ro" \
+              "$image" sh /drivers/test-deb.sh
+          done
+          for image in rockylinux/rockylinux:8 rockylinux:9 rockylinux/rockylinux:10 amazonlinux:2023 fedora:43 fedora:44 fedora:45 opensuse/tumbleweed:latest; do
+            docker run --rm --network none \
+              -v "$RUNNER_TEMP/browser-fixtures:/fixtures:ro" \
+              -v "$PWD/tests/packaging/greeter-browser:/drivers:ro" \
+              "$image" sh /drivers/test-rpm.sh
+          done
+          docker run --rm --network none \
+            -v "$RUNNER_TEMP/browser-fixtures:/fixtures:ro" \
+            -v "$PWD/tests/packaging/greeter-browser:/drivers:ro" \
+            -v "$PWD/.github/scripts:/tooling:ro" \
+            browser-fixture-tools sh /drivers/test-collector.sh
+
+  apt:
+    needs: test
+    if: github.repository == 'himmelblau-idm/himmelblau' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Expose Chrome through existing Ubuntu repositories
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_PACKAGE_PUBLISHER }}
+        run: python3 .github/scripts/greeter_browser_repositories.py apt
+
+  rpm:
+    needs: test
+    if: github.repository == 'himmelblau-idm/himmelblau' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [rocky8, rocky9, rocky10, amzn2023, sle15sp7, sle16]
+        architecture: [amd64, arm64]
+        exclude:
+          - target: rocky8
+            architecture: arm64
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve and collect signed native browser dependencies
+        env:
+          BROWSER_TARGET: ${{ matrix.target }}
+        run: python3 .github/scripts/greeter_browser_repositories.py collect --target "$BROWSER_TARGET" --artifacts artifacts
+      - name: Retain verified browser imports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: greeter-browser-${{ matrix.target }}-${{ matrix.architecture }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 3
+  publish_rpm:
+    needs: rpm
+    if: ${{ always() && github.repository == 'himmelblau-idm/himmelblau' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: greeter-browser-*
+          path: artifacts
+      - name: Install pinned Cloudsmith CLI before exposing credentials
+        run: |
+          CLI_DIRECTORY="$RUNNER_TEMP/cloudsmith-cli"
+          mkdir -p "$CLI_DIRECTORY"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/cloudsmith-io/cloudsmith-cli/releases/download/v1.27.0/cloudsmith-1.27.0-linux-x86_64-gnu.tar.gz \
+            --output "$CLI_DIRECTORY/cloudsmith.tar.gz"
+          echo "cf714418c992d2e9a6a5d81c1523f4e0ac2e2cea0898e91f9df35a399254d014  $CLI_DIRECTORY/cloudsmith.tar.gz" | sha256sum --check
+          tar -xzf "$CLI_DIRECTORY/cloudsmith.tar.gz" -C "$CLI_DIRECTORY"
+          echo "$CLI_DIRECTORY/cloudsmith" >> "$GITHUB_PATH"
+      - name: Sign and publish imports using existing repository trust
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_PACKAGE_PUBLISHER }}
+        run: |
+          for manifest in artifacts/*/manifest.json; do
+            python3 .github/scripts/greeter_browser_repositories.py publish --artifacts "$(dirname "$manifest")"
+          done

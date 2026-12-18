@@ -378,24 +378,21 @@ Older OSes may have to run the merge/reattach operations manually.
 
 Install `himmelblau-qr-greeter`, then set `enable_experimental_mfa = false` in
 `himmelblau.conf`. The DEB and RPM packages require native Chromium or Google
-Chrome. Ubuntu's `chromium-browser` installs a Snap launcher which cannot run
-inside the isolated greeter service. On Ubuntu amd64, run this opt-in setup
-before installing the packages:
+Chrome. Native Chromium from the distribution's configured repositories is
+preferred. Browser packages and any additional runtime dependencies must be
+available in repository metadata before the package manager resolves an install
+or upgrade. A prerequisite's installation scripts cannot introduce a missing
+hard dependency into that same solve.
 
-```sh
-sudo ./scripts/setup-greeter-ubuntu.sh ./himmelblau-qr-greeter_*.deb
-```
-
-Pass any other local Himmelblau DEBs on the same command line if they are
-not available from your configured repository. The script explains the
-requirement and asks permission to add Google's signed Chrome APT repository.
-An installed native browser or a native Chromium/Chrome candidate in the
-configured APT repositories skips repository setup. Unattended setup without
-either fails; declining also exits with an error without changing repositories. Accepting installs
-Chrome and the requested packages, including the services and tools needed by
-the greeter. Without arguments, it installs `himmelblau-qr-greeter` from APT.
-The Ubuntu setup requires amd64; other architectures need a native Chromium
-package from a suitable repository.
+Himmelblau's repository publishing workflow exposes Google's signed APT index
+through the existing Ubuntu repositories, and imports verified native browser
+RPMs and extra-repository runtime dependencies where required. Imported RPMs
+are signed using the existing Himmelblau repository key, so existing clients
+can resolve new browser dependencies and later browser updates through normal
+package-manager operations. Fedora, Tumbleweed, and Debian use their existing
+native Chromium repositories. No client-side bootstrap command or installer
+hook is involved. See [browser repository publication](.github/GREETER_BROWSER_PACKAGES.md)
+for publication and upgrade validation details.
 
 On Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and
 `acl`, then enable the socket with
