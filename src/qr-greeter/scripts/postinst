@@ -1,9 +1,15 @@
 #!/bin/sh
 set -e
 
-if command -v systemd-sysusers >/dev/null 2>&1; then
-    systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf || true
-fi
+# dpkg configures the package or calls us during recovery. RPM passes a package count.
+case "${1:-}" in
+    configure|[1-9]*) ;;
+    *) exit 0 ;;
+esac
+
+# The browser worker needs this supplementary group before the socket is enabled.
+systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf || exit 1
+
 if command -v deb-systemd-helper >/dev/null 2>&1; then
     if deb-systemd-helper --quiet was-enabled himmelblau-greeter-browser.socket; then
         deb-systemd-helper enable himmelblau-greeter-browser.socket >/dev/null || true

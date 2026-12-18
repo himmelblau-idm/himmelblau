@@ -28,7 +28,7 @@ libloading = "0.8.7"
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
 # A versioned Chromium dependency excludes Ubuntu's unversioned Snap wrapper provide.
-depends = ["gnome-shell", "gdm3", "dconf-cli", "systemd", "udev", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6", "chromium (>= 1) | google-chrome-stable"]
+depends = ["gnome-shell", "gdm3", "dconf-cli", "systemd", "systemd-sysusers | systemd-standalone-sysusers", "udev", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6", "chromium (>= 1) | google-chrome-stable"]
 assets = [
   ["target/release/himmelblau-greeter-browser", "usr/libexec/himmelblau-greeter-browser", "755"],
   ["../../src/qr-greeter/system/himmelblau-greeter-dispatch", "usr/libexec/himmelblau-greeter-dispatch", "755"],
@@ -82,6 +82,7 @@ post_uninstall_script = "scripts/postrm"
 gnome-shell = "*"
 gdm = "*"
 systemd = "*"
+"/usr/bin/systemd-sysusers" = "*"
 "/usr/bin/udevadm" = "*"
 "/usr/bin/xauth" = "*"
 "/usr/bin/dconf" = "*"
