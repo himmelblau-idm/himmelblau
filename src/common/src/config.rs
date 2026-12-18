@@ -84,6 +84,16 @@ pub enum InitgroupsMode {
     Full,
 }
 
+/// Which Kerberos TGT becomes the primary credential cache when Cloud Kerberos
+/// Trust provides both a cloud TGT and an on-premises AD TGT.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum KerberosPrimaryCcache {
+    /// The cloud TGT is the primary cache.
+    Cloud,
+    /// The on-premises AD TGT is the primary cache.
+    Ad,
+}
+
 impl From<JoinType> for u32 {
     fn from(val: JoinType) -> Self {
         // Microsoft Entra ID enrollment join types:
@@ -1525,6 +1535,48 @@ mod tests {
         let temp_file = create_temp_config(invalid);
         let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
         assert_eq!(config.get_initgroups_mode(), InitgroupsMode::Named);
+    }
+
+    #[test]
+    fn test_get_kerberos_primary_ccache() {
+        let empty = create_empty_config();
+        assert_eq!(
+            empty.get_kerberos_primary_ccache(),
+            KerberosPrimaryCcache::Cloud
+        );
+
+        let cloud = r#"
+        [global]
+        kerberos_primary_ccache = cloud
+        "#;
+        let temp_file = create_temp_config(cloud);
+        let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
+        assert_eq!(
+            config.get_kerberos_primary_ccache(),
+            KerberosPrimaryCcache::Cloud
+        );
+
+        let ad = r#"
+        [global]
+        kerberos_primary_ccache = ad
+        "#;
+        let temp_file = create_temp_config(ad);
+        let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
+        assert_eq!(
+            config.get_kerberos_primary_ccache(),
+            KerberosPrimaryCcache::Ad
+        );
+
+        let invalid = r#"
+        [global]
+        kerberos_primary_ccache = onprem
+        "#;
+        let temp_file = create_temp_config(invalid);
+        let config = HimmelblauConfig::new(Some(&temp_file)).unwrap();
+        assert_eq!(
+            config.get_kerberos_primary_ccache(),
+            KerberosPrimaryCcache::Cloud
+        );
     }
 
     #[test]

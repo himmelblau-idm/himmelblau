@@ -235,7 +235,12 @@ impl XConnection {
             .chunks_exact(source_row)
             .zip(frame.chunks_exact_mut(output_row))
         {
-            for (pixel, output) in source.chunks_exact(4).zip(dest.chunks_exact_mut(3)) {
+            for (pixel, output) in source
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dest.as_chunks_mut::<3>().0.iter_mut())
+            {
                 output.copy_from_slice(&[pixel[r], pixel[g], pixel[b]]);
             }
         }
