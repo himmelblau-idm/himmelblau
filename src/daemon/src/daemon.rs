@@ -107,6 +107,10 @@ const CLIENT_REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CLIENT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
+fn is_account_database_path(path: &Path) -> bool {
+    path == Path::new("/etc/passwd") || path == Path::new("/etc/group")
+}
+
 struct ClientAdmission {
     global: Arc<Semaphore>,
     per_uid: StdMutex<HashMap<u32, usize>>,
@@ -1668,6 +1672,14 @@ mod tests {
     const ACCOUNT_ID: &str = "user@example.com";
 
     #[test]
+    fn account_database_path_filter_matches_only_passwd_and_group() {
+        assert!(is_account_database_path(Path::new("/etc/passwd")));
+        assert!(is_account_database_path(Path::new("/etc/group")));
+        assert!(!is_account_database_path(Path::new("/etc/shadow")));
+        assert!(!is_account_database_path(Path::new("/tmp/passwd")));
+    }
+
+    #[test]
     fn client_codec_accepts_fragmented_request() -> Result<(), Box<dyn Error>> {
         let response = serde_json::json!({"id": "é", "response": {"clientDataJSON": "data"}});
         let request = ClientRequest::PamAuthenticateStep(PamAuthRequest::WebAuthn {
@@ -2679,16 +2691,25 @@ async fn main() -> ExitCode {
 
             #[allow(clippy::blocks_in_conditions)]
             let watcher =
-            match new_debouncer(Duration::from_secs(5), None, move |_event| {
-                let _ = inotify_tx.try_send(true);
+            match new_debouncer(Duration::from_secs(5), None, move |result| {
+                match result {
+                    Ok(events)
+                        if events.iter().any(|event| {
+                            event.event.paths.iter().any(|path| is_account_database_path(path))
+                        }) =>
+                    {
+                        let _ = inotify_tx.try_send(true);
+                    }
+                    Ok(_) => {}
+                    Err(errors) => {
+                        error!("Failed to watch account databases: {:?}", errors);
+                    }
+                }
             })
                 .and_then(|mut debouncer| {
-                    debouncer.watch(Path::new("/etc/passwd"), RecursiveMode::NonRecursive)
+                    debouncer.watch(Path::new("/etc"), RecursiveMode::NonRecursive)
                         .map(|()| debouncer)
                 })
-                .and_then(|mut debouncer| debouncer.watch(Path::new("/etc/group"), RecursiveMode::NonRecursive)
-                        .map(|()| debouncer)
-                )
 
             {
                 Ok(watcher) => {
