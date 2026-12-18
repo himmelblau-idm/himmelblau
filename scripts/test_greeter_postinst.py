@@ -7,56 +7,52 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "src/qr-greeter/scripts/postinst"
+SYSUSERS = "systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf"
 ENABLE = "enable himmelblau-greeter-browser.socket"
-GROUPADD = "groupadd --system himmelblau-greeter"
 
 
 class GreeterPostinstTests(unittest.TestCase):
-    def run_postinst(self, sysusers=None, *, existing=False, groupadd=": > group", success=True):
+    def run_postinst(self, action, sysusers_status=0):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            calls = root / "calls"
+            calls.touch()
 
             def helper(name, body):
                 path = root / name
                 path.write_text(f"#!/bin/sh\n{body}\n")
                 path.chmod(0o755)
 
-            if existing:
-                (root / "group").touch()
-            if sysusers is not None:
-                helper("systemd-sysusers", sysusers)
-            helper("getent", '[ "$*" = "-s files group himmelblau-greeter" ] && test -f group')
-            helper("groupadd", 'echo "groupadd $*" >> calls\n' + groupadd)
+            if sysusers_status is not None:
+                helper("systemd-sysusers", f'echo "systemd-sysusers $*" >> calls\nexit {sysusers_status}')
             helper("deb-systemd-helper", 'echo "$*" >> calls')
-            helper("systemctl", "exit 0")
+            helper("systemctl", 'echo "$*" >> calls')
 
             result = subprocess.run(
-                ["/bin/sh", str(SCRIPT), "configure"],
+                ["/bin/sh", str(SCRIPT), action],
                 cwd=root, env={"PATH": tmp}, capture_output=True, text=True,
             )
-            self.assertEqual(result.returncode == 0, success, result.stderr)
-            self.assertEqual((root / "group").exists(), success)
-            calls = (root / "calls").read_text().splitlines()
-            self.assertEqual(ENABLE in calls, success)
-            return calls
+            return result, calls.read_text().splitlines()
 
-    def test_sysusers_creates_group(self):
-        calls = self.run_postinst('test "$*" = /usr/lib/sysusers.d/himmelblau-greeter.conf && : > group')
-        self.assertNotIn(GROUPADD, calls)
+    def test_sysusers_runs_before_socket_enable(self):
+        result, calls = self.run_postinst("configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(calls.index(SYSUSERS), calls.index(ENABLE))
 
-    def test_fallback_before_socket_enable(self):
-        for sysusers in (None, "exit 1", "exit 0"):
-            with self.subTest(sysusers=sysusers):
-                calls = self.run_postinst(sysusers)
-                self.assertLess(calls.index(GROUPADD), calls.index(ENABLE))
+    def test_missing_or_failed_sysusers_stops_setup(self):
+        for action in ("configure", "1", "2"):
+            for status in (None, 1):
+                with self.subTest(action=action, status=status):
+                    result, calls = self.run_postinst(action, status)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(calls, [] if status is None else [SYSUSERS])
 
-    def test_existing_group_is_preserved(self):
-        self.assertNotIn(GROUPADD, self.run_postinst("exit 1", existing=True))
-
-    def test_missing_group_stops_install(self):
-        for groupadd in ("exit 1", "exit 0"):
-            with self.subTest(groupadd=groupadd):
-                self.run_postinst("exit 1", groupadd=groupadd, success=False)
+    def test_dpkg_recovery_skips_setup(self):
+        for action in ("abort-upgrade", "abort-remove", "abort-deconfigure"):
+            with self.subTest(action=action):
+                result, calls = self.run_postinst(action, 1)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
