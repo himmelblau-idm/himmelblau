@@ -1,9 +1,19 @@
 #!/bin/sh
 set -e
 
+# Every browser worker requires this local supplementary group, even without FIDO.
 if command -v systemd-sysusers >/dev/null 2>&1; then
-    systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf || true
+    systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf ||
+        echo 'Warning: systemd-sysusers failed to provision himmelblau-greeter' >&2
 fi
+if ! getent -s files group himmelblau-greeter >/dev/null; then
+    if ! groupadd --system himmelblau-greeter ||
+       ! getent -s files group himmelblau-greeter >/dev/null; then
+        echo 'Error: browser sign-in requires the local himmelblau-greeter group' >&2
+        exit 1
+    fi
+fi
+
 if command -v deb-systemd-helper >/dev/null 2>&1; then
     if deb-systemd-helper --quiet was-enabled himmelblau-greeter-browser.socket; then
         deb-systemd-helper enable himmelblau-greeter-browser.socket >/dev/null || true
