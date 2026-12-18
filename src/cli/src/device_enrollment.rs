@@ -36,6 +36,7 @@ pub async fn enroll(
     tenant_id: Option<Uuid>,
     package_id: Option<Uuid>,
     package_expires: Option<&str>,
+    package_metadata: Option<&Path>,
 ) -> Result<()> {
     // Run the standalone enrollment with the full authority of the root caller.
     if unsafe { libc::getuid() != 0 || libc::geteuid() != 0 } {
@@ -54,7 +55,9 @@ pub async fn enroll(
         bail!("Supply a full Entra UPN with --name");
     }
 
-    let metadata = if bprt_stdin {
+    let metadata = if let Some(path) = package_metadata {
+        Some(crate::bulk_enrollment::read_metadata(path)?)
+    } else if bprt_stdin {
         Some(::himmelblau::auth::BulkEnrollmentMetadata {
             tenant_id: tenant_id.context("--tenant-id is required")?,
             package_id: package_id.context("--package-id is required")?,

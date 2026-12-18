@@ -398,6 +398,14 @@ pub enum HimmelblauUnixOpt {
         #[clap(long)]
         force_reauth: bool,
     },
+    /// Request a reusable Entra bulk enrollment package from an administrator workstation.
+    ///
+    /// No root privileges, enrolled host, local configuration, daemon, database,
+    /// or TPM are required. Authenticate with password/MFA prompts or --device-code.
+    /// Creates a package account in Entra and exports a protected BPRT and metadata.
+    /// A timeout may leave the package account created: retain the printed package
+    /// UUID and reconcile it before retrying. Existing output paths are refused.
+    CreateBulkEnrollment(crate::bulk_enrollment::CreateOptions),
     /// Enroll this device in Microsoft Entra ID as root before Linux user sign-in.
     ///
     /// Stop himmelblaud and its activation sockets first. The Himmelblau database
@@ -418,17 +426,20 @@ pub enum HimmelblauUnixOpt {
         #[arg(long, required_unless_present = "bprt_stdin", conflicts_with = "bprt_stdin")]
         password_stdin: bool,
         /// Read a reusable bulk enrollment BPRT from redirected stdin.
-        #[arg(long, requires_all = ["tenant_id", "package_id", "package_expires"])]
+        #[arg(long)]
         bprt_stdin: bool,
         /// Tenant UUID from the trusted bulk package inventory.
-        #[arg(long, requires = "bprt_stdin")]
+        #[arg(long, requires = "bprt_stdin", required_unless_present_any = ["package_metadata", "password_stdin"])]
         tenant_id: Option<uuid::Uuid>,
         /// Package UUID from the trusted bulk package inventory.
-        #[arg(long, requires = "bprt_stdin")]
+        #[arg(long, requires = "bprt_stdin", required_unless_present_any = ["package_metadata", "password_stdin"])]
         package_id: Option<uuid::Uuid>,
         /// Package expiration date in UTC (YYYY-MM-DD).
-        #[arg(long, requires = "bprt_stdin")]
+        #[arg(long, requires = "bprt_stdin", required_unless_present_any = ["package_metadata", "password_stdin"])]
         package_expires: Option<String>,
+        /// Ready metadata JSON exported by create-bulk-enrollment.
+        #[arg(long, requires = "bprt_stdin", conflicts_with_all = ["tenant_id", "package_id", "package_expires"])]
+        package_metadata: Option<std::path::PathBuf>,
     },
     /// Clear or invalidate the himmelblaud resolver cache.
     ///

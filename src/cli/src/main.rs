@@ -107,6 +107,7 @@ impl x509::profile::BuilderProfile for ConfidentialClientCertProfile {
 
 include!("./opt/tool.rs");
 
+mod bulk_enrollment;
 mod device_enrollment;
 mod graph;
 use crate::graph::{CliGraph, GraphResources};
@@ -1042,6 +1043,7 @@ async fn main() -> ExitCode {
             account_id: _,
             force_reauth: _,
         } => debug,
+        HimmelblauUnixOpt::CreateBulkEnrollment(ref options) => options.debug,
         HimmelblauUnixOpt::EnrollDevice { debug, .. } => debug,
         HimmelblauUnixOpt::CacheClear {
             debug,
@@ -1111,6 +1113,11 @@ async fn main() -> ExitCode {
             "RUST_LOG",
             "debug,selectors=off,html5ever=off,hyper_util=off,kanidm_lib_crypto=off",
         );
+    }
+    // Native authentication dependencies can log free-form server errors. Keep
+    // those out of provisioning output, including when RUST_LOG is supplied.
+    if matches!(&opt.commands, HimmelblauUnixOpt::CreateBulkEnrollment(_)) {
+        std::env::set_var("RUST_LOG", bulk_enrollment::log_filter(debug));
     }
     sketching::tracing_subscriber::fmt::init();
 
@@ -2048,6 +2055,15 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        HimmelblauUnixOpt::CreateBulkEnrollment(options) => {
+            match bulk_enrollment::create(options).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    error!("{error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         HimmelblauUnixOpt::EnrollDevice {
             account,
             password_stdin,
@@ -2055,6 +2071,7 @@ async fn main() -> ExitCode {
             tenant_id,
             package_id,
             package_expires,
+            package_metadata,
             ..
         } => match device_enrollment::enroll(
             account.as_deref().unwrap_or(""),
@@ -2063,6 +2080,7 @@ async fn main() -> ExitCode {
             tenant_id,
             package_id,
             package_expires.as_deref(),
+            package_metadata.as_deref(),
         )
         .await
         {

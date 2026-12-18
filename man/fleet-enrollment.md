@@ -54,6 +54,86 @@ user's broker session and the existing Intune lifecycle when configured.
 
 ## Bulk enrollment
 
+### Request a package from Linux
+
+On an administrator workstation, request a reusable BPRT with `aad-tool`.
+This command needs no root privileges, local Himmelblau configuration, database,
+TPM, or running daemon. Only the public Microsoft Entra cloud is supported.
+The protocol uses Microsoft's private WCD endpoints; validate it in your test
+tenant before deploying it.
+
+Use a cloud work or school account authorized to create bulk tokens. Microsoft's
+[bulk enrollment requirements](https://learn.microsoft.com/en-us/intune/device-enrollment/windows/create-bulk-package)
+list tenant-wide Cloud Device Administrator, Intune Administrator, or Password
+Administrator roles, the Microsoft.Azure.SyncFabric service principal
+(`00000014-0000-0000-c000-000000000000`), and tenant enrollment prerequisites.
+Device-join permissions, application consent, Conditional Access, and MFA policy
+still apply. Issuance creates a `package_<uuid>` user in Entra; Linux enrollment
+does not attempt bulk Intune enrollment.
+
+Choose an expiration 1–90 days after today's UTC date. Replace `YYYY-MM-DD` in
+these examples with that date. Clients stop using the package at midnight UTC
+at the **start** of its expiration date.
+
+```sh
+aad-tool create-bulk-enrollment \
+  --tenant-id <tenant-uuid> \
+  --name provisioning@contoso.com \
+  --display-name "Linux deployment" \
+  --expires YYYY-MM-DD \
+  --output ./linux-deployment
+```
+
+Enter the password at the hidden terminal prompt, then complete code-based or
+approval-based MFA when requested. Incorrect or expired MFA codes can be retried.
+For browser consent, password changes, FIDO, or unsupported native challenges,
+use device-code sign-in instead:
+
+```sh
+aad-tool create-bulk-enrollment \
+  --tenant-id <tenant-uuid> \
+  --device-code \
+  --display-name "Linux deployment" \
+  --expires YYYY-MM-DD \
+  --output ./linux-deployment
+```
+
+Open the displayed URL in a browser and enter the displayed code. You may add
+`--name provisioning@contoso.com` to require that account. Authentication is
+bounded to 15 minutes; requesting the bulk package is bounded to 120 seconds.
+No operator password or token is cached. Debug mode omits upstream dependency
+logs so raw authentication responses are not recorded.
+
+The output directory must not exist. If authentication fails before issuance,
+the directory may be empty; remove that empty directory with `rmdir` before
+retrying. It is created with mode `0700` and contains
+two files with mode `0600`: `bprt` (the one-line secret) and `metadata.json`
+(version, state, tenant UUID, package UUID, display name, and UTC expiration).
+Keep these in protected deployment storage. Distribute them only to the hosts
+being provisioned, without embedding the secret or machine keys in a golden image.
+
+The package UUID and pending metadata are retained before the issuance request.
+Metadata changes to `ready` only after the BPRT is durably written. A timeout,
+cancellation, or export failure can leave the package user created in Entra.
+Retain the directory and printed package UUID, inspect `package_<uuid>` in the
+tenant, and reconcile or revoke it before requesting another package. The command
+does not retry creation, replace packages, or overwrite output directories.
+Deleting the associated package user revokes the provisioning package.
+
+### Enroll each host
+
+Apply the initialization and stopped-daemon requirements above to each host.
+Use independently initialized machine keys on each machine. After securely
+copying both files to the host, enroll it with:
+
+```sh
+sudo sh -c 'aad-tool enroll-device --bprt-stdin --package-metadata ./linux-deployment/metadata.json < ./linux-deployment/bprt'
+```
+
+Only version 1 metadata with state `ready` is accepted. `--package-metadata`
+replaces `--tenant-id`, `--package-id`, and `--package-expires`; it conflicts
+with those arguments. The existing explicit-argument workflow remains supported.
+
 Alternatively, supply an existing bulk primary refresh token (BPRT) from WCD,
 AADInternals, or a protected provisioning secret store. Use the tenant UUID,
 package UUID, and UTC expiration date recorded by that trusted system:
@@ -74,3 +154,15 @@ a repeated command on an enrolled host returns its existing device ID.
 The same initialization, stopped-daemon, and restart requirements above apply.
 Bulk enrollment joins Entra ID; employee sign-in handles the broker session and
 Intune lifecycle as described above.
+
+### Validate the workflow
+
+In a test tenant, request a package with each authentication method. Enroll two
+fresh hosts with the same package and verify distinct device IDs in Entra. Repeat
+enrollment on one host and confirm the same ID is returned. Start each daemon,
+then verify normal employee sign-in uses the existing device identity. Test a
+wrong MFA code, denied approval, expired package, and mismatched tenant. Token
+rejection tests need an unenrolled host: an already enrolled host returns its
+existing device ID before reading the BPRT. Remove the provisioning secrets from
+each host after use and retire the package when testing finishes. Automated
+fixtures do not constitute live tenant validation of Microsoft's endpoints.
