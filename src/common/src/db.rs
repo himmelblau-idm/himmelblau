@@ -138,6 +138,16 @@ pub trait KeyStoreTxn {
         -> Result<(), CacheError>;
 
     fn delete_tagged_hsm_key(&mut self, tag: &str) -> Result<(), CacheError>;
+
+    /// Whether a row exists for `tag`, even one that no longer decodes
+    /// (`get_tagged_hsm_key` returns `Ok(None)` for both). The default only
+    /// sees rows that still parse; a store that swallows decode errors, like
+    /// `DbTxn`, must override it.
+    fn has_tagged_hsm_key(&mut self, tag: &str) -> Result<bool, CacheError> {
+        Ok(self
+            .get_tagged_hsm_key::<serde::de::IgnoredAny>(tag)?
+            .is_some())
+    }
 }
 
 pub struct Db {
@@ -525,6 +535,18 @@ impl<'a> KeyStoreTxn for DbTxn<'a> {
             )
             .map(|_| ())
             .map_err(|e| self.sqlite_error("delete hsm_data_t", &e))
+    }
+
+    fn has_tagged_hsm_key(&mut self, tag: &str) -> Result<bool, CacheError> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM hsm_data_t WHERE key = :key)",
+                named_params! {
+                    ":key": tag,
+                },
+                |row| row.get(0),
+            )
+            .map_err(|e| self.sqlite_error("query_row", &e))
     }
 }
 
@@ -1686,6 +1708,31 @@ mod tests {
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].uuid, authenticated.uuid);
         dbtxn.commit().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_has_tagged_hsm_key_sees_undecodable_rows() {
+        let db = Db::new("").expect("failed to create.");
+        let mut dbtxn = db.write().await;
+        assert!(dbtxn.migrate().is_ok());
+
+        let tag = "testuser@example.com/hello_refresh_token";
+        assert!(!dbtxn.has_tagged_hsm_key(tag).unwrap());
+
+        dbtxn
+            .conn
+            .execute(
+                "INSERT INTO hsm_data_t (key, value) VALUES (?1, ?2)",
+                params![tag, b"not json".to_vec()],
+            )
+            .unwrap();
+        let stored: Option<String> = dbtxn.get_tagged_hsm_key(tag).unwrap();
+        assert!(stored.is_none());
+        assert!(dbtxn.has_tagged_hsm_key(tag).unwrap());
+
+        dbtxn.delete_tagged_hsm_key(tag).unwrap();
+        assert!(!dbtxn.has_tagged_hsm_key(tag).unwrap());
+        assert!(dbtxn.commit().is_ok());
     }
 
     #[tokio::test]
