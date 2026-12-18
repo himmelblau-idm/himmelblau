@@ -165,7 +165,7 @@ install: ## Install packages from ./packaging onto this host (apt/dnf/yum/zypper
 	case "$$ID" in \
 	  ubuntu|linuxmint|debian) \
 		PKGTYPE="deb"; INSTALL_CMD='apt-get update && apt-get install -y ./packaging/*.deb' ;; \
-	  rocky|almalinux|rhel|ol|oraclelinux|centos|centos_stream|centos-stream|fedora|sles|sled|sle_micro|suse|suse-linux-enterprise|opensuse-leap|opensuse-tumbleweed) \
+	  rocky|almalinux|rhel|ol|oraclelinux|centos|centos_stream|centos-stream|amzn|fedora|sles|sled|sle_micro|suse|suse-linux-enterprise|opensuse-leap|opensuse-tumbleweed) \
 		PKGTYPE="rpm"; INSTALL_CMD='(command -v dnf >/dev/null && dnf -y install ./packaging/*.rpm) || \
 		                            (command -v yum >/dev/null && yum -y localinstall ./packaging/*.rpm) || \
 		                            (command -v zypper >/dev/null && zypper --non-interactive --no-gpg-checks in ./packaging/*.rpm)';; \
@@ -184,6 +184,19 @@ install: ## Install packages from ./packaging onto this host (apt/dnf/yum/zypper
 	  ls ./packaging/*.rpm >/dev/null 2>&1 || { echo "Error: no .rpm packages in ./packaging/ — run 'make' first"; exit 4; }; \
 	elif [ "$$PKGTYPE" = "arch" ]; then \
 	  ls ./packaging/himmelblau-[0-9]*.pkg.tar.zst >/dev/null 2>&1 || { echo "Error: no Arch core package in ./packaging/ — run 'make arch' first"; exit 4; }; \
+	fi; \
+	if { [ "$$PKGTYPE" = "deb" ] || [ "$$PKGTYPE" = "rpm" ]; } && ls ./packaging/himmelblau-qr-greeter*."$$PKGTYPE" >/dev/null 2>&1; then \
+	  BROWSER_PYTHON=$$(command -v python3 || true); \
+	  if [ -z "$$BROWSER_PYTHON" ] && [ -x /usr/libexec/platform-python ]; then BROWSER_PYTHON=/usr/libexec/platform-python; fi; \
+	  if [ -z "$$BROWSER_PYTHON" ]; then \
+	    if [ "$$PKGTYPE" = "deb" ]; then apt-get install -y python3 || true; \
+	    elif command -v zypper >/dev/null; then zypper --non-interactive install -y python3 || true; \
+	    elif command -v dnf >/dev/null; then dnf install -y python3 || true; \
+	    else yum install -y python3 || true; fi; \
+	    BROWSER_PYTHON=$$(command -v python3 || true); \
+	  fi; \
+	  if [ -n "$$BROWSER_PYTHON" ]; then "$$BROWSER_PYTHON" scripts/greeter_browser.py ./packaging/*."$$PKGTYPE"; \
+	  else echo "Browser preparation unavailable; using package-manager dependency resolution." >&2; fi; \
 	fi; \
 	echo "Installing..."; \
 	sh -c "$$INSTALL_CMD"; \

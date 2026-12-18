@@ -378,24 +378,19 @@ Older OSes may have to run the merge/reattach operations manually.
 
 Install `himmelblau-qr-greeter`, then set `enable_experimental_mfa = false` in
 `himmelblau.conf`. The DEB and RPM packages require native Chromium or Google
-Chrome. Ubuntu's `chromium-browser` installs a Snap launcher which cannot run
-inside the isolated greeter service. On Ubuntu amd64, run this opt-in setup
-before installing the packages:
+Chrome. Native Chromium from the distribution's repositories is preferred.
+The published installer and `make install` prepare the browser automatically
+before installing the greeter. Preparation can enable the distribution's browser
+repository (EPEL, Oracle EPEL, SPAL, or SUSE Package Hub/Backports) when needed.
+If native Chromium cannot be obtained, preparation tries Google's Chrome packages
+for the host architecture. Ubuntu's Chromium Snap launcher cannot run inside
+the isolated greeter service and is excluded by the package dependency.
 
-```sh
-sudo ./scripts/setup-greeter-ubuntu.sh ./himmelblau-qr-greeter_*.deb
-```
-
-Pass any other local Himmelblau DEBs on the same command line if they are
-not available from your configured repository. The script explains the
-requirement and asks permission to add Google's signed Chrome APT repository.
-An installed native browser or a native Chromium/Chrome candidate in the
-configured APT repositories skips repository setup. Unattended setup without
-either fails; declining also exits with an error without changing repositories. Accepting installs
-Chrome and the requested packages, including the services and tools needed by
-the greeter. Without arguments, it installs `himmelblau-qr-greeter` from APT.
-The Ubuntu setup requires amd64; other architectures need a native Chromium
-package from a suitable repository.
+Browser acquisition runs before package-manager dependency resolution, not in
+package installation scripts. Direct package-manager installs use their configured
+repositories; if no usable browser is available, the native dependency error is
+retained. The installer does not replace the browser dependency with an optional
+recommendation or a dummy provider.
 
 On Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and
 `acl`, then enable the socket with
