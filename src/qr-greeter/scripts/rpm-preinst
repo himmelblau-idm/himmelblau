@@ -7,3 +7,15 @@ if [ "${1:-0}" -gt 1 ] && [ -f /usr/lib/systemd/system/himmelblau-greeter-browse
     install -d -m 0755 /var/lib/himmelblau-qr-greeter
     touch /var/lib/himmelblau-qr-greeter/browser-socket-initialized
 fi
+
+# Requires orders either a real browser or the prerequisite package before us.
+# This executes on both first installation and upgrades, before the new greeter
+# payload is unpacked. The helper is owned by the prerequisite package because
+# this package's own files do not exist yet during a fresh installation.
+browser_installed=false
+for browser_package in chromium chromium-freeworld google-chrome-stable; do
+    if rpm -q "$browser_package" >/dev/null 2>&1; then browser_installed=true; break; fi
+done
+if [ "$browser_installed" != true ]; then
+    /usr/libexec/himmelblau-qr-greeter-install-browser || exit 1
+fi

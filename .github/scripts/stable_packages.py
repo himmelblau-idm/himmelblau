@@ -96,6 +96,18 @@ def generator_config(text):
     return values["DISTS"], values["PACKAGES"]
 
 
+
+def extra_rpm_packages(text):
+    # Historical release generators have no non-Cargo RPMs. Keep their expected
+    # package sets unchanged when current publication tooling rebuilds old tags.
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "RPM_EXTRA_PACKAGES"
+                for target in node.targets):
+            return ast.literal_eval(node.value)
+    return []
+
+
 def matrix(tag, revision="", distro="all", architecture="all"):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("Expected an existing stable tag in MAJOR.MINOR.PATCH form")
@@ -116,7 +128,8 @@ def source_matrix(tag, tag_sha, source_sha, repository, distro="all", architectu
     """Describe package builds after the caller has validated source provenance."""
     if architecture not in {"all", *ARCHITECTURES}:
         raise ValueError("Architecture must be all, amd64 or arm64")
-    dists, packages = generator_config(source_text(source_sha, "scripts/gen_dockerfiles.py"))
+    generator_source = source_text(source_sha, "scripts/gen_dockerfiles.py")
+    dists, packages = generator_config(generator_source)
     makefile = source_text(source_sha, "Makefile")
     targets = []
     for group in ["DEB", "RPM", "SLE"]:
@@ -136,7 +149,8 @@ def source_matrix(tag, tag_sha, source_sha, repository, distro="all", architectu
             raise ValueError(f"No approved native Cloudsmith destination for {target}")
         expected = []
         definitions = []
-        for crate, path, _ in packages:
+        for definition in packages:
+            crate, path = definition[:2]
             if crate == "selinux" and (fmt == "deb" or not cfg.get("selinux")):
                 continue
             if crate == "apparmor" and fmt == "rpm" and not cfg.get("apparmor"):
@@ -153,6 +167,10 @@ def source_matrix(tag, tag_sha, source_sha, repository, distro="all", architectu
                 raise ValueError("Package version must match the release tag")
             full_version = f"{tag}-{target}" if fmt == "deb" else f"{tag}-{package.get('release', '1')}"
             definitions.append({"name": name, "version": full_version})
+        if fmt == "rpm":
+            for name in extra_rpm_packages(generator_source):
+                expected.append(name)
+                definitions.append({"name": name, "version": f"{tag}-1"})
         for arch, info in ARCHITECTURES.items():
             if architecture not in {"all", arch} or (arch == "arm64" and not cfg.get("arm64", True)):
                 continue

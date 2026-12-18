@@ -17,11 +17,11 @@ NIGHTLY_TAG = "nightly"
 
 
 def package_names(source_sha, fmt, cfg, base_version):
-    _, definitions = packages.generator_config(
-        packages.source_text(source_sha, "scripts/gen_dockerfiles.py")
-    )
+    generator_source = packages.source_text(source_sha, "scripts/gen_dockerfiles.py")
+    _, definitions = packages.generator_config(generator_source)
     names = []
-    for crate, path, _ in definitions:
+    for definition in definitions:
+        crate, path = definition[:2]
         if crate == "selinux" and (fmt == "deb" or not cfg.get("selinux")):
             continue
         if crate == "apparmor" and fmt == "rpm" and not cfg.get("apparmor"):
@@ -37,6 +37,8 @@ def package_names(source_sha, fmt, cfg, base_version):
         if package.get("version", base_version) != base_version:
             raise ValueError("Package version must match the workspace version")
         names.append(name)
+    if fmt == "rpm":
+        names.extend(packages.extra_rpm_packages(generator_source))
     return names
 
 

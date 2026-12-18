@@ -1,0 +1,2 @@
+FROM rockylinux/rockylinux:9
+RUN dnf install -y python3 rpm-build rpm-sign gnupg2 createrepo_c && dnf clean all
