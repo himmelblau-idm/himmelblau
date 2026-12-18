@@ -665,7 +665,7 @@ fn store_tgt(
                             format!("Failed to store credentials in credential cache: {:?}", e)
                         })
                     })
-                    .and_then(|_| {
+                    .map(|_| {
                         if make_primary {
                             debug!("Switching primary credential cache to the stored ticket");
                             let mut collection = collection;
@@ -678,7 +678,6 @@ fn store_tgt(
                                 );
                             }
                         }
-                        Ok(())
                     })
             }),
             libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => {
