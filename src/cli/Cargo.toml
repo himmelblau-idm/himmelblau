@@ -37,3 +37,7 @@ zeroize.workspace = true
 
 [package.metadata.cargo-machete]
 ignored = ["libhimmelblau"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }

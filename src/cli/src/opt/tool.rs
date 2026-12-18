@@ -16,8 +16,8 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 use clap::Subcommand;
-use libc::uid_t;
 use libc::gid_t;
+use libc::uid_t;
 
 #[derive(Debug, Subcommand)]
 pub enum IdmapOpt {
@@ -48,7 +48,7 @@ pub enum IdmapOpt {
     Clear {
         #[clap(short, long)]
         debug: bool,
-    }
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,7 +179,7 @@ pub enum ApplicationOpt {
         client_id: String,
         #[clap(long = "schema-app-object-id")]
         schema_app_object_id: String,
-    }
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -398,6 +398,49 @@ pub enum HimmelblauUnixOpt {
         #[clap(long)]
         force_reauth: bool,
     },
+    /// Request a reusable Entra bulk enrollment package from an administrator workstation.
+    ///
+    /// No root privileges, enrolled host, local configuration, daemon, database,
+    /// or TPM are required. Sign in through your browser using a device code.
+    /// Creates a package account in Entra and exports a protected BPRT and metadata.
+    /// A timeout may leave the package account created: retain the printed package
+    /// UUID and reconcile it before retrying. Existing output paths are refused.
+    CreateBulkEnrollment(crate::bulk_enrollment::CreateOptions),
+    /// Enroll this device in Microsoft Entra ID as root before Linux user sign-in.
+    ///
+    /// Stop himmelblaud and its activation sockets first. The Himmelblau database
+    /// and machine key must already be initialized. Start the daemon afterward
+    /// to load the enrollment.
+    ///
+    /// Use a delegated service account password or an existing bulk enrollment
+    /// package (BPRT). Password enrollment requires tenant policy to permit it.
+    /// Linux user credentials and Intune enrollment are handled separately
+    /// during ordinary sign-in.
+    EnrollDevice {
+        #[clap(short, long)]
+        debug: bool,
+        /// Full UPN of the delegated enrollment account (password mode).
+        #[arg(long = "name", required_unless_present = "bprt_stdin", conflicts_with = "bprt_stdin")]
+        account: Option<String>,
+        /// Read the service account password from redirected stdin.
+        #[arg(long, required_unless_present = "bprt_stdin", conflicts_with = "bprt_stdin")]
+        password_stdin: bool,
+        /// Read a reusable bulk enrollment BPRT from redirected stdin.
+        #[arg(long)]
+        bprt_stdin: bool,
+        /// Tenant UUID from the trusted bulk package inventory.
+        #[arg(long, requires = "bprt_stdin", required_unless_present_any = ["package_metadata", "password_stdin"])]
+        tenant_id: Option<uuid::Uuid>,
+        /// Package UUID from the trusted bulk package inventory.
+        #[arg(long, requires = "bprt_stdin", required_unless_present_any = ["package_metadata", "password_stdin"])]
+        package_id: Option<uuid::Uuid>,
+        /// Package expiration date in UTC (YYYY-MM-DD).
+        #[arg(long, requires = "bprt_stdin", required_unless_present_any = ["package_metadata", "password_stdin"])]
+        package_expires: Option<String>,
+        /// Ready metadata JSON exported by create-bulk-enrollment.
+        #[arg(long, requires = "bprt_stdin", conflicts_with_all = ["tenant_id", "package_id", "package_expires"])]
+        package_metadata: Option<std::path::PathBuf>,
+    },
     /// Clear or invalidate the himmelblaud resolver cache.
     ///
     /// By default, this marks all cached user and group entries as stale,
@@ -570,14 +613,16 @@ pub enum HimmelblauUnixOpt {
     Version {
         #[clap(short, long)]
         debug: bool,
-    }
+    },
 }
 
 #[derive(Debug, clap::Parser)]
 #[clap(about = "Himmelblau Management Utility")]
 #[cfg_attr(
     feature = "donation-messages",
-    clap(after_help = "Support Himmelblau: Financial support helps keep cloud identity for Linux open.\nLearn more: https://himmelblau-idm.org/donations/")
+    clap(
+        after_help = "Support Himmelblau: Financial support helps keep cloud identity for Linux open.\nLearn more: https://himmelblau-idm.org/donations/"
+    )
 )]
 pub struct HimmelblauUnixParser {
     #[clap(subcommand)]
