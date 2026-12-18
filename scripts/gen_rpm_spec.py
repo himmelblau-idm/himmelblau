@@ -643,6 +643,12 @@ def main() -> int:
     sso_policies_metadata = merge_metadata(["sso-policies"], metadata, root)
     sshd_metadata = merge_metadata(["sshd-config"], metadata, root)
     qr_metadata = merge_metadata(["qr-greeter"], metadata, root)
+    prereq_spec = importlib.util.spec_from_file_location(
+        "greeter_browser_prereq", root / "scripts/build_greeter_browser_prereq.py")
+    prereq_builder = importlib.util.module_from_spec(prereq_spec)
+    prereq_spec.loader.exec_module(prereq_builder)
+    prereq_metadata = prereq_builder.package_metadata()
+
     apparmor_metadata = merge_metadata(["apparmor"], metadata, root)
     apparmor_enabled = bool(deps[args.target].get("apparmor", False))
     apparmor_servicefiles_arg = (
@@ -820,6 +826,15 @@ Summary:        Himmelblau sign-in for the GNOME login screen
 %description -n himmelblau-qr-greeter
 GNOME Shell extension for browser sign-in and device authorization QR codes.
 
+%package -n himmelblau-qr-greeter-prereq
+Summary:        Native browser acquisition prerequisites for the Himmelblau greeter
+BuildArch:      noarch
+{dep_gen(prereq_metadata)}
+
+%description -n himmelblau-qr-greeter-prereq
+Runtime requirements, Google public signing key and acquisition helper used
+by the greeter pre-install script when no native browser is available.
+
 {apparmor_package_section}
 
 %prep
@@ -925,6 +940,12 @@ install -D -d -m 0555 %{{buildroot}}%{{chromium_policy_dir}}
 # QR Greeter
 install -D -d -m 0755 %{{buildroot}}%{{_datarootdir}}/gnome-shell/extensions/qr-greeter@himmelblau-idm.org
 {generate_install_section(qr_metadata)}
+# Keep the acquisition helper at the literal path used by %pre, including on
+# older SUSE targets whose _libexecdir macro points to /usr/lib.
+install -D -d -m 0755 %{{buildroot}}%{{_prefix}}/libexec
+install -D -d -m 0755 %{{buildroot}}%{{_datadir}}/himmelblau/greeter-browser
+install -D -d -m 0755 %{{buildroot}}%{{_datadir}}/licenses/himmelblau-qr-greeter-prereq
+{generate_install_section(prereq_metadata)}
 
 {apparmor_install_section}
 
@@ -963,6 +984,8 @@ install -D -d -m 0755 %{{buildroot}}%{{_datarootdir}}/gnome-shell/extensions/qr-
 {generate_files_section(sso_policies_metadata, name="himmelblau-sso-policies", dirs=["/etc/firefox", "/etc/firefox/policies", "/etc/chromium/policies", "/etc/chromium/policies/managed", "/etc/opt/chrome", "/etc/opt/chrome/policies", "/etc/opt/chrome/policies/managed", "%attr(0555,root,root) %{chrome_policy_dir}", "%attr(0555,root,root) %{chromium_policy_dir}"])}
 
 {generate_files_section(qr_metadata, name="himmelblau-qr-greeter", dirs=["%{_datarootdir}/gnome-shell", "%{_datarootdir}/gnome-shell/extensions", "%{_datarootdir}/gnome-shell/extensions/qr-greeter@himmelblau-idm.org"])}
+
+{generate_files_section(prereq_metadata, name="himmelblau-qr-greeter-prereq")}
 
 {apparmor_files_section}
 

@@ -1,0 +1,10 @@
+# A private interpreter drives tests on minimal images. Native RPM/DNF/Zypper
+# processes retain their original distro libraries and package databases.
+ARG TEST_IMAGE=rockylinux/rockylinux:9
+FROM ubuntu:24.04 AS driver
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+FROM ${TEST_IMAGE}
+COPY --from=driver /usr/bin/python3.12 /portable/usr/bin/python3.12
+COPY --from=driver /usr/lib/python3.12 /portable/usr/lib/python3.12
+COPY --from=driver /usr/lib/x86_64-linux-gnu /portable/usr/lib/x86_64-linux-gnu
+CMD ["/bin/sh", "-c", "PYTHONHOME=/portable/usr exec /portable/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 --library-path /portable/usr/lib/x86_64-linux-gnu /portable/usr/bin/python3.12 /src/tests/greeter-browser-packages/run.py"]

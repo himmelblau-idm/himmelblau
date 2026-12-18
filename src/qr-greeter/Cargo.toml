@@ -92,4 +92,9 @@ xorg-x11-server-Xvfb = "*"
 "/usr/bin/xvfb-run" = "*"
 "libX11.so.6()(64bit)" = "*"
 "libXtst.so.6()(64bit)" = "*"
+# The prerequisite owns the acquisition helper and Chrome's runtime closure.
+# Normal distro browser candidates are preferred through the recommendation.
+"(chromium or chromium-freeworld or google-chrome-stable or himmelblau-qr-greeter-prereq)" = ""
+
+[package.metadata.generate-rpm.recommends]
 "(chromium or chromium-freeworld or google-chrome-stable)" = ""

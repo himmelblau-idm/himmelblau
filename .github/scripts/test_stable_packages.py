@@ -57,6 +57,26 @@ class SourceSelectionTests(unittest.TestCase):
         self.fix_sha = sp.resolve("HEAD")
         sp.git("update-ref", "refs/remotes/origin/stable-3.x", self.fix_sha)
 
+    def test_rpm_prerequisite_is_expected_only_for_generators_that_build_it(self):
+        generator = self.repo / "scripts/gen_dockerfiles.py"
+        generator.write_text(generator.read_text().replace(
+            '("himmelblaud", "src/daemon", True)', '("himmelblaud", "src/daemon")'
+        ) + '\nRPM_EXTRA_PACKAGES = ["himmelblau-qr-greeter-prereq"]\n')
+        sp.git("add", ".")
+        sp.git("commit", "-qm", "add native browser prerequisite")
+        source_sha = sp.resolve("HEAD")
+        sp.git("update-ref", "refs/remotes/origin/stable-3.x", source_sha)
+        specs = self.specs("3.1.14", "HEAD")
+        for spec in specs:
+            expected = spec["expected"]
+            if spec["format"] == "rpm":
+                self.assertIn("himmelblau-qr-greeter-prereq", expected)
+                helper = next(package for package in spec["expected_packages"]
+                              if package["name"] == "himmelblau-qr-greeter-prereq")
+                self.assertIn("noarch", helper["architectures"])
+            else:
+                self.assertNotIn("himmelblau-qr-greeter-prereq", expected)
+
     def specs(self, *args):
         return [json.loads(entry["spec"]) for entry in sp.matrix(*args)["include"]]
 

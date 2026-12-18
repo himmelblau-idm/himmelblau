@@ -1,0 +1,85 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Called synchronously by the greeter's RPM %pre, after the outer resolver has
+# installed this package and its runtime requirements. Never install a second
+# dependency closure here: the outer transaction may already have planned it.
+set -eu
+export LC_ALL=C
+
+for package in chromium chromium-freeworld google-chrome-stable; do
+    if rpm -q "$package" >/dev/null 2>&1; then exit 0; fi
+done
+
+browser_arch=$(rpm --eval '%{_arch}')
+case "$browser_arch" in
+    x86_64|aarch64) ;;
+    *) echo "No browser bootstrap package for $browser_arch" >&2; exit 1 ;;
+esac
+browser_tmp=$(mktemp -d /var/tmp/himmelblau-browser-XXXXXXXX)
+trap 'rm -rf "$browser_tmp"' EXIT HUP INT TERM
+browser_rpm="$browser_tmp/chrome.rpm"
+browser_key=/usr/share/himmelblau/greeter-browser/google-linux-signing-key.asc
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 20 --max-time 300 --retry 2 \
+    "https://dl.google.com/linux/direct/google-chrome-stable_current_${browser_arch}.rpm" \
+    --output "$browser_rpm"
+
+# Verify against only the bundled Google key, before trusting it system-wide.
+# A signature by another key in the host's RPM keyring is insufficient.
+mkdir "$browser_tmp/verify"
+rpm --dbpath "$browser_tmp/verify" --initdb
+rpm --dbpath "$browser_tmp/verify" --import "$browser_key"
+if ! rpmkeys --dbpath "$browser_tmp/verify" --checksig --verbose "$browser_rpm" >"$browser_tmp/signature" 2>&1; then
+    cat "$browser_tmp/signature" >&2
+    exit 1
+fi
+if ! grep -Eq '[Ss]ignature.*: OK' "$browser_tmp/signature"; then
+    cat "$browser_tmp/signature" >&2
+    echo 'Downloaded Chrome RPM has no verified Google signature' >&2
+    exit 1
+fi
+if [ "$(rpm -qp --qf '%{NAME} %{ARCH}' "$browser_rpm")" != "google-chrome-stable $browser_arch" ]; then
+    echo 'Downloaded package is not the expected Chrome package and architecture' >&2
+    exit 1
+fi
+
+# Keep the outer transaction's lock held. Its process is paused in our %pre.
+# Give only this synchronous child a private transaction/keyring lock. The RPM
+# database and its backend locking remain real; no package files are extracted
+# manually. Copy runtime macro configuration so Chrome's own RPM scriptlets
+# inherit these paths too (including its signing-key import).
+browser_rpm_config=$(rpm --eval '%{_rpmconfigdir}')
+mkdir "$browser_tmp/rpm"
+cp -a "$browser_rpm_config/." "$browser_tmp/rpm/"
+printf '\n%%_rpmlock_path %s/transaction.lock\n%%_keyring_lockpath %s/keyring.lock\n' \
+    "$browser_tmp" "$browser_tmp" >>"$browser_tmp/rpm/macros"
+export RPM_CONFIGDIR="$browser_tmp/rpm"
+if [ "$(rpm --eval '%{_rpmlock_path}')" != "$browser_tmp/transaction.lock" ]; then
+    echo 'RPM configuration overrides the browser child transaction lock' >&2
+    exit 1
+fi
+rpm --import "$browser_key"
+# A missing or incompatible runtime remains a native RPM dependency error.
+# Do not use --nodeps, signature bypasses, a nested DNF/Zypper solver, or a
+# second install of any runtime packages from the outer transaction.
+rpm --upgrade --verbose --hash "$browser_rpm"
+rpm -q google-chrome-stable >/dev/null
+
+# Chrome normally creates its update repository itself. Preserve any existing
+# administrator/vendor configuration, and supply a persistent repo if absent.
+if command -v zypper >/dev/null 2>&1; then
+    browser_repo_dir=/etc/zypp/repos.d
+else
+    browser_repo_dir=/etc/yum.repos.d
+fi
+if ! grep -qsE '^[^#]*dl\.google\.com/linux/chrome/rpm' "$browser_repo_dir"/*.repo; then
+    mkdir -p "$browser_repo_dir"
+    cat >"$browser_repo_dir/himmelblau-google-chrome.repo" <<EOF
+[google-chrome]
+name=Google Chrome
+baseurl=https://dl.google.com/linux/chrome/rpm/stable/$browser_arch
+enabled=1
+gpgcheck=1
+gpgkey=https://dl.google.com/linux/linux_signing_key.pub
+EOF
+fi

@@ -177,6 +177,8 @@ PACKAGES = [
     ("himmelblau-collabora", "src/collabora"),
 ]
 
+RPM_EXTRA_PACKAGES = ["himmelblau-qr-greeter-prereq"]
+
 RPM_INTERNAL_REQUIRES = {
     "src/nss": ("himmelblau",),
     "src/pam": ("himmelblau",),
@@ -275,6 +277,10 @@ def build_rpm_final_cmd(
         "| jq -r '.packages[] | select(.name == \\\"himmelblaud\\\") | .version')",
     )
     rpm_cmds.insert(1, 'RPM_INTERNAL_RELEASE=\\"${RPM_PACKAGE_RELEASE:-1}\\"')
+    rpm_cmds.insert(2,
+        'python3 scripts/build_greeter_browser_prereq.py '
+        '--version=\\"${RPM_INTERNAL_VERSION}\\" --release=\\"${RPM_INTERNAL_RELEASE}\\"'
+    )
     rpms = CMD_SEP.join(rpm_cmds)
     if apparmor:
         gen_servicefiles = "make conf-examples rpm-servicefiles ORCHESTRATOR_APPARMOR_PROFILE=himmelblau-orchestrator-container"

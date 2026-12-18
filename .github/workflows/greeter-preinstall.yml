@@ -1,0 +1,78 @@
+name: Greeter package pre-install
+on:
+  pull_request:
+    paths:
+      - 'src/qr-greeter/**'
+      - 'platform/rpm/greeter-prereq/**'
+      - 'scripts/build_greeter_browser_prereq.py'
+      - 'scripts/gen_dockerfiles.py'
+      - 'scripts/gen_rpm_spec.py'
+      - '.github/scripts/*packages.py'
+      - 'tests/greeter-browser-packages/**'
+      - '.github/workflows/greeter-preinstall.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check package generation and artifact manifests
+        run: |
+          python3 -m unittest discover -s tests/greeter-browser-packages -p 'test_*.py'
+          python3 scripts/test_gen_dockerfiles.py
+          python3 scripts/test_gen_dockerfiles_orchestrator.py
+          python3 .github/scripts/test_stable_packages.py
+          python3 .github/scripts/test_nightly_packages.py
+      - name: Build signed fixtures using the production package scripts
+        run: |
+          docker build -t greeter-fixtures -f tests/greeter-browser-packages/Dockerfile.fixtures .
+          mkdir -p test-fixtures
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/test-fixtures:/fixtures" greeter-fixtures python3 /src/tests/greeter-browser-packages/build-fixtures.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: greeter-signed-fixtures
+          path: test-fixtures/
+          retention-days: 3
+  packages:
+    needs: fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: rocky8, image: 'rockylinux/rockylinux:8'}
+          - {label: rocky9, image: 'rockylinux/rockylinux:9'}
+          - {label: rocky10, image: 'rockylinux/rockylinux:10'}
+          - {label: amazon2023, image: 'amazonlinux:2023'}
+          - {label: fedora43, image: 'fedora:43'}
+          - {label: fedora44, image: 'fedora:44'}
+          - {label: fedora45, image: 'fedora:45'}
+          - {label: rawhide, image: 'fedora:rawhide'}
+          - {label: tumbleweed, image: 'opensuse/tumbleweed:latest'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: greeter-signed-fixtures
+          path: test-fixtures
+      - name: Test native preference, pre-install acquisition, failures and upgrades
+        env:
+          TEST_IMAGE: ${{ matrix.image }}
+        run: |
+          docker build --build-arg TEST_IMAGE="$TEST_IMAGE" -t greeter-runner -f tests/greeter-browser-packages/Dockerfile.runner .
+          mkdir -p test-results
+          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/test-fixtures:/fixtures:ro" -v "$PWD/test-results:/results" greeter-runner
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: greeter-preinstall-${{ matrix.label }}
+          path: test-results/
+          retention-days: 7
