@@ -84,7 +84,8 @@ test: test-build-options test-daemon-postinst test-hsm-pin-init test-sso-policie
 
 .PHONY: test-build-options test-daemon-postinst test-hsm-pin-init test-sso-policies test-nss-scripts
 test-build-options: ## Run stable packaging generator regressions
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_gen_dockerfiles.py scripts/test_daemon_packaging.py scripts/test_greeter_browser_packaging.py
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_gen_dockerfiles.py scripts/test_daemon_packaging.py \
+		scripts/test_greeter_browser_packaging.py scripts/test_greeter_postinst.py
 
 test-daemon-postinst: ## Run daemon post-install regressions
 	python3 -B scripts/test_daemon_postinst.py
