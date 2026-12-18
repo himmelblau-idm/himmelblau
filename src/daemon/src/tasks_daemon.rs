@@ -36,7 +36,7 @@ use himmelblau_policies::policies::apply_intune_policy;
 use himmelblau_policies::scripts_ext::{
     restore_configuration_policies, retire_legacy_configuration_policy_schedules,
 };
-use himmelblau_unix_common::config::{split_username, HimmelblauConfig};
+use himmelblau_unix_common::config::{split_username, HimmelblauConfig, KerberosPrimaryCcache};
 use himmelblau_unix_common::constants::{DEFAULT_CONFIG_PATH, DEFAULT_KERBEROS_CONF_DIR};
 use himmelblau_unix_common::unix_proto::{HomeDirectoryInfo, TaskRequest, TaskResponse};
 use himmelblau_unix_common::user_map::UserMap;
@@ -608,7 +608,16 @@ async fn load_profile_photo(
     Ok(())
 }
 
-fn store_tgt(tgt: &KerberosCredentials, uid: uid_t, gid: uid_t) -> Result<(), String> {
+/// Store a Kerberos TGT in the user's `KEYRING:persistent:<uid>` collection.
+///
+/// When `make_primary` is set, the cache holding this TGT is made the primary
+/// (default) cache of the collection afterwards, like MIT `kswitch` does.
+fn store_tgt(
+    tgt: &KerberosCredentials,
+    uid: uid_t,
+    gid: uid_t,
+    make_primary: bool,
+) -> Result<(), String> {
     // Usually default_ccache_name in /etc/krb5.conf contains a %{uid} substitution,
     // which will be '0' (root) for the tasks daemon because it runs as root. Force
     // the ccache name.
@@ -656,15 +665,36 @@ fn store_tgt(tgt: &KerberosCredentials, uid: uid_t, gid: uid_t) -> Result<(), St
                             format!("Failed to store credentials in credential cache: {:?}", e)
                         })
                     })
-            }),
-            libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => cc
-                .init(tgt.name(), None)
-                .map_err(|e| format!("Failed to init credential cache: {:?}", e))
-                .and_then(|_| {
-                    cc.store(tgt).map_err(|e| {
-                        format!("Failed to store credentials in credential cache: {:?}", e)
+                    .map(|_| {
+                        if make_primary {
+                            debug!("Switching primary credential cache to the stored ticket");
+                            let mut collection = collection;
+                            // The ticket is already stored at this point, so failing to
+                            // make it the primary cache does not fail the whole store.
+                            if let Err(e) = collection.switch(&*cc) {
+                                warn!(
+                                    ?e,
+                                    "Ticket stored, but switching the primary credential cache failed"
+                                );
+                            }
+                        }
                     })
-                }),
+            }),
+            libkrimes::ccache::ResolvedCredentialCache::Subsidiary(mut cc) => {
+                if make_primary {
+                    warn!(
+                        ?ccname,
+                        "kerberos_primary_ccache cannot be applied: the credential cache name resolves to a single cache, not a collection"
+                    );
+                }
+                cc.init(tgt.name(), None)
+                    .map_err(|e| format!("Failed to init credential cache: {:?}", e))
+                    .and_then(|_| {
+                        cc.store(tgt).map_err(|e| {
+                            format!("Failed to store credentials in credential cache: {:?}", e)
+                        })
+                    })
+            }
         });
 
     drop(guard);
@@ -839,14 +869,22 @@ async fn handle_tasks(stream: UnixStream, cfg: &HimmelblauConfig) {
             Some(Ok(TaskRequest::KerberosTGTs(uid, gid, tgt_cloud, tgt_ad))) => {
                 debug!("Received task -> KerberosTGTs({}, {}, ...)", uid, gid);
 
+                // The primary cache pointer is persisted in the user's keyring, and
+                // init()/store() do not change it. Enforce the configured choice
+                // explicitly on every authentication (so unlock and renewal are
+                // covered too), in both directions: the cloud TGT is switched to
+                // primary in "cloud" mode, the AD TGT in "ad" mode. The cloud TGT is
+                // stored first, so the AD store cannot take the primary back.
+                let ad_primary = cfg.get_kerberos_primary_ccache() == KerberosPrimaryCcache::Ad;
+
                 let cloud_ret = if let Some(tgt_cloud) = tgt_cloud {
-                    store_tgt(tgt_cloud.as_ref(), uid, gid)
+                    store_tgt(tgt_cloud.as_ref(), uid, gid, !ad_primary)
                 } else {
                     Ok(())
                 };
 
                 let ad_ret = if let Some(tgt_ad) = tgt_ad {
-                    store_tgt(tgt_ad.as_ref(), uid, gid)
+                    store_tgt(tgt_ad.as_ref(), uid, gid, ad_primary)
                 } else {
                     Ok(())
                 };
