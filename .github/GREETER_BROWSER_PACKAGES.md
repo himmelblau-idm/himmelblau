@@ -107,13 +107,12 @@ idempotence, indexing readiness, artifact identity/checksum validation, and
 signature verification before import.
 
 These checks establish native package-manager behavior and the local collector
-path. They do not substitute for a live Cloudsmith staging test. That test must
-confirm index mapping, proxy delivery, RPM re-signing, and upgrades of an existing
-client using only its current repository configuration/key. Repository-admin
-access was unavailable during local validation. ARM browser execution and a
-graphical GDM login were not tested. Live collection on every supported RPM
-release still needs validation; a fixture is not evidence that a mirror or its
-full real dependency set was reachable.
+path. Live Cloudsmith testing is deferred by maintainer choice. Index mapping,
+proxy delivery, RPM re-signing, and an existing client's upgrade through the live
+service have not been exercised. Repository-admin access was unavailable during
+local validation. ARM browser execution and a graphical GDM login were not
+tested. Live collection on every supported RPM release was not verified; a
+fixture is not evidence that a mirror or its full real dependency set was reachable.
 
 To reproduce, build DEB fixtures with `build-deb.py` in an empty evidence
 directory using `dpkg-deb`, `apt-ftparchive`, and GnuPG, then mount that directory
