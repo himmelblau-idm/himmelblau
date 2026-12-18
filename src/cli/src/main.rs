@@ -161,6 +161,37 @@ struct Token {
     response: BrokerTokenResponse,
 }
 
+// Preserve existing PAM actions when upgrading authentication rules to stop on PAM_ABORT.
+fn auth_abort_control(existing_line: &str) -> Option<String> {
+    if existing_line.split_whitespace().next()? != "auth" {
+        return None;
+    }
+    let control = existing_line.split_whitespace().nth(1)?;
+    if control.starts_with('[') {
+        let start = existing_line.find('[')?;
+        let end = existing_line[start..].find(']')? + start;
+        let mut actions: Vec<&str> = existing_line[start + 1..end]
+            .split_whitespace()
+            .filter(|action| !action.starts_with("abort="))
+            .collect();
+        actions.push("abort=die");
+        return Some(format!(
+            "{}[{}]{}",
+            &existing_line[..start],
+            actions.join(" "),
+            &existing_line[end + 1..]
+        ));
+    }
+    let expanded = match control {
+        "required" => "success=ok new_authtok_reqd=ok ignore=ignore default=bad",
+        "requisite" => "success=ok new_authtok_reqd=ok ignore=ignore default=die",
+        "sufficient" => "success=done new_authtok_reqd=done default=ignore",
+        "optional" => "success=ok new_authtok_reqd=ok default=ignore",
+        _ => return None,
+    };
+    Some(existing_line.replacen(control, &format!("[{} abort=die]", expanded), 1))
+}
+
 fn preserve_numeric_account_success(existing_line: &str) -> Option<String> {
     let control_start = existing_line.find('[')?;
     let control_end = existing_line[control_start..].find(']')? + control_start;
@@ -217,7 +248,8 @@ fn insert_module_line(
             return Ok(());
         }
 
-        let updated_line = preserve_numeric_account_success(&lines[existing_index])
+        let updated_line = auth_abort_control(&lines[existing_index])
+            .or_else(|| preserve_numeric_account_success(&lines[existing_index]))
             .unwrap_or_else(|| module_line.to_string());
         if updated_line == lines[existing_index] {
             debug!("{} already contains pam_himmelblau; skipping", pam_file);
@@ -590,7 +622,7 @@ fn configure_pam_in(
         None,
         // pam_himmelblau should always come first on the auth stack
         Some(&|_: &str| true),
-        false,
+        true,
         dry_run,
     )?;
 
@@ -628,15 +660,16 @@ fn configure_pam_in(
 }
 
 // The current line for each stage, then the exact lines earlier releases wrote.
-const AUTH_LINE: &str = "auth\tsufficient\tpam_himmelblau.so ignore_unknown_user set_authtok";
+const AUTH_LINE: &str = "auth\t[success=done new_authtok_reqd=done abort=die default=ignore]\tpam_himmelblau.so ignore_unknown_user set_authtok";
 const ACCOUNT_LINE: &str =
     "account\t[success=ok auth_err=die default=ignore]\tpam_himmelblau.so ignore_unknown_user";
 const SESSION_LINE: &str = "session\toptional\tpam_himmelblau.so";
 const PASSWORD_LINE: &str =
     "password\tsufficient\tpam_himmelblau.so ignore_unknown_user set_authtok";
-const AUTH_LINES: [&str; 2] = [
+const AUTH_LINES: [&str; 3] = [
     AUTH_LINE,
     "auth\tsufficient\tpam_himmelblau.so ignore_unknown_user",
+    "auth\tsufficient\tpam_himmelblau.so ignore_unknown_user set_authtok",
 ];
 const ACCOUNT_LINES: [&str; 3] = [
     ACCOUNT_LINE,
@@ -2805,10 +2838,11 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical, configure_pam_in, detect_pam_files, included_pam_files, insert_module_line,
-        preserve_numeric_account_success, reachable_pam_files, read_client_secret_from_stdin,
-        validate_client_secret, PamFiles, ACCOUNT_LINE, ACCOUNT_LINES, AUTH_LINE, AUTH_LINES,
-        PASSWORD_LINE, PASSWORD_LINES, SESSION_LINE, TRY_UNSEAL_LINES,
+        auth_abort_control, canonical, configure_pam_in, detect_pam_files, included_pam_files,
+        insert_module_line, preserve_numeric_account_success, reachable_pam_files,
+        read_client_secret_from_stdin, validate_client_secret, PamFiles, ACCOUNT_LINE,
+        ACCOUNT_LINES, AUTH_LINE, AUTH_LINES, PASSWORD_LINE, PASSWORD_LINES, SESSION_LINE,
+        TRY_UNSEAL_LINES,
     };
     use super::{
         ConfidentialClientCertProfile, ConfidentialClientSecretInfo, CredOpt, HimmelblauUnixOpt,
@@ -3728,6 +3762,44 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("system-login"))?, system_login);
         fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn auth_abort_control_preserves_existing_actions() {
+        assert_eq!(
+            auth_abort_control("auth [success=2 default=ignore] pam_himmelblau.so").unwrap(),
+            "auth [success=2 default=ignore abort=die] pam_himmelblau.so"
+        );
+        for control in ["required", "requisite", "sufficient", "optional"] {
+            let line = format!("auth {} pam_himmelblau.so", control);
+            let updated = auth_abort_control(&line).unwrap();
+            assert!(updated.contains("abort=die"));
+            assert_eq!(auth_abort_control(&updated).unwrap(), updated);
+        }
+        assert!(auth_abort_control("account sufficient pam_himmelblau.so").is_none());
+    }
+
+    #[test]
+    fn auth_abort_upgrade_rewrites_existing_rule_once() -> anyhow::Result<()> {
+        let path = temp_pam_file(
+            "upgrade-auth",
+            "auth [success=2 default=ignore] pam_himmelblau.so ignore_unknown_user set_authtok\nauth required pam_unix.so\n",
+        )?;
+        for _ in 0..2 {
+            insert_module_line(
+                path.to_str().unwrap_or_default(),
+                "auth [success=done new_authtok_reqd=done abort=die default=ignore] pam_himmelblau.so ignore_unknown_user set_authtok",
+                None,
+                None,
+                true,
+                false,
+            )?;
+        }
+        assert_eq!(
+            read_to_string(&path)?,
+            "auth [success=2 default=ignore abort=die] pam_himmelblau.so ignore_unknown_user set_authtok\nauth required pam_unix.so\n"
+        );
+        remove_temp_file(&path)
     }
 
     const DONATIONS_URL: &str = "https://himmelblau-idm.org/donations/";
