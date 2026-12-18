@@ -7,12 +7,12 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "src/qr-greeter/scripts/postinst"
-SYSUSERS = "systemd-sysusers /usr/lib/sysusers.d/himmelblau-greeter.conf"
+SYSUSERS = "systemd-sysusers --root=/ /usr/lib/sysusers.d/himmelblau-greeter.conf"
 ENABLE = "enable himmelblau-greeter-browser.socket"
 
 
 class GreeterPostinstTests(unittest.TestCase):
-    def run_postinst(self, action, sysusers_status=0):
+    def run_postinst(self, action, sysusers_status=0, group_status=0):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             calls = root / "calls"
@@ -25,6 +25,7 @@ class GreeterPostinstTests(unittest.TestCase):
 
             if sysusers_status is not None:
                 helper("systemd-sysusers", f'echo "systemd-sysusers $*" >> calls\nexit {sysusers_status}')
+            helper("grep", f'exit {group_status}')
             helper("deb-systemd-helper", 'echo "$*" >> calls')
             helper("systemctl", 'echo "$*" >> calls')
 
@@ -46,6 +47,14 @@ class GreeterPostinstTests(unittest.TestCase):
                     result, calls = self.run_postinst(action, status)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(calls, [] if status is None else [SYSUSERS])
+
+    def test_success_without_group_stops_setup(self):
+        for action in ("configure", "1", "2"):
+            with self.subTest(action=action):
+                result, calls = self.run_postinst(action, group_status=1)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [SYSUSERS])
+                self.assertIn("Failed to provision", result.stderr)
 
     def test_dpkg_recovery_skips_setup(self):
         for action in ("abort-upgrade", "abort-remove", "abort-deconfigure"):
