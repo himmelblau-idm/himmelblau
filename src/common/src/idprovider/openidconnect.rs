@@ -80,6 +80,7 @@ use openidconnect::{
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::net::UnixStream;
@@ -890,14 +891,15 @@ fn orchestrator_inputs_from_pam_request(
 mod tests {
     use super::{
         auth_request_from_orchestrator_inputs, mfa_from_oidc_device, oidc_cache_refresh_token,
-        oidc_hello_refresh_token_candidates, oidc_refresh_failure_state,
-        oidc_refresh_token_rejected, oidc_should_prompt_hello_setup,
+        oidc_hello_refresh_failure, oidc_hello_refresh_token_candidates,
+        oidc_refresh_failure_is_offline, oidc_refresh_failure_state, oidc_refresh_retry_due,
+        oidc_refresh_token_rejected, oidc_refresh_token_response, oidc_should_prompt_hello_setup,
         orchestrator_inputs_from_pam_request, parse_device_authorization_response,
         parse_oidc_mfa_extra_data, resolve_device_authorization_endpoint,
         ropc_is_invalid_credentials, serialize_oidc_mfa_extra_data,
         validated_password_cache_action, DeviceAuthorizationUrl, DeviceEndpointProviderMetadata,
-        OidcMfaExtraData, OidcTokenResponse, OidcUserInfoClaims, OrchestratorFlowState,
-        OrchestratorInputType, OrchestratorRequiredInput,
+        OidcHelloRefreshFailure, OidcMfaExtraData, OidcTokenResponse, OidcUserInfoClaims,
+        OrchestratorFlowState, OrchestratorInputType, OrchestratorRequiredInput,
     };
     use crate::idprovider::common::oidc_account_id_from_userinfo;
     use crate::idprovider::common::{RefreshCache, RefreshCacheEntry};
@@ -1062,6 +1064,111 @@ mod tests {
         assert!(!oidc_refresh_token_rejected(&MsalError::RequestFailed(
             "offline".to_string()
         )));
+    }
+
+    #[test]
+    fn oidc_hello_refresh_failure_keeps_key_unless_rejected() {
+        let error_response = |status: u16, body: &str| {
+            oidc_refresh_token_response(
+                reqwest::StatusCode::from_u16(status).unwrap(),
+                body.as_bytes(),
+            )
+            .unwrap_err()
+        };
+
+        assert_eq!(
+            oidc_hello_refresh_failure(&error_response(
+                401,
+                r#"{"error":"invalid_client","error_description":"client disabled"}"#
+            )),
+            OidcHelloRefreshFailure::Unavailable
+        );
+        // Only an explicit rejection of the refresh token deletes the Hello key.
+        // RFC 6749 uses 400; some IdPs answer 401 or 403.
+        for status in [400, 401, 403] {
+            assert_eq!(
+                oidc_hello_refresh_failure(&error_response(
+                    status,
+                    r#"{"error":"invalid_grant","error_description":"Token is not active"}"#
+                )),
+                OidcHelloRefreshFailure::Rejected,
+                "{status}"
+            );
+        }
+
+        // Server errors, rate limits, other errors and unexpected responses
+        // keep the key, without authorizing an offline login (#2130). A
+        // server error or a 429 does so even when its body claims
+        // `invalid_grant`.
+        for error in [
+            error_response(
+                503,
+                r#"{"error":"server_error","error_description":"try later"}"#,
+            ),
+            error_response(
+                500,
+                r#"{"error":"invalid_grant","error_description":"upstream failure"}"#,
+            ),
+            error_response(
+                400,
+                r#"{"error":"invalid_request","error_description":"missing parameter"}"#,
+            ),
+            error_response(
+                429,
+                r#"{"error":"invalid_grant","error_description":"rate limited"}"#,
+            ),
+            error_response(502, "<html><body>502 Bad Gateway</body></html>"),
+            oidc_refresh_token_response(reqwest::StatusCode::OK, b"{\"access_token\":")
+                .unwrap_err(),
+        ] {
+            assert_eq!(
+                oidc_hello_refresh_failure(&error),
+                OidcHelloRefreshFailure::Unavailable,
+                "{error:?}"
+            );
+        }
+
+        // A server error never counts as a rejection elsewhere either: the
+        // background refresh keeps the cached token.
+        assert!(matches!(
+            oidc_refresh_failure_state(&error_response(
+                502,
+                r#"{"error":"invalid_grant","error_description":"upstream failure"}"#
+            )),
+            UserTokenState::UseCached
+        ));
+
+        // The background refresh keeps the cached user on a server error, but
+        // only an unreachable endpoint takes the provider offline.
+        assert!(!oidc_refresh_failure_is_offline(&error_response(
+            502,
+            r#"{"error":"invalid_grant","error_description":"upstream failure"}"#
+        )));
+        assert!(!oidc_refresh_failure_is_offline(&error_response(
+            503,
+            "<html><body>503 Service Unavailable</body></html>"
+        )));
+        assert!(oidc_refresh_failure_is_offline(&MsalError::RequestFailed(
+            "error sending request for url (https://idp.example.com/token)".to_string()
+        )));
+
+        // Only a positively identified network outage permits offline auth.
+        assert_eq!(
+            oidc_hello_refresh_failure(&MsalError::RequestFailed(
+                "error sending request for url (https://idp.example.com/token)".to_string()
+            )),
+            OidcHelloRefreshFailure::Offline
+        );
+    }
+
+    #[test]
+    fn oidc_refresh_retry_waits_for_the_deadline() {
+        let now = std::time::SystemTime::now();
+        let later = now + std::time::Duration::from_secs(15);
+        assert!(oidc_refresh_retry_due(None, now));
+        assert!(!oidc_refresh_retry_due(Some(later), now));
+        assert!(oidc_refresh_retry_due(Some(later), later));
+        assert!(oidc_refresh_retry_due(Some(now), later));
     }
 
     #[test]
@@ -2007,6 +2114,89 @@ fn oidc_refresh_token_rejected(error: &MsalError) -> bool {
     matches!(error, MsalError::AcquireTokenFailed(response) if response.error == "invalid_grant")
 }
 
+/// The OAuth `error` code of a rejected token request, if there is one. A
+/// code such as `invalid_client` points at the client configuration rather
+/// than at an outage, so it goes into the log on its own.
+fn oidc_error_code(error: &MsalError) -> Option<&str> {
+    match error {
+        MsalError::AcquireTokenFailed(response) => Some(response.error.as_str()),
+        _ => None,
+    }
+}
+
+fn oidc_refresh_token_response(
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+) -> Result<OidcTokenResponse, MsalError> {
+    if status.is_success() {
+        serde_json::from_slice::<OidcTokenResponse>(bytes).map_err(|e| {
+            MsalError::GeneralFailure(format!("Failed to parse refresh token response: {e}"))
+        })
+    } else {
+        let err: ErrorResponse = serde_json::from_slice(bytes).map_err(|e| {
+            error!(
+                ?e,
+                status = ?status,
+                body = %String::from_utf8_lossy(bytes),
+                "Unexpected refresh token response"
+            );
+            MsalError::GeneralFailure(format!("Failed to parse refresh token error response: {e}"))
+        })?;
+
+        error!(
+            error = %err.error,
+            desc = %err.error_description,
+            status = ?status,
+            "Refresh token grant failed"
+        );
+        // An authoritative rejection of the grant (such as `invalid_grant`)
+        // is a 400 response (RFC 6749, section 5.2); some IdPs answer 401 or
+        // 403 instead. Any other status, such as a server error or a 429, is
+        // never one, whatever its body says, so it must not reach the callers
+        // that delete the refresh token.
+        if !matches!(status.as_u16(), 400 | 401 | 403) {
+            return Err(MsalError::GeneralFailure(format!(
+                "Refresh token grant failed with {status}: {}",
+                err.error
+            )));
+        }
+        Err(MsalError::AcquireTokenFailed(err))
+    }
+}
+
+/// How an online Hello PIN authentication handles a failed refresh token
+/// exchange.
+#[derive(Debug, PartialEq, Eq)]
+enum OidcHelloRefreshFailure {
+    /// The token endpoint could not be reached: fall back to offline auth.
+    Offline,
+    /// The IdP rejected the refresh token: delete it and the Hello key.
+    Rejected,
+    /// Anything else (a server error, an unparsable response): keep the
+    /// refresh token and the Hello key, but deny the authentication.
+    Unavailable,
+}
+
+fn oidc_hello_refresh_failure(error: &MsalError) -> OidcHelloRefreshFailure {
+    match error {
+        MsalError::RequestFailed(_) => OidcHelloRefreshFailure::Offline,
+        e if oidc_refresh_token_rejected(e) => OidcHelloRefreshFailure::Rejected,
+        _ => OidcHelloRefreshFailure::Unavailable,
+    }
+}
+
+/// Only a failure to reach the token endpoint takes the provider offline. Any
+/// HTTP response, even a server error, shows that the IdP is reachable, so it
+/// must not open the offline authentication path (#2130).
+fn oidc_refresh_failure_is_offline(error: &MsalError) -> bool {
+    matches!(error, MsalError::RequestFailed(_))
+}
+
+/// Whether the background refresh may exchange the refresh token again.
+fn oidc_refresh_retry_due(retry_after: Option<SystemTime>, now: SystemTime) -> bool {
+    retry_after.is_none_or(|deadline| now >= deadline)
+}
+
 fn oidc_refresh_failure_state(error: &MsalError) -> UserTokenState {
     if oidc_refresh_token_rejected(error) {
         UserTokenState::NotFound
@@ -2576,33 +2766,7 @@ impl OidcApplication {
                 ))
             })?;
 
-            if status.is_success() {
-                serde_json::from_slice::<OidcTokenResponse>(&bytes).map_err(|e| {
-                    MsalError::GeneralFailure(format!(
-                        "Failed to parse refresh token response: {e}"
-                    ))
-                })
-            } else {
-                let err: ErrorResponse = serde_json::from_slice(&bytes).map_err(|e| {
-                    error!(
-                        ?e,
-                        status = ?status,
-                        body = %String::from_utf8_lossy(&bytes),
-                        "Unexpected refresh token response"
-                    );
-                    MsalError::GeneralFailure(format!(
-                        "Failed to parse refresh token error response: {e}"
-                    ))
-                })?;
-
-                error!(
-                    error = %err.error,
-                    desc = %err.error_description,
-                    status = ?status,
-                    "Refresh token grant failed"
-                );
-                Err(MsalError::AcquireTokenFailed(err))
-            }
+            oidc_refresh_token_response(status, &bytes)
         } else {
             Err(MsalError::RequestFailed(
                 "OIDC client not initialized".to_string(),
@@ -2659,6 +2823,11 @@ pub struct OidcProvider {
     config: Arc<Mutex<HimmelblauConfig>>,
     idmap: Arc<Mutex<Idmap>>,
     pub(crate) state: Arc<Mutex<CacheState>>,
+    /// After a refresh token exchange for an account failed with an HTTP
+    /// answer, the background refresh waits until this time before it
+    /// exchanges that account's token again. Unlike `state`, it never enables
+    /// offline authentication.
+    refresh_retry_after: Arc<Mutex<HashMap<String, SystemTime>>>,
     client: OidcApplication,
     pub(crate) refresh_cache: Arc<RefreshCache>,
     pub(crate) bad_pin_counter: Arc<BadPinCounter>,
@@ -2676,11 +2845,37 @@ impl OidcProvider {
             config: cfg.clone(),
             idmap: idmap.clone(),
             state: Arc::new(Mutex::new(CacheState::OfflineNextCheck(SystemTime::now()))),
+            refresh_retry_after: Arc::new(Mutex::new(HashMap::new())),
             client: OidcApplication::new(),
             refresh_cache: Arc::new(RefreshCache::new()),
             bad_pin_counter: Arc::new(BadPinCounter::new()),
             domain: domain.to_string(),
         })
+    }
+
+    /// Suspend background refreshes for `account_id` after an HTTP failure.
+    async fn back_off_refresh(&self, account_id: &str) {
+        let now = SystemTime::now();
+        let mut retry_after = self.refresh_retry_after.lock().await;
+        retry_after.retain(|_, deadline| *deadline > now);
+        retry_after.insert(account_id.to_lowercase(), now + OFFLINE_NEXT_CHECK);
+    }
+
+    async fn clear_refresh_backoff(&self, account_id: &str) {
+        self.refresh_retry_after
+            .lock()
+            .await
+            .remove(&account_id.to_lowercase());
+    }
+
+    async fn refresh_retry_due(&self, account_id: &str) -> bool {
+        let retry_after = self
+            .refresh_retry_after
+            .lock()
+            .await
+            .get(&account_id.to_lowercase())
+            .copied();
+        oidc_refresh_retry_due(retry_after, SystemTime::now())
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -3126,6 +3321,13 @@ impl IdProvider for OidcProvider {
         // user before their first authentication, but replacing a cached token
         // with it would discard the group claims used by pam_allow_groups.
         if token.is_some() {
+            if !self.refresh_retry_due(account_id).await {
+                debug!(
+                    "OIDC refresh for '{}' failed recently; retaining cached claims",
+                    account_id
+                );
+                return Ok(UserTokenState::UseCached);
+            }
             let refresh_token = match self.refresh_cache.refresh_token(account_id).await {
                 Ok(RefreshCacheEntry::RefreshToken(refresh_token)) => refresh_token,
                 Ok(RefreshCacheEntry::Prt(_)) => {
@@ -3150,7 +3352,14 @@ impl IdProvider for OidcProvider {
                 .acquire_token_by_refresh_token(&refresh_token, vec![])
                 .await
             {
-                Ok(refreshed) => refreshed,
+                Ok(refreshed) => {
+                    self.clear_refresh_backoff(account_id).await;
+                    // An IdP that rotates refresh tokens has revoked the old
+                    // one now. Keep the new one even if rebuilding the user
+                    // below fails, or the next exchange is rejected.
+                    oidc_cache_refresh_token(&self.refresh_cache, account_id, &refreshed).await;
+                    refreshed
+                }
                 Err(e) => {
                     let state = oidc_refresh_failure_state(&e);
                     if matches!(&state, UserTokenState::UseCached) {
@@ -3171,10 +3380,18 @@ impl IdProvider for OidcProvider {
                                 );
                             }
                         }
-                        let mut cache_state = self.state.lock().await;
-                        *cache_state =
-                            CacheState::OfflineNextCheck(SystemTime::now() + OFFLINE_NEXT_CHECK);
+                        if oidc_refresh_failure_is_offline(&e) {
+                            let mut cache_state = self.state.lock().await;
+                            *cache_state = CacheState::OfflineNextCheck(
+                                SystemTime::now() + OFFLINE_NEXT_CHECK,
+                            );
+                        } else {
+                            // The IdP answered, so stay online, but do not
+                            // repeat the exchange on every lookup.
+                            self.back_off_refresh(account_id).await;
+                        }
                     } else {
+                        self.clear_refresh_backoff(account_id).await;
                         error!(
                             ?e,
                             "OIDC refresh token was rejected for '{}'; invalidating cached user",
@@ -3193,6 +3410,7 @@ impl IdProvider for OidcProvider {
                         "Refreshed OIDC identity did not match cached user '{}'; invalidating cached user",
                         account_id
                     );
+                    self.refresh_cache.remove_refresh_token(account_id).await;
                     Ok(UserTokenState::NotFound)
                 }
                 Ok(AuthResult::Next(_)) => {
@@ -3200,6 +3418,7 @@ impl IdProvider for OidcProvider {
                         "Unexpected continuation while refreshing cached OIDC user '{}'; retaining cached claims",
                         account_id
                     );
+                    self.back_off_refresh(account_id).await;
                     Ok(UserTokenState::UseCached)
                 }
                 Err(e) => {
@@ -3208,6 +3427,9 @@ impl IdProvider for OidcProvider {
                         "Failed to rebuild cached OIDC user '{}' from authenticated claims",
                         account_id
                     );
+                    // For example userinfo answered with a server error: do
+                    // not repeat the exchange on every lookup.
+                    self.back_off_refresh(account_id).await;
                     Ok(UserTokenState::UseCached)
                 }
             };
@@ -3408,7 +3630,7 @@ impl IdProvider for OidcProvider {
             hello_totp_enabled && (is_remote_service || !console_password_only);
 
         macro_rules! auth_and_validate_hello_key {
-            ($hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr) => {{
+            ($hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr, $new_key:expr) => {{
                 // CRITICAL: Validate that we can load the key, otherwise the offline
                 // fallback will allow the user to authenticate with a bad PIN here.
                 let pin = match PinValue::new(&$cred) {
@@ -3522,6 +3744,7 @@ impl IdProvider for OidcProvider {
                         Ok(token) => {
                             // The next PIN login presents the in-memory token first.
                             oidc_cache_refresh_token(&self.refresh_cache, account_id, &token).await;
+                            self.clear_refresh_backoff(account_id).await;
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                             token
                         },
@@ -3563,9 +3786,35 @@ impl IdProvider for OidcProvider {
                                 ));
                             }
                         }
+                        // A server error or an unexpected response does not prove the
+                        // refresh token is invalid, nor that the network is down. Keep
+                        // the credentials, but do not authorize an offline login.
+                        Err(e) if oidc_hello_refresh_failure(&e)
+                            == OidcHelloRefreshFailure::Unavailable =>
+                        {
+                            if $new_key {
+                                // PIN setup provisions the key before this exchange
+                                // and seals the refresh token only after it. Without
+                                // the sealed token the new key cannot unlock once
+                                // the in-memory token is gone, so roll it back and
+                                // let the next sign-in enroll again.
+                                error!(?e, error_code = ?oidc_error_code(&e), "Failed to exchange refresh token for access token; removing the new Hello key");
+                                let hello_key_tag = self.fetch_hello_key_tag(account_id, false);
+                                if let Err(e) = keystore.delete_tagged_hsm_key(&hello_key_tag) {
+                                    error!("Failed to delete hello key: {:?}", e);
+                                }
+                            } else {
+                                error!(?e, error_code = ?oidc_error_code(&e), "Failed to exchange refresh token for access token; keeping the Hello key");
+                            }
+                            return Ok((
+                                AuthResult::Denied(tr("Authentication service is temporarily unavailable. Please try again shortly.")),
+                                AuthCacheAction::None,
+                            ));
+                        }
                         Err(e) => {
+                            self.clear_refresh_backoff(account_id).await;
                             error!("Failed to exchange refresh token for access token: {:?}", e);
-                            // Access token request for this refresh token failed. Delete the
+                            // The IdP rejected this refresh token. Delete the
                             // refresh token and hello key, then demand a new auth.
                             keystore
                                 .delete_tagged_hsm_key(&hello_refresh_token_tag)
@@ -3762,7 +4011,9 @@ impl IdProvider for OidcProvider {
                         IdpError::Tpm
                     })?;
 
-                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp)
+                // A failed exchange other than a network outage must not leave
+                // this new key without its sealed refresh token.
+                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp, true)
             }
             (
                 AuthCredHandler::PasswordFirst { gdm_browser, .. },
@@ -3830,7 +4081,7 @@ impl IdProvider for OidcProvider {
                             error!("Online authentication failed. Hello key missing.");
                         })?;
 
-                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp)
+                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp, false)
             }
             (
                 AuthCredHandler::MFA {
