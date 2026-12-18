@@ -23,11 +23,33 @@ in
         
         In most cases, this will be the primary domain of your Azure Entra ID tenant. If your organization uses multiple verified domains or aliases, choose the one that your users actually use to sign in.
         
-        Only a single Entra ID domain is supported. If several domains are listed (comma-separated, or through additional domain sections), only the first one is used and the others are ignored. If
-        **oidc_issuer_url**
-        is set, this option is ignored.
+        To authenticate against multiple Microsoft Entra ID tenants, add a section named
+        for each tenant's primary domain. Domain-specific settings override the
+        corresponding global settings where supported. For example:
         
-        If not specified, the domain is extracted from the UPN of the first user to authenticate and looked up in Entra ID.
+        [global]
+        domain = example.com
+        
+        [example.com]
+        idmap_range = 5000000-5999999
+        
+        [example.org]
+        idmap_range = 6000000-6999999
+        Each tenant MUST have a separate, non-overlapping
+        **idmap_range**
+        to prevent conflicts in user and group ID mappings. Configure only one primary
+        domain per tenant; other verified sign-in domains for the same tenant are aliases,
+        not separate tenants. Use full user principal names when signing in to an
+        additional tenant. Short-name mapping uses the first configured Entra domain.
+        
+        Multiple-tenant support is limited to Microsoft Entra ID. Only one OIDC provider
+        is supported, and combining Entra tenants with an OIDC provider is not supported.
+        If
+        **oidc_issuer_url**
+        is set, Entra domain configuration is ignored.
+        
+        Configure this option or at least one domain-specific section for Entra
+        authentication. Without either, no Entra provider can be initialized.
       '';
       example = [ "example.com" ];
     };
