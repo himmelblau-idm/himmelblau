@@ -243,12 +243,15 @@ class SmokeTests(unittest.TestCase):
         import re
         workflow = (smoke.ROOT / '.github/workflows/package-smoke.yml').read_text()
         triggers = workflow.split('permissions:', 1)[0]
-        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch'])
+        self.assertEqual(re.findall(r'^  (\w+):$', triggers, re.M), ['pull_request', 'workflow_dispatch', 'schedule'])
         self.assertEqual(re.findall(r'branches: \[(.+)\]', triggers), ['main, stable-2.x, stable-3.x, stable-4.x'])
         self.assertIn('target: [ubuntu26.04, fedora44]', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('persist-credentials: false', workflow)
-        self.assertNotIn('secrets.', workflow)
+        self.assertNotIn('pull_request_target', workflow)
+        self.assertNotIn('secrets.', workflow.split('  upgrade:', 1)[0])
+        self.assertIn('github.event.pull_request.head.repo.full_name == github.repository', workflow)
+        self.assertIn('secrets.CLOUDSMITH_ENTITLEMENT_TOKEN', workflow)
         self.assertEqual(set(smoke.TARGETS), {'ubuntu26.04', 'fedora44'})
         self.assertEqual(workflow.count('package_smoke.py build '), 1)
         self.assertIn("build '${{ matrix.target }}' --authentication", workflow)
@@ -270,8 +273,11 @@ class SmokeTests(unittest.TestCase):
         self.assertLess(cleanup, suite)
         self.assertIn('--builder "$SMOKE_BUILDER"', workflow)
         self.assertIn('SMOKE_BUILDER: ${{ steps.buildx.outputs.name }}', workflow)
+        cache_steps = '\n'.join(
+            step for step in workflow.split('\n      - ') if 'uses: actions/cache/' in step
+        )
         for path in ('target/debian', 'target/generate-rpm', 'smoke-artifacts', 'smoke-diagnostics'):
-            self.assertNotRegex(workflow, rf'(?m)^\s+{re.escape(path)}/?\s*$')
+            self.assertNotRegex(cache_steps, rf'(?m)^\s+{re.escape(path)}/?\s*$')
         release = workflow.split('name: Restore smoke release compilation', 1)[1].split('name: Build candidate packages', 1)[0]
         self.assertIn('target/release', release)
         self.assertIn('target/blaud/release', release)
@@ -601,6 +607,3 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-
