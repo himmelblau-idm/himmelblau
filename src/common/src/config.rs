@@ -96,6 +96,22 @@ impl From<JoinType> for u32 {
     }
 }
 
+/// True when `account_id` has an entry in /etc/passwd. Reads the file, not NSS.
+pub fn is_local_account(account_id: &str) -> bool {
+    is_local_account_in(account_id, "/etc/passwd")
+}
+
+fn is_local_account_in(account_id: &str, passwd_path: &str) -> bool {
+    let mut contents = vec![];
+    if let Ok(mut file) = File::open(passwd_path) {
+        let _ = file.read_to_end(&mut contents);
+    }
+    parse_etc_passwd(contents.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .any(|u| u.name == account_id)
+}
+
 pub fn split_username(username: &str) -> Option<(&str, &str)> {
     let tup: Vec<&str> = username.split('@').collect();
     if tup.len() == 2 {
@@ -959,18 +975,7 @@ impl HimmelblauConfig {
             return None;
         }
 
-        // Make sure this account_id isn't a local user
-        let mut contents = vec![];
-        if let Ok(mut file) = File::open(passwd_path) {
-            let _ = file.read_to_end(&mut contents);
-        }
-        let local_users = parse_etc_passwd(contents.as_slice()).unwrap_or_default();
-        if local_users
-            .into_iter()
-            .map(|u| u.name.to_string())
-            .collect::<Vec<String>>()
-            .contains(&account_id.to_string())
-        {
+        if is_local_account_in(account_id, passwd_path) {
             return Some(account_id.to_string());
         }
 
@@ -2482,6 +2487,18 @@ mod tests {
             config.map_name_to_upn_impl("localuser", &passwd),
             Some("localuser".to_string())
         );
+    }
+
+    #[test]
+    fn test_is_local_account_reads_only_passwd_names() {
+        let passwd = create_temp_passwd(&format!(
+            "{}recovery:x:1001:1001::/home/recovery:/bin/bash\n",
+            PASSWD_MINIMAL
+        ));
+        assert!(is_local_account_in("recovery", &passwd));
+        assert!(!is_local_account_in("recover", &passwd));
+        assert!(!is_local_account_in("recovery@example.com", &passwd));
+        assert!(!is_local_account_in("recovery", "/nonexistent/passwd"));
     }
 
     #[test]
