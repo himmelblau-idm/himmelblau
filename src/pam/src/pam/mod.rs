@@ -463,7 +463,7 @@ impl PamHooks for PamKanidm {
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
             None if is_local_account(&account_id) => return unknown_user_code(&opts),
-            None => match cfg.map_name_to_upn(&account_id) {
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -589,7 +589,7 @@ impl PamHooks for PamKanidm {
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
             None if is_local_account(&account_id) => return unknown_user_code(&opts),
-            None => match cfg.map_name_to_upn(&account_id) {
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -729,7 +729,7 @@ impl PamHooks for PamKanidm {
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
             None if is_local_account(&account_id) => return PamResultCode::PAM_IGNORE,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -1274,7 +1274,7 @@ impl PamHooks for PamKanidm {
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
             None if is_local_account(&account_id) => return PamResultCode::PAM_IGNORE,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },

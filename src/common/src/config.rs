@@ -107,10 +107,15 @@ fn is_local_account_in(account_id: &str, passwd_path: &str) -> bool {
     }
     let name = account_id.as_bytes();
     !name.is_empty()
-        && !name.contains(&b':')
-        && contents.split(|b| *b == b'\n').any(|line| {
-            line.len() > name.len() && line.starts_with(name) && line[name.len()] == b':'
-        })
+        && contents
+            .split(|b| *b == b'\n')
+            .any(|line| passwd_line_has_name(line, name))
+}
+
+fn passwd_line_has_name(line: &[u8], name: &[u8]) -> bool {
+    let is_id = |f: &[u8]| !f.is_empty() && f.iter().all(u8::is_ascii_digit);
+    let fields: Vec<&[u8]> = line.split(|b| *b == b':').collect();
+    fields.len() == 7 && fields[0] == name && is_id(fields[2]) && is_id(fields[3])
 }
 
 pub fn split_username(username: &str) -> Option<(&str, &str)> {
@@ -968,16 +973,24 @@ impl HimmelblauConfig {
 
     /// Inner impl with an injectable passwd path for hermetic unit tests.
     fn map_name_to_upn_impl(&self, account_id: &str, passwd_path: &str) -> Option<String> {
-        let name_mapping_script = self.get_name_mapping_script();
-        let cn_name_mapping = self.get_cn_name_mapping();
-        let domain = self.get_configured_entra_domain();
-
         if account_id.trim().is_empty() {
             return None;
         }
 
         if is_local_account_in(account_id, passwd_path) {
             return Some(account_id.to_string());
+        }
+        self.map_nonlocal_name_to_upn(account_id)
+    }
+
+    /// `map_name_to_upn` for a name the caller already found absent from /etc/passwd.
+    pub fn map_nonlocal_name_to_upn(&self, account_id: &str) -> Option<String> {
+        let name_mapping_script = self.get_name_mapping_script();
+        let cn_name_mapping = self.get_cn_name_mapping();
+        let domain = self.get_configured_entra_domain();
+
+        if account_id.trim().is_empty() {
+            return None;
         }
 
         // Local-only names probed by systemd/GDM at boot; never directory users.
@@ -2508,10 +2521,13 @@ mod tests {
     fn test_is_local_account_tolerates_malformed_passwd_rows() {
         let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
         let mut contents = b"+::::::\nbad:x:1002:1002:\xff\xfe:/home/bad:/bin/sh\n".to_vec();
+        contents.extend_from_slice(b"short:\nnouid:x:abc:1003::/home/nouid:/bin/sh\n");
         contents.extend_from_slice(b"recovery:x:1001:1001::/home/recovery:/bin/bash\n");
         fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
         assert!(is_local_account_in("recovery", &file_path));
         assert!(is_local_account_in("bad", &file_path));
+        assert!(!is_local_account_in("short", &file_path));
+        assert!(!is_local_account_in("nouid", &file_path));
         assert!(!is_local_account_in("", &file_path));
     }
 
