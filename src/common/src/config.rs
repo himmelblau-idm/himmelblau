@@ -17,7 +17,6 @@ use crate::constants::DEFAULT_HELLO_TOTP_ENABLED;
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 use crate::i18n::tr;
-use crate::unix_passwd::parse_etc_passwd;
 use configparser::ini::Ini;
 use oauth2::url;
 use std::collections::BTreeMap;
@@ -104,6 +103,29 @@ impl From<JoinType> for u32 {
             JoinType::Register => 4, // Device Registration
         }
     }
+}
+
+/// True when `account_id` has an entry in /etc/passwd. Reads the file, not NSS.
+pub fn is_local_account(account_id: &str) -> bool {
+    is_local_account_in(account_id, "/etc/passwd")
+}
+
+fn is_local_account_in(account_id: &str, passwd_path: &str) -> bool {
+    let mut contents = vec![];
+    if let Ok(mut file) = File::open(passwd_path) {
+        let _ = file.read_to_end(&mut contents);
+    }
+    let name = account_id.as_bytes();
+    !name.is_empty()
+        && contents
+            .split(|b| *b == b'\n')
+            .any(|line| passwd_line_has_name(line, name))
+}
+
+fn passwd_line_has_name(line: &[u8], name: &[u8]) -> bool {
+    let is_id = |f: &[u8]| std::str::from_utf8(f).is_ok_and(|s| s.parse::<u32>().is_ok());
+    let fields: Vec<&[u8]> = line.trim_ascii_start().split(|b| *b == b':').collect();
+    fields.len() == 7 && fields[0] == name && is_id(fields[2]) && is_id(fields[3])
 }
 
 pub fn split_username(username: &str) -> Option<(&str, &str)> {
@@ -961,27 +983,24 @@ impl HimmelblauConfig {
 
     /// Inner impl with an injectable passwd path for hermetic unit tests.
     fn map_name_to_upn_impl(&self, account_id: &str, passwd_path: &str) -> Option<String> {
+        if account_id.trim().is_empty() {
+            return None;
+        }
+
+        if is_local_account_in(account_id, passwd_path) {
+            return Some(account_id.to_string());
+        }
+        self.map_nonlocal_name_to_upn(account_id)
+    }
+
+    /// `map_name_to_upn` for a name the caller already found absent from /etc/passwd.
+    pub fn map_nonlocal_name_to_upn(&self, account_id: &str) -> Option<String> {
         let name_mapping_script = self.get_name_mapping_script();
         let cn_name_mapping = self.get_cn_name_mapping();
         let domain = self.get_configured_entra_domain();
 
         if account_id.trim().is_empty() {
             return None;
-        }
-
-        // Make sure this account_id isn't a local user
-        let mut contents = vec![];
-        if let Ok(mut file) = File::open(passwd_path) {
-            let _ = file.read_to_end(&mut contents);
-        }
-        let local_users = parse_etc_passwd(contents.as_slice()).unwrap_or_default();
-        if local_users
-            .into_iter()
-            .map(|u| u.name.to_string())
-            .collect::<Vec<String>>()
-            .contains(&account_id.to_string())
-        {
-            return Some(account_id.to_string());
         }
 
         // Local-only names probed by systemd/GDM at boot; never directory users.
@@ -2534,6 +2553,39 @@ mod tests {
             config.map_name_to_upn_impl("localuser", &passwd),
             Some("localuser".to_string())
         );
+    }
+
+    #[test]
+    fn test_is_local_account_reads_only_passwd_names() {
+        let passwd = create_temp_passwd(&format!(
+            "{}recovery:x:1001:1001::/home/recovery:/bin/bash\n",
+            PASSWD_MINIMAL
+        ));
+        assert!(is_local_account_in("recovery", &passwd));
+        assert!(!is_local_account_in("recover", &passwd));
+        assert!(!is_local_account_in("recovery@example.com", &passwd));
+        assert!(!is_local_account_in("recovery", "/nonexistent/passwd"));
+        assert!(!is_local_account_in("", &passwd));
+        assert!(!is_local_account_in("recovery:x", &passwd));
+    }
+
+    #[test]
+    fn test_is_local_account_tolerates_malformed_passwd_rows() {
+        let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
+        let mut contents = b"+::::::\nbad:x:1002:1002:\xff\xfe:/home/bad:/bin/sh\n".to_vec();
+        contents.extend_from_slice(b"short:\nnouid:x:abc:1003::/home/nouid:/bin/sh\n");
+        contents.extend_from_slice(
+            b"big:x:4294967296:1::/:/bin/sh\n  indented:x:+1004:1004::/:/bin/sh\n",
+        );
+        contents.extend_from_slice(b"recovery:x:1001:1001::/home/recovery:/bin/bash\n");
+        fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
+        assert!(is_local_account_in("recovery", &file_path));
+        assert!(is_local_account_in("bad", &file_path));
+        assert!(!is_local_account_in("short", &file_path));
+        assert!(!is_local_account_in("nouid", &file_path));
+        assert!(!is_local_account_in("big", &file_path));
+        assert!(is_local_account_in("indented", &file_path));
+        assert!(!is_local_account_in("", &file_path));
     }
 
     #[test]
