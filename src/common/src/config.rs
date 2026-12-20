@@ -113,8 +113,8 @@ fn is_local_account_in(account_id: &str, passwd_path: &str) -> bool {
 }
 
 fn passwd_line_has_name(line: &[u8], name: &[u8]) -> bool {
-    let is_id = |f: &[u8]| !f.is_empty() && f.iter().all(u8::is_ascii_digit);
-    let fields: Vec<&[u8]> = line.split(|b| *b == b':').collect();
+    let is_id = |f: &[u8]| std::str::from_utf8(f).is_ok_and(|s| s.parse::<u32>().is_ok());
+    let fields: Vec<&[u8]> = line.trim_ascii_start().split(|b| *b == b':').collect();
     fields.len() == 7 && fields[0] == name && is_id(fields[2]) && is_id(fields[3])
 }
 
@@ -2522,12 +2522,17 @@ mod tests {
         let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
         let mut contents = b"+::::::\nbad:x:1002:1002:\xff\xfe:/home/bad:/bin/sh\n".to_vec();
         contents.extend_from_slice(b"short:\nnouid:x:abc:1003::/home/nouid:/bin/sh\n");
+        contents.extend_from_slice(
+            b"big:x:4294967296:1::/:/bin/sh\n  indented:x:+1004:1004::/:/bin/sh\n",
+        );
         contents.extend_from_slice(b"recovery:x:1001:1001::/home/recovery:/bin/bash\n");
         fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
         assert!(is_local_account_in("recovery", &file_path));
         assert!(is_local_account_in("bad", &file_path));
         assert!(!is_local_account_in("short", &file_path));
         assert!(!is_local_account_in("nouid", &file_path));
+        assert!(!is_local_account_in("big", &file_path));
+        assert!(is_local_account_in("indented", &file_path));
         assert!(!is_local_account_in("", &file_path));
     }
 
