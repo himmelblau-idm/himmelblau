@@ -17,7 +17,6 @@ use crate::constants::DEFAULT_HELLO_TOTP_ENABLED;
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 use crate::i18n::tr;
-use crate::unix_passwd::parse_etc_passwd;
 use configparser::ini::Ini;
 use oauth2::url;
 use std::collections::BTreeMap;
@@ -106,10 +105,11 @@ fn is_local_account_in(account_id: &str, passwd_path: &str) -> bool {
     if let Ok(mut file) = File::open(passwd_path) {
         let _ = file.read_to_end(&mut contents);
     }
-    parse_etc_passwd(contents.as_slice())
-        .unwrap_or_default()
-        .iter()
-        .any(|u| u.name == account_id)
+    let name = account_id.as_bytes();
+    !name.is_empty()
+        && contents.split(|b| *b == b'\n').any(|line| {
+            line.len() > name.len() && line.starts_with(name) && line[name.len()] == b':'
+        })
 }
 
 pub fn split_username(username: &str) -> Option<(&str, &str)> {
@@ -2499,6 +2499,18 @@ mod tests {
         assert!(!is_local_account_in("recover", &passwd));
         assert!(!is_local_account_in("recovery@example.com", &passwd));
         assert!(!is_local_account_in("recovery", "/nonexistent/passwd"));
+        assert!(!is_local_account_in("", &passwd));
+    }
+
+    #[test]
+    fn test_is_local_account_tolerates_malformed_passwd_rows() {
+        let file_path = format!("/tmp/himmelblau_test_passwd_{}", uuid::Uuid::new_v4());
+        let mut contents = b"+::::::\nbad:x:1002:1002:\xff\xfe:/home/bad:/bin/sh\n".to_vec();
+        contents.extend_from_slice(b"recovery:x:1001:1001::/home/recovery:/bin/bash\n");
+        fs::write(&file_path, contents).expect("Failed to write temporary passwd file");
+        assert!(is_local_account_in("recovery", &file_path));
+        assert!(is_local_account_in("bad", &file_path));
+        assert!(!is_local_account_in("", &file_path));
     }
 
     #[test]

@@ -728,6 +728,7 @@ impl PamHooks for PamKanidm {
         let user_map = UserMap::new(&cfg.get_user_map_file());
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
+            None if is_local_account(&account_id) => return PamResultCode::PAM_IGNORE,
             None => match cfg.map_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
