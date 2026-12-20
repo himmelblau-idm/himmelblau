@@ -107,6 +107,7 @@ fn is_local_account_in(account_id: &str, passwd_path: &str) -> bool {
     }
     let name = account_id.as_bytes();
     !name.is_empty()
+        && !name.contains(&b':')
         && contents.split(|b| *b == b'\n').any(|line| {
             line.len() > name.len() && line.starts_with(name) && line[name.len()] == b':'
         })
@@ -2500,6 +2501,7 @@ mod tests {
         assert!(!is_local_account_in("recovery@example.com", &passwd));
         assert!(!is_local_account_in("recovery", "/nonexistent/passwd"));
         assert!(!is_local_account_in("", &passwd));
+        assert!(!is_local_account_in("recovery:x", &passwd));
     }
 
     #[test]
