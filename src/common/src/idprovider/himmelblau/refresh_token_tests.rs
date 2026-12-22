@@ -382,3 +382,37 @@ fn unlock_restores_a_sealed_token_that_was_not_rejected() {
         assert_public_refreshes_finished();
     });
 }
+
+#[test]
+fn pin_sign_in_skips_a_sealed_token_that_a_lookup_saw_rejected() {
+    run_provider_test(|| async {
+        let mut fixture = Fixture::with_cached_refresh_token().await;
+        fixture.seal_with_pin(CACHED);
+        script_public_refreshes(vec![(CACHED, Err(token_error(vec![70000])))]);
+        fixture.lookup_uses_cached_user().await;
+        assert_public_refreshes_finished();
+
+        fixture.sign_in_with_pin().await;
+        assert!(!fixture.has_sealed_token());
+        assert_public_refreshes_finished();
+    });
+}
+
+#[test]
+fn pin_sign_in_uses_a_newer_token_instead_of_a_rejected_sealed_one() {
+    run_provider_test(|| async {
+        let mut fixture = Fixture::with_cached_refresh_token().await;
+        fixture.seal_with_pin(CACHED);
+        script_public_refreshes(vec![
+            (CACHED, Err(token_error(vec![70000]))),
+            ("newer", Err(token_error(vec![50076]))),
+        ]);
+        fixture.lookup_uses_cached_user().await;
+
+        fixture.cache("newer").await;
+        fixture.sign_in_with_pin().await;
+        assert!(!fixture.has_sealed_token());
+        assert_eq!(fixture.cached().await.as_deref(), Some("newer"));
+        assert_public_refreshes_finished();
+    });
+}

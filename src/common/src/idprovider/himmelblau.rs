@@ -2961,15 +2961,29 @@ impl IdProvider for HimmelblauProvider {
                                 }),
                             Err(_) | Ok(None) => None,
                         };
-                        cached_prt.or_else(|| {
+                        let cached_entry = cached_prt.or_else(|| {
                             sealed_refresh_token_or(
                                 keystore,
                                 tpm,
                                 $loaded_hello_key.storage_key(),
                                 &hello_refresh_token_tag,
-                                in_memory_entry,
+                                None,
                             )
-                        })
+                        });
+                        match cached_entry {
+                            Some(RefreshCacheEntry::RefreshToken(token))
+                                if self.refresh_cache.is_rejected(&token).await =>
+                            {
+                                info!("Removing a sealed refresh token that was already rejected");
+                                if let Err(e) =
+                                    keystore.delete_tagged_hsm_key(&hello_refresh_token_tag)
+                                {
+                                    error!("Failed to delete hello refresh token: {:?}", e);
+                                }
+                                in_memory_entry
+                            }
+                            entry => entry.or(in_memory_entry),
+                        }
                     };
                     if let Some(RefreshCacheEntry::Prt(prt)) = refresh_cache_entry {
                         prt_cache_update = PrtCacheUpdate::Reused;

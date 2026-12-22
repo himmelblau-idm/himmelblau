@@ -228,12 +228,16 @@ impl RefreshCache {
         }
     }
 
+    pub(crate) async fn is_rejected(&self, token: &str) -> bool {
+        let digest: [u8; 32] = Sha256::digest(token).into();
+        self.rejected_refresh_tokens.read().await.contains(&digest)
+    }
+
     /// Restoring a PIN-sealed credential must not overwrite a rotated token
     /// already held in memory. Preserve its insertion time as well.
     pub(crate) async fn add_reused_refresh_token(&self, account_id: &str, token: String) {
         let mut refresh_token_cache = self.refresh_token_cache.write().await;
-        let digest: [u8; 32] = Sha256::digest(&token).into();
-        if self.rejected_refresh_tokens.read().await.contains(&digest) {
+        if self.is_rejected(&token).await {
             debug!("Not restoring a refresh token that was already rejected");
             return;
         }
