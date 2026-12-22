@@ -211,6 +211,15 @@ impl RefreshCache {
             .remove(&account_id.to_lowercase());
     }
 
+    /// Remove a rejected refresh token, keeping any newer one cached since.
+    pub(crate) async fn remove_rejected_refresh_token(&self, account_id: &str, rejected: &str) {
+        let account_id = account_id.to_lowercase();
+        let mut refresh_token_cache = self.refresh_token_cache.write().await;
+        if matches!(refresh_token_cache.get(&account_id), Some((token, _)) if token == rejected) {
+            refresh_token_cache.remove(&account_id);
+        }
+    }
+
     /// Restoring a PIN-sealed credential must not overwrite a rotated token
     /// already held in memory. Preserve its insertion time as well.
     pub(crate) async fn add_reused_refresh_token(&self, account_id: &str, token: String) {
@@ -1132,7 +1141,7 @@ macro_rules! no_op_prt_token_fetch {
 
 #[macro_export]
 macro_rules! entra_id_refresh_token_token_fetch {
-    ($self:ident, $refresh_token:ident, $scopes:ident) => {{
+    ($self:ident, $account_id:ident, $refresh_token:ident, $scopes:ident) => {{
         let (ip_versions, request_timeout) = {
             let cfg = $self.config.lock().await;
             (cfg.get_ip_versions(), cfg.get_request_timeout())
@@ -1159,8 +1168,10 @@ macro_rules! entra_id_refresh_token_token_fetch {
         } else {
             $scopes
         };
-        client
-            .acquire_token_by_refresh_token(
+        $self
+            .redeem_cached_refresh_token(
+                &client,
+                &$account_id,
                 &$refresh_token,
                 scopes.iter().map(|s| s.as_ref()).collect(),
             )
@@ -1174,7 +1185,7 @@ macro_rules! entra_id_refresh_token_token_fetch {
 
 #[macro_export]
 macro_rules! oidc_refresh_token_token_fetch {
-    ($self:ident, $refresh_token:ident, $scopes:ident) => {{
+    ($self:ident, $account_id:ident, $refresh_token:ident, $scopes:ident) => {{
         let scopes: Vec<String> = $scopes
             .into_iter()
             .filter(|s| s != "https://graph.microsoft.com/.default")
@@ -1235,7 +1246,7 @@ macro_rules! impl_unix_user_access {
                 )
             }
             RefreshCacheEntry::RefreshToken(refresh_token) => {
-                $refresh_token_token_refresh!($self, refresh_token, $scopes)
+                $refresh_token_token_refresh!($self, account_id, refresh_token, $scopes)
             }
         }
     }};
@@ -1690,6 +1701,25 @@ mod tests {
             .await;
         assert!(matches!(cache.refresh_token("user@example.com").await,
             Ok(RefreshCacheEntry::RefreshToken(value)) if value == "restored"));
+    }
+
+    #[tokio::test]
+    async fn only_the_rejected_refresh_token_is_removed() {
+        let cache = RefreshCache::new();
+        let current = RefreshCacheEntry::RefreshToken("current".into());
+        cache.add("User@Example.com", &current).await;
+        cache.add("other@example.com", &current).await;
+
+        cache
+            .remove_rejected_refresh_token("user@example.com", "older")
+            .await;
+        assert!(cache.refresh_token("user@example.com").await.is_ok());
+
+        cache
+            .remove_rejected_refresh_token("USER@example.com", "current")
+            .await;
+        assert!(cache.refresh_token("user@example.com").await.is_err());
+        assert!(cache.refresh_token("other@example.com").await.is_ok());
     }
 
     #[tokio::test]
