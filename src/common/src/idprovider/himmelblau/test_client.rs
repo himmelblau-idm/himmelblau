@@ -5,13 +5,20 @@
 // network state machines in every branch of the provider's debug-build future.
 #![allow(clippy::panic, clippy::too_many_arguments, clippy::unwrap_used)]
 
-use himmelblau::auth::{AuthInit, BrokerClientApplication, UserToken};
+use himmelblau::auth::{
+    AuthInit, BrokerClientApplication, IpVersion, PublicClientApplication, UserToken,
+};
 use himmelblau::error::MsalError;
 use himmelblau::{AuthOption, MFAAuthContinue};
-use kanidm_hsm_crypto::{provider::BoxedDynTpm, structures::StorageKey};
+use kanidm_hsm_crypto::{
+    provider::BoxedDynTpm,
+    structures::{SealedData, StorageKey},
+};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[allow(clippy::large_enum_variant)]
 pub(super) enum AuthStep {
@@ -25,6 +32,59 @@ pub(super) enum AuthStep {
         response: Result<MFAAuthContinue, MsalError>,
     },
     Complete(Result<UserToken, MsalError>),
+    PrtExchange(Result<UserToken, MsalError>),
+}
+
+type PublicRefresh = (&'static str, Result<UserToken, MsalError>);
+
+thread_local! {
+    static PUBLIC_REFRESHES: RefCell<Option<VecDeque<PublicRefresh>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn script_public_refreshes(steps: Vec<PublicRefresh>) {
+    PUBLIC_REFRESHES.set(Some(steps.into()));
+}
+
+pub(super) fn assert_public_refreshes_finished() {
+    PUBLIC_REFRESHES.with_borrow(|steps| assert!(steps.as_ref().unwrap().is_empty()));
+}
+
+pub(in crate::idprovider) struct TestPublicClient(PublicClientApplication);
+
+impl TestPublicClient {
+    pub(in crate::idprovider) fn new(
+        client_id: &str,
+        authority: Option<&str>,
+        timeout: Duration,
+        ip_versions: &[IpVersion],
+    ) -> Result<Self, MsalError> {
+        PublicClientApplication::new(client_id, authority, timeout, ip_versions).map(Self)
+    }
+
+    pub(in crate::idprovider) async fn acquire_token_by_refresh_token(
+        &self,
+        refresh_token: &str,
+        scopes: Vec<&str>,
+    ) -> Result<UserToken, MsalError> {
+        let step = PUBLIC_REFRESHES.with_borrow_mut(|steps| {
+            steps.as_mut().map(|steps| {
+                steps
+                    .pop_front()
+                    .unwrap_or_else(|| panic!("Unexpected redemption of {refresh_token}"))
+            })
+        });
+        match step {
+            Some((expected, response)) => {
+                assert_eq!(refresh_token, expected);
+                response
+            }
+            None => {
+                self.0
+                    .acquire_token_by_refresh_token(refresh_token, scopes)
+                    .await
+            }
+        }
+    }
 }
 
 struct Script {
@@ -114,6 +174,36 @@ impl TestBrokerClient {
                     client_id,
                     tpm,
                     storage_key,
+                ))
+                .await
+            }
+        }
+    }
+
+    pub(super) async fn exchange_prt_for_access_token(
+        &self,
+        prt: &SealedData,
+        scopes: Vec<&str>,
+        request_resource: Option<String>,
+        client_id: Option<&str>,
+        tpm: &mut BoxedDynTpm,
+        storage_key: &StorageKey,
+        redirect_uri: Option<&str>,
+        req_cnf: Option<&str>,
+    ) -> Result<UserToken, MsalError> {
+        match self.next_step(None, None) {
+            Some(AuthStep::PrtExchange(response)) => response,
+            Some(_) => panic!("Expected a different broker call, got PRT exchange"),
+            None => {
+                Box::pin(self.inner.exchange_prt_for_access_token(
+                    prt,
+                    scopes,
+                    request_resource,
+                    client_id,
+                    tpm,
+                    storage_key,
+                    redirect_uri,
+                    req_cnf,
                 ))
                 .await
             }
