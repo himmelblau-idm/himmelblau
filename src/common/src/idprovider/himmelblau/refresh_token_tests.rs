@@ -133,6 +133,41 @@ impl Fixture {
         let (result, _) = self.step(&mut AuthCredHandler::None, request).await;
         assert!(!matches!(result, AuthResult::Success { .. }));
     }
+
+    async fn try_unseal(&mut self) {
+        let unsealed = self
+            .provider
+            .unix_user_try_unseal(
+                ACCOUNT,
+                PIN,
+                &mut self.keystore,
+                &mut self.tpm,
+                &self.machine_key,
+                true,
+            )
+            .await;
+        assert!(matches!(unsealed, Ok(true)));
+    }
+
+    async fn unlock_offline(&mut self) {
+        let request = PamAuthRequest::Pin {
+            cred: PIN.to_string(),
+        };
+        let result = self
+            .provider
+            .unix_user_offline_auth_step(
+                ACCOUNT,
+                &self.old_token,
+                &mut AuthCredHandler::None,
+                request,
+                &mut self.keystore,
+                &mut self.tpm,
+                &self.machine_key,
+                false,
+            )
+            .await;
+        assert!(matches!(result, Ok(AuthResult::Success { .. })));
+    }
 }
 
 #[test]
@@ -306,6 +341,44 @@ fn pin_sign_in_keeps_a_newer_token_when_the_sealed_one_is_rejected() {
         fixture.sign_in_with_pin().await;
         assert!(!fixture.has_sealed_token());
         assert_eq!(fixture.cached().await.as_deref(), Some(CACHED));
+        assert_public_refreshes_finished();
+    });
+}
+
+#[test]
+fn unlock_does_not_restore_a_rejected_sealed_token() {
+    run_provider_test(|| async {
+        let mut fixture = Fixture::with_cached_refresh_token().await;
+        fixture.seal_with_pin(CACHED);
+        script_public_refreshes(vec![(CACHED, Err(token_error(vec![70000])))]);
+        fixture.lookup_uses_cached_user().await;
+
+        fixture.try_unseal().await;
+        assert_eq!(fixture.cached().await, None);
+        fixture.unlock_offline().await;
+        assert_eq!(fixture.cached().await, None);
+        fixture.lookup_uses_cached_user().await;
+        assert_public_refreshes_finished();
+    });
+}
+
+#[test]
+fn unlock_restores_a_sealed_token_that_was_not_rejected() {
+    run_provider_test(|| async {
+        let mut fixture = Fixture::with_cached_refresh_token().await;
+        fixture.seal_with_pin("sealed");
+        script_public_refreshes(vec![(CACHED, Err(token_error(vec![70000])))]);
+        fixture.lookup_uses_cached_user().await;
+
+        fixture.try_unseal().await;
+        assert_eq!(fixture.cached().await.as_deref(), Some("sealed"));
+        fixture
+            .provider
+            .refresh_cache
+            .remove_refresh_token(ACCOUNT)
+            .await;
+        fixture.unlock_offline().await;
+        assert_eq!(fixture.cached().await.as_deref(), Some("sealed"));
         assert_public_refreshes_finished();
     });
 }

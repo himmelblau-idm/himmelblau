@@ -28,8 +28,9 @@ use openidconnect::{AdditionalClaims, UserInfoClaims};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, SystemTime},
 };
 use tokio::sync::RwLock;
@@ -110,6 +111,7 @@ macro_rules! extract_base_url {
 pub(crate) struct RefreshCache {
     refresh_cache: RwLock<HashMap<String, (SealedData, SystemTime)>>,
     refresh_token_cache: RwLock<HashMap<String, (String, SystemTime)>>,
+    rejected_refresh_tokens: RwLock<HashSet<[u8; 32]>>,
 }
 
 pub(crate) enum RefreshCacheEntry {
@@ -122,6 +124,7 @@ impl RefreshCache {
         RefreshCache {
             refresh_cache: RwLock::new(HashMap::new()),
             refresh_token_cache: RwLock::new(HashMap::new()),
+            rejected_refresh_tokens: RwLock::new(HashSet::new()),
         }
     }
 
@@ -212,9 +215,14 @@ impl RefreshCache {
     }
 
     /// Remove a rejected refresh token, keeping any newer one cached since.
+    /// Remember its digest, so that a PIN-sealed copy is not restored later.
     pub(crate) async fn remove_rejected_refresh_token(&self, account_id: &str, rejected: &str) {
         let account_id = account_id.to_lowercase();
         let mut refresh_token_cache = self.refresh_token_cache.write().await;
+        self.rejected_refresh_tokens
+            .write()
+            .await
+            .insert(Sha256::digest(rejected).into());
         if matches!(refresh_token_cache.get(&account_id), Some((token, _)) if token == rejected) {
             refresh_token_cache.remove(&account_id);
         }
@@ -223,9 +231,13 @@ impl RefreshCache {
     /// Restoring a PIN-sealed credential must not overwrite a rotated token
     /// already held in memory. Preserve its insertion time as well.
     pub(crate) async fn add_reused_refresh_token(&self, account_id: &str, token: String) {
-        self.refresh_token_cache
-            .write()
-            .await
+        let mut refresh_token_cache = self.refresh_token_cache.write().await;
+        let digest: [u8; 32] = Sha256::digest(&token).into();
+        if self.rejected_refresh_tokens.read().await.contains(&digest) {
+            debug!("Not restoring a refresh token that was already rejected");
+            return;
+        }
+        refresh_token_cache
             .entry(account_id.to_lowercase())
             .or_insert_with(|| (token, SystemTime::now()));
     }
