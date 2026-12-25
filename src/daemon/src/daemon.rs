@@ -2694,8 +2694,7 @@ async fn main() -> ExitCode {
             let (inotify_tx, mut inotify_rx) = channel(4);
 
             #[allow(clippy::blocks_in_conditions)]
-            let watcher =
-            match new_debouncer(
+            let watcher = match new_debouncer(
                 Duration::from_secs(5),
                 None,
                 move |result: DebounceEventResult| {
@@ -2710,10 +2709,10 @@ async fn main() -> ExitCode {
                                             .iter()
                                             .any(|path| is_account_database_path(path)))
                             }) =>
-                    {
-                        let _ = inotify_tx.try_send(true);
-                    }
-                    Ok(_) => {}
+                        {
+                            let _ = inotify_tx.try_send(true);
+                        }
+                        Ok(_) => {}
                         Err(errors) => {
                             error!("Failed to watch account databases: {:?}", errors);
                         }
