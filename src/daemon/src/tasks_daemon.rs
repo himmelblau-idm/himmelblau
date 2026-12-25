@@ -185,6 +185,39 @@ fn copy_skel(
     Ok(())
 }
 
+fn home_alias_needs_update(alias_path: &Path, target: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(alias_path) {
+        Ok(attr) if !attr.file_type().is_symlink() => Ok(false),
+        Ok(_) => fs::read_link(alias_path)
+            .map(|current| current != target)
+            .map_err(|e| format!("{:?}", e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("{:?}", e)),
+    }
+}
+
+fn ensure_home_alias(alias_path: &Path, target: &Path) -> Result<(), String> {
+    if !home_alias_needs_update(alias_path, target)? {
+        return Ok(());
+    }
+
+    let parent = alias_path
+        .parent()
+        .ok_or_else(|| "Invalid home directory alias - no parent found".to_string())?;
+    let temp_file = NamedTempFile::new_in(parent).map_err(|e| format!("{:?}", e))?;
+    let temp_path = temp_file.into_temp_path();
+    fs::remove_file(&temp_path).map_err(|e| format!("{:?}", e))?;
+    symlink(target, &temp_path).map_err(|e| format!("{:?}", e))?;
+
+    // Recheck after preparing the replacement so a concurrently-created
+    // non-symlink is preserved.
+    if !home_alias_needs_update(alias_path, target)? {
+        return Ok(());
+    }
+
+    fs::rename(&temp_path, alias_path).map_err(|e| format!("{:?}", e))
+}
+
 fn create_home_directory(
     info: &HomeDirectoryInfo,
     home_prefix: &str,
@@ -280,29 +313,7 @@ fn create_home_directory(
             return Err("Invalid/Corrupt alias directory path - no prefix found".to_string());
         }
 
-        if alias_path.exists() {
-            let attr = match fs::symlink_metadata(alias_path) {
-                Ok(a) => a,
-                Err(e) => {
-                    return Err(format!("{:?}", e));
-                }
-            };
-
-            if attr.file_type().is_symlink() {
-                // Probably need to update it.
-                if let Err(e) = fs::remove_file(alias_path) {
-                    return Err(format!("{:?}", e));
-                }
-                if let Err(e) = symlink(name_rel_path, alias_path) {
-                    return Err(format!("{:?}", e));
-                }
-            }
-        } else {
-            // Does not exist. Create.
-            if let Err(e) = symlink(name_rel_path, alias_path) {
-                return Err(format!("{:?}", e));
-            }
-        }
+        ensure_home_alias(alias_path, name_rel_path)?;
     }
     Ok(())
 }
@@ -1423,6 +1434,44 @@ mod tests {
             path.display()
         );
         assert_eq!(fs::read_link(path).unwrap(), Path::new(target));
+    }
+
+    #[test]
+    fn home_alias_keeps_correct_symlink() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tmpdir = tempfile::tempdir().unwrap();
+        let alias = tmpdir.path().join("alias");
+        symlink("real", &alias).unwrap();
+        let inode = fs::symlink_metadata(&alias).unwrap().ino();
+
+        ensure_home_alias(&alias, Path::new("real")).unwrap();
+
+        assert_symlink(&alias, "real");
+        assert_eq!(fs::symlink_metadata(&alias).unwrap().ino(), inode);
+    }
+
+    #[test]
+    fn home_alias_atomically_replaces_wrong_symlink() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let alias = tmpdir.path().join("alias");
+        symlink("missing", &alias).unwrap();
+
+        ensure_home_alias(&alias, Path::new("real")).unwrap();
+
+        assert_symlink(&alias, "real");
+        assert_eq!(fs::read_dir(tmpdir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn home_alias_preserves_non_symlink() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let alias = tmpdir.path().join("alias");
+        fs::write(&alias, "keep me").unwrap();
+
+        ensure_home_alias(&alias, Path::new("real")).unwrap();
+
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "keep me");
     }
 
     #[test]
