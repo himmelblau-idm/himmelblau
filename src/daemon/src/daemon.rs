@@ -73,7 +73,11 @@ use tracing::span;
 
 use kanidm_hsm_crypto::provider::Tpm;
 
-use notify_debouncer_full::{new_debouncer, notify::RecursiveMode};
+use notify_debouncer_full::{
+    new_debouncer,
+    notify::{EventKind, RecursiveMode},
+    DebounceEventResult,
+};
 
 mod broker;
 mod logging;
@@ -2691,21 +2695,31 @@ async fn main() -> ExitCode {
 
             #[allow(clippy::blocks_in_conditions)]
             let watcher =
-            match new_debouncer(Duration::from_secs(5), None, move |result| {
-                match result {
-                    Ok(events)
-                        if events.iter().any(|event| {
-                            event.event.paths.iter().any(|path| is_account_database_path(path))
-                        }) =>
+            match new_debouncer(
+                Duration::from_secs(5),
+                None,
+                move |result: DebounceEventResult| {
+                    match result {
+                        Ok(events)
+                            if events.iter().any(|event| {
+                                event.event.need_rescan()
+                                    || (!matches!(event.event.kind, EventKind::Access(_))
+                                        && event
+                                            .event
+                                            .paths
+                                            .iter()
+                                            .any(|path| is_account_database_path(path)))
+                            }) =>
                     {
                         let _ = inotify_tx.try_send(true);
                     }
                     Ok(_) => {}
-                    Err(errors) => {
-                        error!("Failed to watch account databases: {:?}", errors);
+                        Err(errors) => {
+                            error!("Failed to watch account databases: {:?}", errors);
+                        }
                     }
-                }
-            })
+                },
+            )
                 .and_then(|mut debouncer| {
                     debouncer.watch(Path::new("/etc"), RecursiveMode::NonRecursive)
                         .map(|()| debouncer)
