@@ -185,19 +185,50 @@ fn copy_skel(
     Ok(())
 }
 
-fn home_alias_needs_update(alias_path: &Path, target: &Path) -> Result<bool, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HomeAliasState {
+    Missing,
+    CurrentOrProtected,
+    StaleSymlink,
+}
+
+fn home_alias_state(alias_path: &Path, target: &Path) -> Result<HomeAliasState, String> {
     match fs::symlink_metadata(alias_path) {
-        Ok(attr) if !attr.file_type().is_symlink() => Ok(false),
+        Ok(attr) if !attr.file_type().is_symlink() => Ok(HomeAliasState::CurrentOrProtected),
         Ok(_) => fs::read_link(alias_path)
-            .map(|current| current != target)
+            .map(|current| {
+                if current == target {
+                    HomeAliasState::CurrentOrProtected
+                } else {
+                    HomeAliasState::StaleSymlink
+                }
+            })
             .map_err(|e| format!("{:?}", e)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HomeAliasState::Missing),
         Err(e) => Err(format!("{:?}", e)),
     }
 }
 
+fn install_prepared_home_alias(
+    temp_path: &Path,
+    alias_path: &Path,
+    state: HomeAliasState,
+) -> Result<(), String> {
+    match state {
+        HomeAliasState::Missing => match fs::hard_link(temp_path, alias_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(format!("{:?}", e)),
+        },
+        HomeAliasState::StaleSymlink => {
+            fs::rename(temp_path, alias_path).map_err(|e| format!("{:?}", e))
+        }
+        HomeAliasState::CurrentOrProtected => Ok(()),
+    }
+}
+
 fn ensure_home_alias(alias_path: &Path, target: &Path) -> Result<(), String> {
-    if !home_alias_needs_update(alias_path, target)? {
+    if home_alias_state(alias_path, target)? == HomeAliasState::CurrentOrProtected {
         return Ok(());
     }
 
@@ -209,13 +240,8 @@ fn ensure_home_alias(alias_path: &Path, target: &Path) -> Result<(), String> {
     fs::remove_file(&temp_path).map_err(|e| format!("{:?}", e))?;
     symlink(target, &temp_path).map_err(|e| format!("{:?}", e))?;
 
-    // Recheck after preparing the replacement so a concurrently-created
-    // non-symlink is preserved.
-    if !home_alias_needs_update(alias_path, target)? {
-        return Ok(());
-    }
-
-    fs::rename(&temp_path, alias_path).map_err(|e| format!("{:?}", e))
+    let state = home_alias_state(alias_path, target)?;
+    install_prepared_home_alias(temp_path.as_ref(), alias_path, state)
 }
 
 fn create_home_directory(
@@ -1472,6 +1498,20 @@ mod tests {
         ensure_home_alias(&alias, Path::new("real")).unwrap();
 
         assert_eq!(fs::read_to_string(&alias).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn missing_home_alias_does_not_clobber_concurrent_file() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let prepared = tmpdir.path().join("prepared");
+        let alias = tmpdir.path().join("alias");
+        symlink("real", &prepared).unwrap();
+        fs::write(&alias, "keep me").unwrap();
+
+        install_prepared_home_alias(&prepared, &alias, HomeAliasState::Missing).unwrap();
+
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "keep me");
+        assert_symlink(&prepared, "real");
     }
 
     #[test]
