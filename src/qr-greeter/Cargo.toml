@@ -22,8 +22,8 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
-nix = { version = "0.29", features = ["fs"] }
-libloading = "0.8.7"
+nix = { version = "0.32", features = ["fs"] }
+libloading = "0.9.1"
 
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
