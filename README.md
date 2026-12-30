@@ -233,10 +233,16 @@ Flake based configurations add this repository to their inputs and enable the se
 ## Browser sign-in at the GDM login screen
 
 Install `himmelblau-qr-greeter`, then set `enable_experimental_mfa = false` in
-`himmelblau.conf`. The DEB and RPM packages require native Chromium or Google
-Chrome. Ubuntu's `chromium-browser` installs a Snap launcher which cannot run
-inside the isolated greeter service. On Ubuntu amd64, run this opt-in setup
-before installing the packages:
+`himmelblau.conf`. Native Chromium or Google Chrome is **strongly recommended**
+for browser sign-in. The DEB and RPM packages recommend a supported browser,
+but installation and upgrades can proceed without one; the greeter falls back
+to device authorization (DAG) authentication. Arch lists browsers as optional
+dependencies, and Gentoo prints an installation recommendation. The NixOS
+module does not install or require a browser.
+
+Ubuntu's `chromium-browser` installs a Snap launcher which cannot run inside
+the isolated greeter service. To enable browser sign-in on Ubuntu amd64,
+optionally run this setup to install a native browser together with the packages:
 
 ```sh
 sudo ./scripts/setup-greeter-ubuntu.sh ./himmelblau-qr-greeter_*.deb
@@ -244,14 +250,18 @@ sudo ./scripts/setup-greeter-ubuntu.sh ./himmelblau-qr-greeter_*.deb
 
 Pass any other local Himmelblau DEBs on the same command line if they are
 not available from your configured repository. The script explains the
-requirement and asks permission to add Google's signed Chrome APT repository.
+browser setup and asks permission to add Google's signed Chrome APT repository.
 An installed native browser or a native Chromium/Chrome candidate in the
 configured APT repositories skips repository setup. Unattended setup without
-either fails; declining also exits with an error without changing repositories. Accepting installs
-Chrome and the requested packages, including the services and tools needed by
-the greeter. Without arguments, it installs `himmelblau-qr-greeter` from APT.
+either adds Google's repository; declining exits with an error without changing
+repositories. Accepting installs Chrome and the requested packages, including
+the services and tools needed by the greeter. Without arguments, it installs
+`himmelblau-qr-greeter` from APT.
 The Ubuntu setup requires amd64; other architectures need a native Chromium
 package from a suitable repository.
+
+This helper is optional: install or upgrade the packages directly with APT
+to use DAG authentication without adding a browser repository.
 
 On Arch, install `chromium`, `xorg-server-xvfb`, `xorg-xauth`, `libxtst` and
 `acl`, then enable the socket with

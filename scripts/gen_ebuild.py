@@ -376,6 +376,8 @@ src_install() {{
 }}
 
 pkg_postinst() {{
+\tewarn "Native Chromium or Google Chrome is strongly recommended for GDM browser sign-in."
+\tewarn "Without a supported browser, the greeter falls back to device authorization."
 \tewarn "After installation, you need to:"
 \tewarn "  1. Override /usr/lib/himmelblau/himmelblau.conf with your own configuration if needed"
 \tewarn "  2. Enable the himmelblaud service: systemctl enable --now himmelblaud"

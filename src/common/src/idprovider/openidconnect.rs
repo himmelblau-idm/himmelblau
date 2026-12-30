@@ -877,708 +877,6 @@ fn orchestrator_inputs_from_pam_request(
     }
 }
 
-#[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::{
-        auth_request_from_orchestrator_inputs, mfa_from_oidc_device, oidc_account_id_from_userinfo,
-        oidc_cache_refresh_token, oidc_hello_refresh_token_candidates, oidc_refresh_failure_state,
-        oidc_refresh_token_rejected, oidc_should_prompt_hello_setup,
-        orchestrator_inputs_from_pam_request, parse_oidc_mfa_extra_data,
-        ropc_is_invalid_credentials, serialize_oidc_mfa_extra_data,
-        validated_password_cache_action, OidcMfaExtraData, OidcTokenResponse, OidcUserInfoClaims,
-        OrchestratorFlowState, OrchestratorInputType, OrchestratorRequiredInput,
-    };
-    use crate::idprovider::common::{RefreshCache, RefreshCacheEntry};
-    use crate::idprovider::interface::{AuthCacheAction, AuthRequest, AuthResult, UserTokenState};
-    use crate::unix_proto::PamAuthRequest;
-    use himmelblau::error::{ErrorResponse, MsalError};
-    use oauth2::DeviceAuthorizationResponse;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn expired_browser_callback_is_rejected_before_accessing_client() {
-        let application = super::OidcApplication::new();
-        // Holding the client mutex proves expiration is checked before token exchange.
-        let _client = application.client.lock().await;
-        let (_, pkce) = super::PkceCodeChallenge::new_random_sha256();
-        let flow = super::OidcBrowserFlow {
-            redirect: super::RedirectUrl::new("http://localhost:8765/callback".into()).unwrap(),
-            csrf: super::CsrfToken::new("expected".into()),
-            pkce,
-            nonce: super::Nonce::new("nonce".into()),
-            expires: super::Instant::now(),
-        };
-        let callback = greeter_browser::Callback(
-            "http://localhost:8765/callback?code=secret&state=expected".into(),
-        );
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            application.redeem_browser_code(flow, &callback),
-        )
-        .await
-        .expect("expired callbacks must not access the client");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn oidc_device_endpoint_requires_https() {
-        for (url, accepted) in [
-            ("https://idp.example/device", true),
-            ("http://idp.example/device", false),
-            ("ftp://idp.example/device", false),
-        ] {
-            let endpoint = super::DeviceAuthorizationUrl::new(url.into()).unwrap();
-            assert_eq!(
-                super::require_https_device_endpoint(endpoint).is_ok(),
-                accepted
-            );
-        }
-    }
-
-    #[test]
-    fn oidc_group_claims_extract_keycloak_groups_and_roles() {
-        let claims = json!({
-            "groups": ["/linux-users", "/admins"],
-            "realm_access": {
-                "roles": ["offline_access", "uma_authorization"]
-            },
-            "resource_access": {
-                "himmelblau": {
-                    "roles": ["login"]
-                },
-                "account": {
-                    "roles": ["manage-account"]
-                }
-            }
-        });
-
-        assert_eq!(
-            super::oidc_group_claims_from_value(&claims),
-            vec![
-                "/admins",
-                "/linux-users",
-                "login",
-                "manage-account",
-                "offline_access",
-                "uma_authorization",
-            ]
-        );
-    }
-
-    #[test]
-    fn oidc_group_claims_accept_single_string_group() {
-        let claims = json!({
-            "groups": " /linux-users "
-        });
-
-        assert_eq!(
-            super::oidc_group_claims_from_value(&claims),
-            vec!["/linux-users"]
-        );
-    }
-
-    #[test]
-    fn oidc_group_claims_reject_unsafe_group_names() {
-        let claims = json!({
-            "groups": [
-                "valid",
-                "bad:group",
-                "bad\ngroup",
-                "   "
-            ]
-        });
-
-        assert_eq!(super::oidc_group_claims_from_value(&claims), vec!["valid"]);
-    }
-
-    #[test]
-    fn oidc_refresh_invalidates_only_for_invalid_grant() {
-        assert!(matches!(
-            oidc_refresh_failure_state(&MsalError::RequestFailed("offline".to_string())),
-            UserTokenState::UseCached
-        ));
-        assert!(matches!(
-            oidc_refresh_failure_state(&MsalError::AcquireTokenFailed(ErrorResponse {
-                error: "invalid_grant".to_string(),
-                error_description: "refresh token expired".to_string(),
-                suberror: None,
-                error_codes: vec![],
-            })),
-            UserTokenState::NotFound
-        ));
-        for error in [
-            "invalid_client",
-            "invalid_scope",
-            "temporarily_unavailable",
-            "server_error",
-        ] {
-            assert!(matches!(
-                oidc_refresh_failure_state(&MsalError::AcquireTokenFailed(ErrorResponse {
-                    error: error.to_string(),
-                    error_description: "provider rejected the request".to_string(),
-                    suberror: None,
-                    error_codes: vec![],
-                })),
-                UserTokenState::UseCached
-            ));
-        }
-        for error in [
-            "Failed to read refresh token response body",
-            "Failed to parse refresh token error response",
-        ] {
-            assert!(matches!(
-                oidc_refresh_failure_state(&MsalError::GeneralFailure(error.to_string())),
-                UserTokenState::UseCached
-            ));
-        }
-    }
-
-    #[test]
-    fn oidc_refresh_token_rejected_only_for_invalid_grant() {
-        let rejected = |error: &str| {
-            oidc_refresh_token_rejected(&MsalError::AcquireTokenFailed(ErrorResponse {
-                error: error.to_string(),
-                error_description: "provider rejected the request".to_string(),
-                suberror: None,
-                error_codes: vec![],
-            }))
-        };
-        assert!(rejected("invalid_grant"));
-        assert!(!rejected("invalid_client"));
-        assert!(!rejected("server_error"));
-        assert!(!oidc_refresh_token_rejected(&MsalError::RequestFailed(
-            "offline".to_string()
-        )));
-    }
-
-    #[test]
-    fn oidc_hello_refresh_token_candidates_prefer_in_memory_token() {
-        // A background refresh rotated the token in memory after the PIN
-        // login sealed the previous one (#1874).
-        assert_eq!(
-            oidc_hello_refresh_token_candidates(
-                Some("rotated".to_string()),
-                Some("sealed".to_string())
-            ),
-            vec!["rotated".to_string(), "sealed".to_string()]
-        );
-        assert_eq!(
-            oidc_hello_refresh_token_candidates(Some("same".to_string()), Some("same".to_string())),
-            vec!["same".to_string()]
-        );
-        // After a daemon restart only the sealed token is left.
-        assert_eq!(
-            oidc_hello_refresh_token_candidates(None, Some("sealed".to_string())),
-            vec!["sealed".to_string()]
-        );
-        assert_eq!(
-            oidc_hello_refresh_token_candidates(Some("in-memory".to_string()), None),
-            vec!["in-memory".to_string()]
-        );
-        assert!(oidc_hello_refresh_token_candidates(None, None).is_empty());
-    }
-
-    #[tokio::test]
-    async fn oidc_exchanged_refresh_token_replaces_in_memory_token() {
-        // A PIN login sealed the rotated token, then a later step failed. The
-        // next PIN login must not present the revoked token first (#1874).
-        let cache = RefreshCache::new();
-        cache
-            .add(
-                "user@example.com",
-                &RefreshCacheEntry::RefreshToken("consumed".to_string()),
-            )
-            .await;
-        let token: OidcTokenResponse = serde_json::from_value(json!({
-            "access_token": "access",
-            "token_type": "bearer",
-            "refresh_token": "rotated",
-        }))
-        .unwrap();
-
-        oidc_cache_refresh_token(&cache, "user@example.com", &token).await;
-
-        let in_memory = match cache.refresh_token("user@example.com").await {
-            Ok(RefreshCacheEntry::RefreshToken(refresh_token)) => Some(refresh_token),
-            _ => None,
-        };
-        assert_eq!(
-            oidc_hello_refresh_token_candidates(in_memory, Some("rotated".to_string())),
-            vec!["rotated".to_string()]
-        );
-    }
-
-    #[test]
-    fn ropc_invalid_credentials_detects_bad_password() {
-        // Keycloak / OneLogin wording for a wrong password.
-        assert!(ropc_is_invalid_credentials(Some(
-            "Invalid user credentials"
-        )));
-        // Case-insensitive matching.
-        assert!(ropc_is_invalid_credentials(Some(
-            "INVALID USER CREDENTIALS"
-        )));
-        // Entra embeds the AADSTS code and message in the description text.
-        assert!(ropc_is_invalid_credentials(Some(
-            "AADSTS50126: Error validating credentials due to invalid username or password."
-        )));
-        assert!(ropc_is_invalid_credentials(Some("Bad credentials")));
-    }
-
-    #[test]
-    fn ropc_invalid_credentials_ignores_mfa_and_unknown() {
-        // Keycloak returns this distinct message when OTP/MFA is required.
-        assert!(!ropc_is_invalid_credentials(Some(
-            "Account is not fully set up"
-        )));
-        assert!(!ropc_is_invalid_credentials(Some(
-            "MFA is required for this user"
-        )));
-        // Missing or unrecognized descriptions must not be treated as bad
-        // credentials (they fall back to the device flow).
-        assert!(!ropc_is_invalid_credentials(None));
-        assert!(!ropc_is_invalid_credentials(Some("something unexpected")));
-    }
-
-    #[test]
-    fn oidc_hello_setup_requires_missing_key_and_refresh_token() {
-        assert!(oidc_should_prompt_hello_setup(true, false, true, true));
-        assert!(!oidc_should_prompt_hello_setup(false, false, true, true));
-        assert!(!oidc_should_prompt_hello_setup(true, true, true, true));
-        assert!(!oidc_should_prompt_hello_setup(true, false, false, true));
-        assert!(!oidc_should_prompt_hello_setup(true, false, true, false));
-    }
-
-    #[test]
-    fn oidc_account_id_uses_first_matching_configured_claim() {
-        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
-            br#"{
-                "sub": "24400320",
-                "preferred_username": "preferred@example.com",
-                "email": "email@example.com",
-                "uid": "linuxuser"
-            }"#,
-            None,
-        )
-        .unwrap();
-
-        let claims = vec![
-            "missing".to_string(),
-            "uid".to_string(),
-            "email".to_string(),
-        ];
-
-        assert_eq!(
-            oidc_account_id_from_userinfo(&userinfo, &claims, false).unwrap(),
-            "linuxuser"
-        );
-    }
-
-    #[test]
-    fn oidc_account_id_falls_back_when_configured_claims_miss() {
-        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
-            br#"{
-                "sub": "24400320",
-                "preferred_username": "preferred@example.com",
-                "email": "email@example.com"
-            }"#,
-            None,
-        )
-        .unwrap();
-
-        let claims = vec!["uid".to_string(), "username".to_string()];
-
-        assert_eq!(
-            oidc_account_id_from_userinfo(&userinfo, &claims, false).unwrap(),
-            "preferred@example.com"
-        );
-    }
-
-    #[test]
-    fn oidc_account_id_fallback_skips_empty_claims() {
-        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
-            br#"{
-                "sub": "24400320",
-                "preferred_username": "",
-                "email": "email@example.com"
-            }"#,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(
-            oidc_account_id_from_userinfo(&userinfo, &[], false).unwrap(),
-            "email@example.com"
-        );
-    }
-
-    #[test]
-    fn oidc_account_id_fallback_rejects_empty_claims() {
-        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
-            br#"{
-                "sub": "24400320",
-                "preferred_username": "",
-                "email": ""
-            }"#,
-            None,
-        )
-        .unwrap();
-
-        assert!(oidc_account_id_from_userinfo(&userinfo, &[], false).is_err());
-    }
-
-    #[test]
-    fn oidc_account_id_strips_at_suffix_when_configured() {
-        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
-            br#"{
-                "sub": "24400320",
-                "preferred_username": "preferred@example.com",
-                "email": "email@example.com"
-            }"#,
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(
-            oidc_account_id_from_userinfo(&userinfo, &[], true).unwrap(),
-            "preferred"
-        );
-    }
-
-    #[test]
-    fn oidc_account_id_rejects_empty_after_stripping_at_suffix() {
-        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
-            br#"{
-                "sub": "24400320",
-                "preferred_username": "@example.com",
-                "email": "email@example.com"
-            }"#,
-            None,
-        )
-        .unwrap();
-
-        assert!(oidc_account_id_from_userinfo(&userinfo, &[], true).is_err());
-    }
-
-    #[test]
-    fn validated_password_cache_action_preserves_setup_pin_next() {
-        let result = AuthResult::Next(AuthRequest::SetupPin {
-            msg: "Set up a PIN".to_string(),
-        });
-
-        match validated_password_cache_action(&result, true, Some("secret")) {
-            AuthCacheAction::PasswordHashUpdate { cred } => assert_eq!(cred, "secret"),
-            AuthCacheAction::None => panic!("expected password hash update"),
-        }
-    }
-
-    #[test]
-    fn validated_password_cache_action_skips_denied_and_disabled() {
-        let denied = AuthResult::Denied("no".to_string());
-        assert!(matches!(
-            validated_password_cache_action(&denied, true, Some("secret")),
-            AuthCacheAction::None
-        ));
-
-        let next = AuthResult::Next(AuthRequest::SetupPin {
-            msg: "Set up a PIN".to_string(),
-        });
-        assert!(matches!(
-            validated_password_cache_action(&next, false, Some("secret")),
-            AuthCacheAction::None
-        ));
-        assert!(matches!(
-            validated_password_cache_action(&next, true, None),
-            AuthCacheAction::None
-        ));
-    }
-
-    #[test]
-    fn mfa_message_prefers_verification_uri_complete() {
-        let payload = json!({
-            "device_code": "device-code",
-            "user_code": "USER-CODE",
-            "verification_uri": "https://login.example/device",
-            "verification_uri_complete": "https://login.example/device?user_code=USER-CODE",
-            "expires_in": 900,
-            "interval": 5
-        });
-        let details: DeviceAuthorizationResponse<_> = serde_json::from_value(payload).unwrap();
-        let (mfa, _) = mfa_from_oidc_device(&details).unwrap();
-
-        assert!(mfa
-            .msg
-            .contains("https://login.example/device?user_code=USER-CODE"));
-        assert!(mfa.msg.contains("https://login.example/device"));
-        assert!(mfa.msg.contains("USER-CODE"));
-    }
-
-    #[test]
-    fn mfa_message_falls_back_to_verification_uri() {
-        let payload = json!({
-            "device_code": "device-code",
-            "user_code": "USER-CODE",
-            "verification_uri": "https://login.example/device",
-            "expires_in": 900,
-            "interval": 5
-        });
-        let details: DeviceAuthorizationResponse<_> = serde_json::from_value(payload).unwrap();
-        let (mfa, _) = mfa_from_oidc_device(&details).unwrap();
-
-        assert!(mfa.msg.contains("https://login.example/device"));
-        assert!(mfa.msg.contains("USER-CODE"));
-    }
-
-    #[test]
-    fn orchestrator_extra_data_round_trip() {
-        let original = OidcMfaExtraData::Orchestrator {
-            state: OrchestratorFlowState {
-                session_id: "session-1".to_string(),
-                required_inputs: vec![OrchestratorRequiredInput {
-                    name: "password".to_string(),
-                    input_type: OrchestratorInputType::Password,
-                    prompt: Some("Password".to_string()),
-                    long_prompt: Some("Password expired".to_string()),
-                    optional: false,
-                }],
-                dag_json: Some("{\"device_code\":\"abc\"}".to_string()),
-            },
-        };
-
-        let serialized = serialize_oidc_mfa_extra_data(&original).unwrap();
-        let parsed = parse_oidc_mfa_extra_data(&serialized).unwrap();
-
-        match parsed {
-            OidcMfaExtraData::Orchestrator { state } => {
-                assert_eq!(state.session_id, "session-1");
-                assert_eq!(state.required_inputs.len(), 1);
-                assert_eq!(state.required_inputs[0].name, "password");
-                assert_eq!(
-                    state.required_inputs[0].long_prompt.as_deref(),
-                    Some("Password expired")
-                );
-                assert_eq!(state.dag_json.as_deref(), Some("{\"device_code\":\"abc\"}"));
-            }
-            OidcMfaExtraData::DeviceFlow { .. } => panic!("expected orchestrator state"),
-        }
-    }
-
-    #[test]
-    fn legacy_extra_data_defaults_to_device_flow() {
-        let legacy = "{\"legacy\":\"dag\"}";
-        let parsed = parse_oidc_mfa_extra_data(legacy).unwrap();
-
-        match parsed {
-            OidcMfaExtraData::DeviceFlow { dag_json } => assert_eq!(dag_json, legacy),
-            OidcMfaExtraData::Orchestrator { .. } => panic!("expected device flow fallback"),
-        }
-    }
-
-    #[test]
-    fn auth_request_prefers_password_prompt() {
-        let required_inputs = vec![
-            OrchestratorRequiredInput {
-                name: "otp".to_string(),
-                input_type: OrchestratorInputType::Otp,
-                prompt: Some("OTP".to_string()),
-                long_prompt: None,
-                optional: false,
-            },
-            OrchestratorRequiredInput {
-                name: "password".to_string(),
-                input_type: OrchestratorInputType::Password,
-                prompt: Some("Password".to_string()),
-                long_prompt: Some("Your password has expired".to_string()),
-                optional: false,
-            },
-        ];
-
-        let request = auth_request_from_orchestrator_inputs(&required_inputs, 2);
-        match request {
-            AuthRequest::Password {
-                prompt,
-                long_prompt,
-            } => {
-                assert_eq!(prompt.as_deref(), Some("Password"));
-                assert_eq!(long_prompt.as_deref(), Some("Your password has expired"));
-            }
-            _ => panic!("expected Password request"),
-        }
-    }
-
-    #[test]
-    fn auth_request_text_input_echoes_on() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "email".to_string(),
-            input_type: OrchestratorInputType::Text,
-            prompt: Some("Email".to_string()),
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let request = auth_request_from_orchestrator_inputs(&required_inputs, 2);
-        match request {
-            AuthRequest::Input { msg, echo_on } => {
-                assert_eq!(msg, "Email");
-                assert!(echo_on);
-            }
-            _ => panic!("expected Input request"),
-        }
-    }
-
-    #[test]
-    fn auth_request_otp_input_echoes_off() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "otp".to_string(),
-            input_type: OrchestratorInputType::Otp,
-            prompt: Some("OTP".to_string()),
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let request = auth_request_from_orchestrator_inputs(&required_inputs, 2);
-        match request {
-            AuthRequest::Input { msg, echo_on } => {
-                assert_eq!(msg, "OTP");
-                assert!(!echo_on);
-            }
-            _ => panic!("expected Input request"),
-        }
-    }
-
-    #[test]
-    fn auth_request_confirmation_maps_to_poll() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "approve".to_string(),
-            input_type: OrchestratorInputType::Confirmation,
-            prompt: Some("Approve in app".to_string()),
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let request = auth_request_from_orchestrator_inputs(&required_inputs, 5);
-        match request {
-            AuthRequest::MFAPoll {
-                msg,
-                polling_interval,
-                show_push_hint,
-            } => {
-                assert_eq!(msg, "Approve in app");
-                assert_eq!(polling_interval, 5);
-                assert!(!show_push_hint);
-            }
-            _ => panic!("expected MFAPoll request"),
-        }
-    }
-
-    #[test]
-    fn pam_password_maps_to_orchestrator_input() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "password".to_string(),
-            input_type: OrchestratorInputType::Password,
-            prompt: None,
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let mapped = orchestrator_inputs_from_pam_request(
-            PamAuthRequest::Password {
-                cred: "secret".to_string(),
-            },
-            &required_inputs,
-        )
-        .unwrap();
-
-        assert_eq!(mapped.len(), 1);
-        assert_eq!(mapped[0].name, "password");
-        assert_eq!(mapped[0].value, "secret");
-    }
-
-    #[test]
-    fn pam_input_maps_to_orchestrator_text_input() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "email".to_string(),
-            input_type: OrchestratorInputType::Text,
-            prompt: None,
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let mapped = orchestrator_inputs_from_pam_request(
-            PamAuthRequest::Input {
-                cred: "user@example.com".to_string(),
-            },
-            &required_inputs,
-        )
-        .unwrap();
-
-        assert_eq!(mapped.len(), 1);
-        assert_eq!(mapped[0].name, "email");
-        assert_eq!(mapped[0].value, "user@example.com");
-    }
-
-    #[test]
-    fn pam_invalid_step_returns_error() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "password".to_string(),
-            input_type: OrchestratorInputType::Password,
-            prompt: None,
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let result = orchestrator_inputs_from_pam_request(
-            PamAuthRequest::Pin {
-                cred: "1234".to_string(),
-            },
-            &required_inputs,
-        );
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn pam_poll_maps_confirmation_to_orchestrator_input() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "approve".to_string(),
-            input_type: OrchestratorInputType::Confirmation,
-            prompt: Some("Approve sign-in".to_string()),
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let mapped = orchestrator_inputs_from_pam_request(
-            PamAuthRequest::MFAPoll { poll_attempt: 1 },
-            &required_inputs,
-        )
-        .unwrap();
-
-        assert_eq!(mapped.len(), 1);
-        assert_eq!(mapped[0].name, "approve");
-        assert_eq!(mapped[0].value, "true");
-    }
-
-    #[test]
-    fn pam_poll_without_confirmation_inputs_returns_empty() {
-        let required_inputs = vec![OrchestratorRequiredInput {
-            name: "password".to_string(),
-            input_type: OrchestratorInputType::Password,
-            prompt: None,
-            long_prompt: None,
-            optional: false,
-        }];
-
-        let mapped = orchestrator_inputs_from_pam_request(
-            PamAuthRequest::MFAPoll { poll_attempt: 1 },
-            &required_inputs,
-        )
-        .unwrap();
-
-        assert!(mapped.is_empty());
-    }
-}
-
 const HIMMELBLAU_OIDC_NAMESPACE: uuid::Uuid = uuid::uuid!("e669513b-1345-4853-96a7-596243184319");
 const OFFLINE_NEXT_CHECK: Duration = Duration::from_secs(15);
 
@@ -4518,5 +3816,707 @@ impl IdProvider for OidcProvider {
         _tpm: &mut tpm::provider::BoxedDynTpm,
     ) -> Result<GroupToken, IdpError> {
         Err(IdpError::BadRequest)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod tests {
+    use super::{
+        auth_request_from_orchestrator_inputs, mfa_from_oidc_device, oidc_account_id_from_userinfo,
+        oidc_cache_refresh_token, oidc_hello_refresh_token_candidates, oidc_refresh_failure_state,
+        oidc_refresh_token_rejected, oidc_should_prompt_hello_setup,
+        orchestrator_inputs_from_pam_request, parse_oidc_mfa_extra_data,
+        ropc_is_invalid_credentials, serialize_oidc_mfa_extra_data,
+        validated_password_cache_action, OidcMfaExtraData, OidcTokenResponse, OidcUserInfoClaims,
+        OrchestratorFlowState, OrchestratorInputType, OrchestratorRequiredInput,
+    };
+    use crate::idprovider::common::{RefreshCache, RefreshCacheEntry};
+    use crate::idprovider::interface::{AuthCacheAction, AuthRequest, AuthResult, UserTokenState};
+    use crate::unix_proto::PamAuthRequest;
+    use himmelblau::error::{ErrorResponse, MsalError};
+    use oauth2::DeviceAuthorizationResponse;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn expired_browser_callback_is_rejected_before_accessing_client() {
+        let application = super::OidcApplication::new();
+        // Holding the client mutex proves expiration is checked before token exchange.
+        let _client = application.client.lock().await;
+        let (_, pkce) = super::PkceCodeChallenge::new_random_sha256();
+        let flow = super::OidcBrowserFlow {
+            redirect: super::RedirectUrl::new("http://localhost:8765/callback".into()).unwrap(),
+            csrf: super::CsrfToken::new("expected".into()),
+            pkce,
+            nonce: super::Nonce::new("nonce".into()),
+            expires: super::Instant::now(),
+        };
+        let callback = greeter_browser::Callback(
+            "http://localhost:8765/callback?code=secret&state=expected".into(),
+        );
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            application.redeem_browser_code(flow, &callback),
+        )
+        .await
+        .expect("expired callbacks must not access the client");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn oidc_device_endpoint_requires_https() {
+        for (url, accepted) in [
+            ("https://idp.example/device", true),
+            ("http://idp.example/device", false),
+            ("ftp://idp.example/device", false),
+        ] {
+            let endpoint = super::DeviceAuthorizationUrl::new(url.into()).unwrap();
+            assert_eq!(
+                super::require_https_device_endpoint(endpoint).is_ok(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
+    fn oidc_group_claims_extract_keycloak_groups_and_roles() {
+        let claims = json!({
+            "groups": ["/linux-users", "/admins"],
+            "realm_access": {
+                "roles": ["offline_access", "uma_authorization"]
+            },
+            "resource_access": {
+                "himmelblau": {
+                    "roles": ["login"]
+                },
+                "account": {
+                    "roles": ["manage-account"]
+                }
+            }
+        });
+
+        assert_eq!(
+            super::oidc_group_claims_from_value(&claims),
+            vec![
+                "/admins",
+                "/linux-users",
+                "login",
+                "manage-account",
+                "offline_access",
+                "uma_authorization",
+            ]
+        );
+    }
+
+    #[test]
+    fn oidc_group_claims_accept_single_string_group() {
+        let claims = json!({
+            "groups": " /linux-users "
+        });
+
+        assert_eq!(
+            super::oidc_group_claims_from_value(&claims),
+            vec!["/linux-users"]
+        );
+    }
+
+    #[test]
+    fn oidc_group_claims_reject_unsafe_group_names() {
+        let claims = json!({
+            "groups": [
+                "valid",
+                "bad:group",
+                "bad\ngroup",
+                "   "
+            ]
+        });
+
+        assert_eq!(super::oidc_group_claims_from_value(&claims), vec!["valid"]);
+    }
+
+    #[test]
+    fn oidc_refresh_invalidates_only_for_invalid_grant() {
+        assert!(matches!(
+            oidc_refresh_failure_state(&MsalError::RequestFailed("offline".to_string())),
+            UserTokenState::UseCached
+        ));
+        assert!(matches!(
+            oidc_refresh_failure_state(&MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: "refresh token expired".to_string(),
+                suberror: None,
+                error_codes: vec![],
+            })),
+            UserTokenState::NotFound
+        ));
+        for error in [
+            "invalid_client",
+            "invalid_scope",
+            "temporarily_unavailable",
+            "server_error",
+        ] {
+            assert!(matches!(
+                oidc_refresh_failure_state(&MsalError::AcquireTokenFailed(ErrorResponse {
+                    error: error.to_string(),
+                    error_description: "provider rejected the request".to_string(),
+                    suberror: None,
+                    error_codes: vec![],
+                })),
+                UserTokenState::UseCached
+            ));
+        }
+        for error in [
+            "Failed to read refresh token response body",
+            "Failed to parse refresh token error response",
+        ] {
+            assert!(matches!(
+                oidc_refresh_failure_state(&MsalError::GeneralFailure(error.to_string())),
+                UserTokenState::UseCached
+            ));
+        }
+    }
+
+    #[test]
+    fn oidc_refresh_token_rejected_only_for_invalid_grant() {
+        let rejected = |error: &str| {
+            oidc_refresh_token_rejected(&MsalError::AcquireTokenFailed(ErrorResponse {
+                error: error.to_string(),
+                error_description: "provider rejected the request".to_string(),
+                suberror: None,
+                error_codes: vec![],
+            }))
+        };
+        assert!(rejected("invalid_grant"));
+        assert!(!rejected("invalid_client"));
+        assert!(!rejected("server_error"));
+        assert!(!oidc_refresh_token_rejected(&MsalError::RequestFailed(
+            "offline".to_string()
+        )));
+    }
+
+    #[test]
+    fn oidc_hello_refresh_token_candidates_prefer_in_memory_token() {
+        // A background refresh rotated the token in memory after the PIN
+        // login sealed the previous one (#1874).
+        assert_eq!(
+            oidc_hello_refresh_token_candidates(
+                Some("rotated".to_string()),
+                Some("sealed".to_string())
+            ),
+            vec!["rotated".to_string(), "sealed".to_string()]
+        );
+        assert_eq!(
+            oidc_hello_refresh_token_candidates(Some("same".to_string()), Some("same".to_string())),
+            vec!["same".to_string()]
+        );
+        // After a daemon restart only the sealed token is left.
+        assert_eq!(
+            oidc_hello_refresh_token_candidates(None, Some("sealed".to_string())),
+            vec!["sealed".to_string()]
+        );
+        assert_eq!(
+            oidc_hello_refresh_token_candidates(Some("in-memory".to_string()), None),
+            vec!["in-memory".to_string()]
+        );
+        assert!(oidc_hello_refresh_token_candidates(None, None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn oidc_exchanged_refresh_token_replaces_in_memory_token() {
+        // A PIN login sealed the rotated token, then a later step failed. The
+        // next PIN login must not present the revoked token first (#1874).
+        let cache = RefreshCache::new();
+        cache
+            .add(
+                "user@example.com",
+                &RefreshCacheEntry::RefreshToken("consumed".to_string()),
+            )
+            .await;
+        let token: OidcTokenResponse = serde_json::from_value(json!({
+            "access_token": "access",
+            "token_type": "bearer",
+            "refresh_token": "rotated",
+        }))
+        .unwrap();
+
+        oidc_cache_refresh_token(&cache, "user@example.com", &token).await;
+
+        let in_memory = match cache.refresh_token("user@example.com").await {
+            Ok(RefreshCacheEntry::RefreshToken(refresh_token)) => Some(refresh_token),
+            _ => None,
+        };
+        assert_eq!(
+            oidc_hello_refresh_token_candidates(in_memory, Some("rotated".to_string())),
+            vec!["rotated".to_string()]
+        );
+    }
+
+    #[test]
+    fn ropc_invalid_credentials_detects_bad_password() {
+        // Keycloak / OneLogin wording for a wrong password.
+        assert!(ropc_is_invalid_credentials(Some(
+            "Invalid user credentials"
+        )));
+        // Case-insensitive matching.
+        assert!(ropc_is_invalid_credentials(Some(
+            "INVALID USER CREDENTIALS"
+        )));
+        // Entra embeds the AADSTS code and message in the description text.
+        assert!(ropc_is_invalid_credentials(Some(
+            "AADSTS50126: Error validating credentials due to invalid username or password."
+        )));
+        assert!(ropc_is_invalid_credentials(Some("Bad credentials")));
+    }
+
+    #[test]
+    fn ropc_invalid_credentials_ignores_mfa_and_unknown() {
+        // Keycloak returns this distinct message when OTP/MFA is required.
+        assert!(!ropc_is_invalid_credentials(Some(
+            "Account is not fully set up"
+        )));
+        assert!(!ropc_is_invalid_credentials(Some(
+            "MFA is required for this user"
+        )));
+        // Missing or unrecognized descriptions must not be treated as bad
+        // credentials (they fall back to the device flow).
+        assert!(!ropc_is_invalid_credentials(None));
+        assert!(!ropc_is_invalid_credentials(Some("something unexpected")));
+    }
+
+    #[test]
+    fn oidc_hello_setup_requires_missing_key_and_refresh_token() {
+        assert!(oidc_should_prompt_hello_setup(true, false, true, true));
+        assert!(!oidc_should_prompt_hello_setup(false, false, true, true));
+        assert!(!oidc_should_prompt_hello_setup(true, true, true, true));
+        assert!(!oidc_should_prompt_hello_setup(true, false, false, true));
+        assert!(!oidc_should_prompt_hello_setup(true, false, true, false));
+    }
+
+    #[test]
+    fn oidc_account_id_uses_first_matching_configured_claim() {
+        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
+            br#"{
+                "sub": "24400320",
+                "preferred_username": "preferred@example.com",
+                "email": "email@example.com",
+                "uid": "linuxuser"
+            }"#,
+            None,
+        )
+        .unwrap();
+
+        let claims = vec![
+            "missing".to_string(),
+            "uid".to_string(),
+            "email".to_string(),
+        ];
+
+        assert_eq!(
+            oidc_account_id_from_userinfo(&userinfo, &claims, false).unwrap(),
+            "linuxuser"
+        );
+    }
+
+    #[test]
+    fn oidc_account_id_falls_back_when_configured_claims_miss() {
+        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
+            br#"{
+                "sub": "24400320",
+                "preferred_username": "preferred@example.com",
+                "email": "email@example.com"
+            }"#,
+            None,
+        )
+        .unwrap();
+
+        let claims = vec!["uid".to_string(), "username".to_string()];
+
+        assert_eq!(
+            oidc_account_id_from_userinfo(&userinfo, &claims, false).unwrap(),
+            "preferred@example.com"
+        );
+    }
+
+    #[test]
+    fn oidc_account_id_fallback_skips_empty_claims() {
+        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
+            br#"{
+                "sub": "24400320",
+                "preferred_username": "",
+                "email": "email@example.com"
+            }"#,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            oidc_account_id_from_userinfo(&userinfo, &[], false).unwrap(),
+            "email@example.com"
+        );
+    }
+
+    #[test]
+    fn oidc_account_id_fallback_rejects_empty_claims() {
+        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
+            br#"{
+                "sub": "24400320",
+                "preferred_username": "",
+                "email": ""
+            }"#,
+            None,
+        )
+        .unwrap();
+
+        assert!(oidc_account_id_from_userinfo(&userinfo, &[], false).is_err());
+    }
+
+    #[test]
+    fn oidc_account_id_strips_at_suffix_when_configured() {
+        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
+            br#"{
+                "sub": "24400320",
+                "preferred_username": "preferred@example.com",
+                "email": "email@example.com"
+            }"#,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            oidc_account_id_from_userinfo(&userinfo, &[], true).unwrap(),
+            "preferred"
+        );
+    }
+
+    #[test]
+    fn oidc_account_id_rejects_empty_after_stripping_at_suffix() {
+        let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(
+            br#"{
+                "sub": "24400320",
+                "preferred_username": "@example.com",
+                "email": "email@example.com"
+            }"#,
+            None,
+        )
+        .unwrap();
+
+        assert!(oidc_account_id_from_userinfo(&userinfo, &[], true).is_err());
+    }
+
+    #[test]
+    fn validated_password_cache_action_preserves_setup_pin_next() {
+        let result = AuthResult::Next(AuthRequest::SetupPin {
+            msg: "Set up a PIN".to_string(),
+        });
+
+        match validated_password_cache_action(&result, true, Some("secret")) {
+            AuthCacheAction::PasswordHashUpdate { cred } => assert_eq!(cred, "secret"),
+            AuthCacheAction::None => panic!("expected password hash update"),
+        }
+    }
+
+    #[test]
+    fn validated_password_cache_action_skips_denied_and_disabled() {
+        let denied = AuthResult::Denied("no".to_string());
+        assert!(matches!(
+            validated_password_cache_action(&denied, true, Some("secret")),
+            AuthCacheAction::None
+        ));
+
+        let next = AuthResult::Next(AuthRequest::SetupPin {
+            msg: "Set up a PIN".to_string(),
+        });
+        assert!(matches!(
+            validated_password_cache_action(&next, false, Some("secret")),
+            AuthCacheAction::None
+        ));
+        assert!(matches!(
+            validated_password_cache_action(&next, true, None),
+            AuthCacheAction::None
+        ));
+    }
+
+    #[test]
+    fn mfa_message_prefers_verification_uri_complete() {
+        let payload = json!({
+            "device_code": "device-code",
+            "user_code": "USER-CODE",
+            "verification_uri": "https://login.example/device",
+            "verification_uri_complete": "https://login.example/device?user_code=USER-CODE",
+            "expires_in": 900,
+            "interval": 5
+        });
+        let details: DeviceAuthorizationResponse<_> = serde_json::from_value(payload).unwrap();
+        let (mfa, _) = mfa_from_oidc_device(&details).unwrap();
+
+        assert!(mfa
+            .msg
+            .contains("https://login.example/device?user_code=USER-CODE"));
+        assert!(mfa.msg.contains("https://login.example/device"));
+        assert!(mfa.msg.contains("USER-CODE"));
+    }
+
+    #[test]
+    fn mfa_message_falls_back_to_verification_uri() {
+        let payload = json!({
+            "device_code": "device-code",
+            "user_code": "USER-CODE",
+            "verification_uri": "https://login.example/device",
+            "expires_in": 900,
+            "interval": 5
+        });
+        let details: DeviceAuthorizationResponse<_> = serde_json::from_value(payload).unwrap();
+        let (mfa, _) = mfa_from_oidc_device(&details).unwrap();
+
+        assert!(mfa.msg.contains("https://login.example/device"));
+        assert!(mfa.msg.contains("USER-CODE"));
+    }
+
+    #[test]
+    fn orchestrator_extra_data_round_trip() {
+        let original = OidcMfaExtraData::Orchestrator {
+            state: OrchestratorFlowState {
+                session_id: "session-1".to_string(),
+                required_inputs: vec![OrchestratorRequiredInput {
+                    name: "password".to_string(),
+                    input_type: OrchestratorInputType::Password,
+                    prompt: Some("Password".to_string()),
+                    long_prompt: Some("Password expired".to_string()),
+                    optional: false,
+                }],
+                dag_json: Some("{\"device_code\":\"abc\"}".to_string()),
+            },
+        };
+
+        let serialized = serialize_oidc_mfa_extra_data(&original).unwrap();
+        let parsed = parse_oidc_mfa_extra_data(&serialized).unwrap();
+
+        match parsed {
+            OidcMfaExtraData::Orchestrator { state } => {
+                assert_eq!(state.session_id, "session-1");
+                assert_eq!(state.required_inputs.len(), 1);
+                assert_eq!(state.required_inputs[0].name, "password");
+                assert_eq!(
+                    state.required_inputs[0].long_prompt.as_deref(),
+                    Some("Password expired")
+                );
+                assert_eq!(state.dag_json.as_deref(), Some("{\"device_code\":\"abc\"}"));
+            }
+            OidcMfaExtraData::DeviceFlow { .. } => panic!("expected orchestrator state"),
+        }
+    }
+
+    #[test]
+    fn legacy_extra_data_defaults_to_device_flow() {
+        let legacy = "{\"legacy\":\"dag\"}";
+        let parsed = parse_oidc_mfa_extra_data(legacy).unwrap();
+
+        match parsed {
+            OidcMfaExtraData::DeviceFlow { dag_json } => assert_eq!(dag_json, legacy),
+            OidcMfaExtraData::Orchestrator { .. } => panic!("expected device flow fallback"),
+        }
+    }
+
+    #[test]
+    fn auth_request_prefers_password_prompt() {
+        let required_inputs = vec![
+            OrchestratorRequiredInput {
+                name: "otp".to_string(),
+                input_type: OrchestratorInputType::Otp,
+                prompt: Some("OTP".to_string()),
+                long_prompt: None,
+                optional: false,
+            },
+            OrchestratorRequiredInput {
+                name: "password".to_string(),
+                input_type: OrchestratorInputType::Password,
+                prompt: Some("Password".to_string()),
+                long_prompt: Some("Your password has expired".to_string()),
+                optional: false,
+            },
+        ];
+
+        let request = auth_request_from_orchestrator_inputs(&required_inputs, 2);
+        match request {
+            AuthRequest::Password {
+                prompt,
+                long_prompt,
+            } => {
+                assert_eq!(prompt.as_deref(), Some("Password"));
+                assert_eq!(long_prompt.as_deref(), Some("Your password has expired"));
+            }
+            _ => panic!("expected Password request"),
+        }
+    }
+
+    #[test]
+    fn auth_request_text_input_echoes_on() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "email".to_string(),
+            input_type: OrchestratorInputType::Text,
+            prompt: Some("Email".to_string()),
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let request = auth_request_from_orchestrator_inputs(&required_inputs, 2);
+        match request {
+            AuthRequest::Input { msg, echo_on } => {
+                assert_eq!(msg, "Email");
+                assert!(echo_on);
+            }
+            _ => panic!("expected Input request"),
+        }
+    }
+
+    #[test]
+    fn auth_request_otp_input_echoes_off() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "otp".to_string(),
+            input_type: OrchestratorInputType::Otp,
+            prompt: Some("OTP".to_string()),
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let request = auth_request_from_orchestrator_inputs(&required_inputs, 2);
+        match request {
+            AuthRequest::Input { msg, echo_on } => {
+                assert_eq!(msg, "OTP");
+                assert!(!echo_on);
+            }
+            _ => panic!("expected Input request"),
+        }
+    }
+
+    #[test]
+    fn auth_request_confirmation_maps_to_poll() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "approve".to_string(),
+            input_type: OrchestratorInputType::Confirmation,
+            prompt: Some("Approve in app".to_string()),
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let request = auth_request_from_orchestrator_inputs(&required_inputs, 5);
+        match request {
+            AuthRequest::MFAPoll {
+                msg,
+                polling_interval,
+                show_push_hint,
+            } => {
+                assert_eq!(msg, "Approve in app");
+                assert_eq!(polling_interval, 5);
+                assert!(!show_push_hint);
+            }
+            _ => panic!("expected MFAPoll request"),
+        }
+    }
+
+    #[test]
+    fn pam_password_maps_to_orchestrator_input() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "password".to_string(),
+            input_type: OrchestratorInputType::Password,
+            prompt: None,
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let mapped = orchestrator_inputs_from_pam_request(
+            PamAuthRequest::Password {
+                cred: "secret".to_string(),
+            },
+            &required_inputs,
+        )
+        .unwrap();
+
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].name, "password");
+        assert_eq!(mapped[0].value, "secret");
+    }
+
+    #[test]
+    fn pam_input_maps_to_orchestrator_text_input() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "email".to_string(),
+            input_type: OrchestratorInputType::Text,
+            prompt: None,
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let mapped = orchestrator_inputs_from_pam_request(
+            PamAuthRequest::Input {
+                cred: "user@example.com".to_string(),
+            },
+            &required_inputs,
+        )
+        .unwrap();
+
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].name, "email");
+        assert_eq!(mapped[0].value, "user@example.com");
+    }
+
+    #[test]
+    fn pam_invalid_step_returns_error() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "password".to_string(),
+            input_type: OrchestratorInputType::Password,
+            prompt: None,
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let result = orchestrator_inputs_from_pam_request(
+            PamAuthRequest::Pin {
+                cred: "1234".to_string(),
+            },
+            &required_inputs,
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn pam_poll_maps_confirmation_to_orchestrator_input() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "approve".to_string(),
+            input_type: OrchestratorInputType::Confirmation,
+            prompt: Some("Approve sign-in".to_string()),
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let mapped = orchestrator_inputs_from_pam_request(
+            PamAuthRequest::MFAPoll { poll_attempt: 1 },
+            &required_inputs,
+        )
+        .unwrap();
+
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].name, "approve");
+        assert_eq!(mapped[0].value, "true");
+    }
+
+    #[test]
+    fn pam_poll_without_confirmation_inputs_returns_empty() {
+        let required_inputs = vec![OrchestratorRequiredInput {
+            name: "password".to_string(),
+            input_type: OrchestratorInputType::Password,
+            prompt: None,
+            long_prompt: None,
+            optional: false,
+        }];
+
+        let mapped = orchestrator_inputs_from_pam_request(
+            PamAuthRequest::MFAPoll { poll_attempt: 1 },
+            &required_inputs,
+        )
+        .unwrap();
+
+        assert!(mapped.is_empty());
     }
 }

@@ -28,8 +28,10 @@ libloading = "0.8.7"
 
 [package.metadata.deb]
 name = "himmelblau-qr-greeter"
-# A versioned Chromium dependency excludes Ubuntu's unversioned Snap wrapper provide.
-depends = ["gnome-shell", "gdm3", "dconf-cli", "systemd", "systemd-sysusers | systemd-standalone-sysusers", "udev", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6", "chromium (>= 1) | google-chrome-stable"]
+depends = ["gnome-shell", "gdm3", "dconf-cli", "systemd", "systemd-sysusers | systemd-standalone-sysusers", "udev", "himmelblau", "xvfb", "xauth", "acl", "libx11-6", "libxtst6"]
+# Strongly recommend a native browser for GDM sign-in; without one, use DAG auth.
+# The version excludes Ubuntu's unversioned Chromium Snap wrapper provide.
+recommends = ["chromium (>= 1) | google-chrome-stable"]
 assets = [
   ["target/release/himmelblau-greeter-browser", "usr/libexec/himmelblau-greeter-browser", "755"],
   ["../../src/qr-greeter/system/himmelblau-greeter-dispatch", "usr/libexec/himmelblau-greeter-dispatch", "755"],
@@ -91,4 +93,7 @@ xorg-x11-server-Xvfb = "*"
 "/usr/bin/xvfb-run" = "*"
 "libX11.so.6()(64bit)" = "*"
 "libXtst.so.6()(64bit)" = "*"
+
+# Keep installs/upgrades possible without a browser, using the DAG fallback.
+[package.metadata.generate-rpm.recommends]
 "(chromium or chromium-freeworld or google-chrome-stable)" = ""
