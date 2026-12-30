@@ -31,7 +31,9 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7
 
       - name: Generate Cargo.nix
-        run: nix run nixpkgs#crate2nix -- generate
+        # Match the generator to the repository's locked Nix build inputs.
+        # The runner's floating nixpkgs can select a different crate2nix format.
+        run: nix run --inputs-from . nixpkgs#crate2nix -- generate
 
       - name: Check for modifications
         id: check

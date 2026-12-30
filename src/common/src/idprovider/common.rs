@@ -1521,6 +1521,252 @@ macro_rules! impl_setup_hello_totp_with_storage_key {
     }};
 }
 
+// Shared identity mapping for standard OIDC and Interaction Code providers.
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct OidcAdditionalUserInfoClaims(HashMap<String, Value>);
+impl AdditionalClaims for OidcAdditionalUserInfoClaims {}
+
+pub(crate) type OidcUserInfoClaims = UserInfoClaims<OidcAdditionalUserInfoClaims, CoreGenderClaim>;
+
+fn value_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn oidc_claim_string(userinfo_json: &Value, claim: &str) -> Option<String> {
+    match userinfo_json.get(claim) {
+        Some(Value::String(value)) if !value.is_empty() => Some(value.to_string()),
+        Some(value) => {
+            if matches!(value, Value::String(_)) {
+                warn!(
+                    claim,
+                    "OIDC account ID claim is present but is an empty string"
+                );
+            } else {
+                warn!(
+                    claim,
+                    value_type = value_type_name(value),
+                    "OIDC account ID claim is present but is not a string"
+                );
+            }
+            None
+        }
+        None => None,
+    }
+}
+
+fn oidc_fallback_account_id(userinfo: &OidcUserInfoClaims) -> Option<String> {
+    userinfo
+        .preferred_username()
+        .map(|username| username.to_string())
+        .filter(|username| !username.is_empty())
+        .or_else(|| {
+            userinfo
+                .email()
+                .map(|email| email.to_string())
+                .filter(|email| !email.is_empty())
+        })
+}
+
+pub(crate) fn oidc_account_id_from_userinfo(
+    userinfo: &OidcUserInfoClaims,
+    configured_claims: &[String],
+    strip_at_suffix: bool,
+) -> Result<String, IdpError> {
+    let account_id = if configured_claims.is_empty() {
+        oidc_fallback_account_id(userinfo).ok_or_else(|| {
+            error!("Missing non-empty preferred_username and email claims in userinfo");
+            IdpError::BadRequest
+        })?
+    } else {
+        let userinfo_json = serde_json::to_value(userinfo).map_err(|e| {
+            error!(?e, "Failed to serialize OIDC userinfo claims");
+            IdpError::BadRequest
+        })?;
+
+        let mut configured_account_id = None;
+        for claim in configured_claims {
+            if let Some(account_id) = oidc_claim_string(&userinfo_json, claim) {
+                configured_account_id = Some(account_id);
+                break;
+            }
+        }
+
+        if let Some(account_id) = configured_account_id {
+            account_id
+        } else {
+            warn!(
+                claims = ?configured_claims,
+                "Configured OIDC account ID claims did not match any non-empty string userinfo claim; falling back to preferred_username, then email"
+            );
+
+            oidc_fallback_account_id(userinfo).ok_or_else(|| {
+                error!(
+                    claims = ?configured_claims,
+                    "Configured OIDC account ID claims did not match and fallback preferred_username/email claims are missing or empty"
+                );
+                IdpError::BadRequest
+            })?
+        }
+    };
+
+    if strip_at_suffix {
+        let account_id = account_id
+            .split_once('@')
+            .map(|(local, _)| local.to_string())
+            .unwrap_or(account_id);
+        if account_id.is_empty() {
+            error!("OIDC account ID is empty after stripping @suffix");
+            Err(IdpError::BadRequest)
+        } else {
+            Ok(account_id)
+        }
+    } else {
+        Ok(account_id)
+    }
+}
+
+fn oidc_extract_claim_string(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.contains(':') || value.chars().any(char::is_control) {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn oidc_claim_strings(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(group)) => oidc_extract_claim_string(group).into_iter().collect(),
+        Some(Value::Array(groups)) => groups
+            .iter()
+            .filter_map(|group| group.as_str().and_then(oidc_extract_claim_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn oidc_group_claims_from_value(claims: &Value) -> Vec<String> {
+    let mut groups = oidc_claim_strings(claims.get("groups"));
+
+    if let Some(Value::Object(realm_access)) = claims.get("realm_access") {
+        groups.extend(oidc_claim_strings(realm_access.get("roles")));
+    }
+
+    if let Some(Value::Object(resource_access)) = claims.get("resource_access") {
+        for resource in resource_access.values() {
+            if let Value::Object(resource_claims) = resource {
+                groups.extend(oidc_claim_strings(resource_claims.get("roles")));
+            }
+        }
+    }
+
+    groups.sort();
+    groups.dedup();
+    groups
+}
+
+pub(crate) fn oidc_group_tokens_from_claims(
+    group_claims: Vec<String>,
+    idmap: &Idmap,
+    tenant_id: &Uuid,
+) -> Vec<GroupToken> {
+    group_claims
+        .into_iter()
+        .filter_map(|group| {
+            let uuid = Uuid::new_v5(tenant_id, group.as_bytes());
+            let gidnumber = match idmap.gen_to_unix(&tenant_id.to_string(), &group) {
+                Ok(gidnumber) => gidnumber,
+                Err(e) => {
+                    error!(?e, group = %group, "Failed mapping OIDC group claim");
+                    return None;
+                }
+            };
+
+            Some(GroupToken {
+                name: group.clone(),
+                spn: group,
+                uuid,
+                gidnumber,
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn oidc_user_token_from_claims(
+    claims: &serde_json::Value,
+    shell: String,
+    idmap: &tokio::sync::Mutex<Idmap>,
+    tenant_id: &uuid::Uuid,
+    account_id_claims: &[String],
+    strip_at_suffix: bool,
+) -> Result<UserToken, IdpError> {
+    let bytes = serde_json::to_vec(claims).map_err(|_| IdpError::BadRequest)?;
+    let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(&bytes, None)
+        .map_err(|_| IdpError::BadRequest)?;
+    let group_claims = oidc_group_claims_from_value(claims);
+    let account_id = oidc_account_id_from_userinfo(&userinfo, account_id_claims, strip_at_suffix)?;
+
+    let subject = userinfo.subject().to_string();
+    let object_id = uuid::Uuid::new_v5(tenant_id, subject.as_bytes());
+
+    let idmap_cache = StaticIdCache::new(ID_MAP_CACHE, false).map_err(|e| {
+        error!("Failed reading from the idmap cache: {:?}", e);
+        IdpError::BadRequest
+    })?;
+
+    let idmap = idmap.lock().await;
+    let oidc_groups = oidc_group_tokens_from_claims(group_claims, &idmap, tenant_id);
+
+    let (uid, gid) = match idmap_cache.get_user_by_name(&account_id) {
+        Some(user) => (user.uid, user.gid),
+        None => {
+            let gid = idmap
+                .gen_to_unix(&tenant_id.to_string(), &account_id)
+                .map_err(|e| {
+                    error!("{:?}", e);
+                    IdpError::BadRequest
+                })?;
+            (gid, gid)
+        }
+    };
+
+    let displayname = userinfo
+        .name()
+        .and_then(|n| n.get(None))
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+
+    let displayname = flip_displayname_comma(&displayname);
+
+    let mut groups = vec![GroupToken {
+        name: account_id.to_string(),
+        spn: account_id.to_string(),
+        uuid: object_id,
+        gidnumber: gid,
+    }];
+    groups.extend(oidc_groups);
+
+    Ok(UserToken {
+        name: account_id.to_string(),
+        spn: account_id.to_string(),
+        uuid: object_id,
+        real_gidnumber: Some(uid),
+        gidnumber: gid,
+        displayname,
+        shell: Some(shell),
+        groups,
+        tenant_id: Some(*tenant_id),
+        valid: true,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
@@ -2451,250 +2697,4 @@ mod tests {
         ));
         Ok(())
     }
-}
-
-// Shared identity mapping for standard OIDC and Interaction Code providers.
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct OidcAdditionalUserInfoClaims(HashMap<String, Value>);
-impl AdditionalClaims for OidcAdditionalUserInfoClaims {}
-
-pub(crate) type OidcUserInfoClaims = UserInfoClaims<OidcAdditionalUserInfoClaims, CoreGenderClaim>;
-
-fn value_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn oidc_claim_string(userinfo_json: &Value, claim: &str) -> Option<String> {
-    match userinfo_json.get(claim) {
-        Some(Value::String(value)) if !value.is_empty() => Some(value.to_string()),
-        Some(value) => {
-            if matches!(value, Value::String(_)) {
-                warn!(
-                    claim,
-                    "OIDC account ID claim is present but is an empty string"
-                );
-            } else {
-                warn!(
-                    claim,
-                    value_type = value_type_name(value),
-                    "OIDC account ID claim is present but is not a string"
-                );
-            }
-            None
-        }
-        None => None,
-    }
-}
-
-fn oidc_fallback_account_id(userinfo: &OidcUserInfoClaims) -> Option<String> {
-    userinfo
-        .preferred_username()
-        .map(|username| username.to_string())
-        .filter(|username| !username.is_empty())
-        .or_else(|| {
-            userinfo
-                .email()
-                .map(|email| email.to_string())
-                .filter(|email| !email.is_empty())
-        })
-}
-
-pub(crate) fn oidc_account_id_from_userinfo(
-    userinfo: &OidcUserInfoClaims,
-    configured_claims: &[String],
-    strip_at_suffix: bool,
-) -> Result<String, IdpError> {
-    let account_id = if configured_claims.is_empty() {
-        oidc_fallback_account_id(userinfo).ok_or_else(|| {
-            error!("Missing non-empty preferred_username and email claims in userinfo");
-            IdpError::BadRequest
-        })?
-    } else {
-        let userinfo_json = serde_json::to_value(userinfo).map_err(|e| {
-            error!(?e, "Failed to serialize OIDC userinfo claims");
-            IdpError::BadRequest
-        })?;
-
-        let mut configured_account_id = None;
-        for claim in configured_claims {
-            if let Some(account_id) = oidc_claim_string(&userinfo_json, claim) {
-                configured_account_id = Some(account_id);
-                break;
-            }
-        }
-
-        if let Some(account_id) = configured_account_id {
-            account_id
-        } else {
-            warn!(
-                claims = ?configured_claims,
-                "Configured OIDC account ID claims did not match any non-empty string userinfo claim; falling back to preferred_username, then email"
-            );
-
-            oidc_fallback_account_id(userinfo).ok_or_else(|| {
-                error!(
-                    claims = ?configured_claims,
-                    "Configured OIDC account ID claims did not match and fallback preferred_username/email claims are missing or empty"
-                );
-                IdpError::BadRequest
-            })?
-        }
-    };
-
-    if strip_at_suffix {
-        let account_id = account_id
-            .split_once('@')
-            .map(|(local, _)| local.to_string())
-            .unwrap_or(account_id);
-        if account_id.is_empty() {
-            error!("OIDC account ID is empty after stripping @suffix");
-            Err(IdpError::BadRequest)
-        } else {
-            Ok(account_id)
-        }
-    } else {
-        Ok(account_id)
-    }
-}
-
-fn oidc_extract_claim_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() || value.contains(':') || value.chars().any(char::is_control) {
-        None
-    } else {
-        Some(value.to_string())
-    }
-}
-
-fn oidc_claim_strings(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::String(group)) => oidc_extract_claim_string(group).into_iter().collect(),
-        Some(Value::Array(groups)) => groups
-            .iter()
-            .filter_map(|group| group.as_str().and_then(oidc_extract_claim_string))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-pub(crate) fn oidc_group_claims_from_value(claims: &Value) -> Vec<String> {
-    let mut groups = oidc_claim_strings(claims.get("groups"));
-
-    if let Some(Value::Object(realm_access)) = claims.get("realm_access") {
-        groups.extend(oidc_claim_strings(realm_access.get("roles")));
-    }
-
-    if let Some(Value::Object(resource_access)) = claims.get("resource_access") {
-        for resource in resource_access.values() {
-            if let Value::Object(resource_claims) = resource {
-                groups.extend(oidc_claim_strings(resource_claims.get("roles")));
-            }
-        }
-    }
-
-    groups.sort();
-    groups.dedup();
-    groups
-}
-
-pub(crate) fn oidc_group_tokens_from_claims(
-    group_claims: Vec<String>,
-    idmap: &Idmap,
-    tenant_id: &Uuid,
-) -> Vec<GroupToken> {
-    group_claims
-        .into_iter()
-        .filter_map(|group| {
-            let uuid = Uuid::new_v5(tenant_id, group.as_bytes());
-            let gidnumber = match idmap.gen_to_unix(&tenant_id.to_string(), &group) {
-                Ok(gidnumber) => gidnumber,
-                Err(e) => {
-                    error!(?e, group = %group, "Failed mapping OIDC group claim");
-                    return None;
-                }
-            };
-
-            Some(GroupToken {
-                name: group.clone(),
-                spn: group,
-                uuid,
-                gidnumber,
-            })
-        })
-        .collect()
-}
-
-pub(crate) async fn oidc_user_token_from_claims(
-    claims: &serde_json::Value,
-    shell: String,
-    idmap: &tokio::sync::Mutex<Idmap>,
-    tenant_id: &uuid::Uuid,
-    account_id_claims: &[String],
-    strip_at_suffix: bool,
-) -> Result<UserToken, IdpError> {
-    let bytes = serde_json::to_vec(claims).map_err(|_| IdpError::BadRequest)?;
-    let userinfo = OidcUserInfoClaims::from_json::<reqwest::Error>(&bytes, None)
-        .map_err(|_| IdpError::BadRequest)?;
-    let group_claims = oidc_group_claims_from_value(claims);
-    let account_id = oidc_account_id_from_userinfo(&userinfo, account_id_claims, strip_at_suffix)?;
-
-    let subject = userinfo.subject().to_string();
-    let object_id = uuid::Uuid::new_v5(tenant_id, subject.as_bytes());
-
-    let idmap_cache = StaticIdCache::new(ID_MAP_CACHE, false).map_err(|e| {
-        error!("Failed reading from the idmap cache: {:?}", e);
-        IdpError::BadRequest
-    })?;
-
-    let idmap = idmap.lock().await;
-    let oidc_groups = oidc_group_tokens_from_claims(group_claims, &idmap, tenant_id);
-
-    let (uid, gid) = match idmap_cache.get_user_by_name(&account_id) {
-        Some(user) => (user.uid, user.gid),
-        None => {
-            let gid = idmap
-                .gen_to_unix(&tenant_id.to_string(), &account_id)
-                .map_err(|e| {
-                    error!("{:?}", e);
-                    IdpError::BadRequest
-                })?;
-            (gid, gid)
-        }
-    };
-
-    let displayname = userinfo
-        .name()
-        .and_then(|n| n.get(None))
-        .map(|n| n.to_string())
-        .unwrap_or_default();
-
-    let displayname = flip_displayname_comma(&displayname);
-
-    let mut groups = vec![GroupToken {
-        name: account_id.to_string(),
-        spn: account_id.to_string(),
-        uuid: object_id,
-        gidnumber: gid,
-    }];
-    groups.extend(oidc_groups);
-
-    Ok(UserToken {
-        name: account_id.to_string(),
-        spn: account_id.to_string(),
-        uuid: object_id,
-        real_gidnumber: Some(uid),
-        gidnumber: gid,
-        displayname,
-        shell: Some(shell),
-        groups,
-        tenant_id: Some(*tenant_id),
-        valid: true,
-    })
 }
