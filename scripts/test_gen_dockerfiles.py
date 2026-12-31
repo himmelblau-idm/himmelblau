@@ -1,7 +1,10 @@
 import importlib.util
 import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -233,6 +236,45 @@ class DebianBuildTests(unittest.TestCase):
             "questing questing-updates questing-backports",
             "questing-security",
         ])
+
+    @unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("make"), "requires dpkg-deb and make")
+    def test_arm64_collection_keeps_apparmor_relationships(self):
+        repo = MODULE_PATH.parent.parent
+        distro = "ubuntu24.04"
+        target = gen_dockerfiles.ARCH_MAP["arm64"]["rust_target"]
+        cmd = gen_dockerfiles.build_deb_final_cmd([], distro, cross_target=target)
+        package_dir = re.search(r"--package-dir=([^ ]+)", cmd).group(1)
+        plan = subprocess.check_output(
+            ["make", "-n", "DOCKER=docker", f"arm64-{distro}"], cwd=repo, text=True,
+        )
+        collect = next(shlex.split(line)[0] for line in plan.splitlines()
+                       if "*.deb" in line and "./packaging/" in line)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "packaging").mkdir()
+            (root / "pkg/DEBIAN").mkdir(parents=True)
+            (root / "pkg/DEBIAN/control").write_text(
+                "Package: himmelblau-apparmor\nVersion: 4.0.12-ubuntu24.04\nArchitecture: arm64\n"
+                "Maintainer: Test <test@example.org>\nDescription: collection fixture\n"
+            )
+            # cargo-deb produces both paths; only one copy gets patched.
+            name = "himmelblau-apparmor_4.0.12-ubuntu24.04_arm64.deb"
+            native = root / "target/debian"
+            cross = root / "target" / target / "debian"
+            for directory in (native, cross):
+                directory.mkdir(parents=True)
+            subprocess.run(["dpkg-deb", "-b", root / "pkg", native / name], check=True)
+            shutil.copyfile(native / name, cross / name)
+            subprocess.run([
+                sys.executable, repo / "scripts/patch_apparmor_deb_relationships.py",
+                f"--distro={distro}", f"--package-dir={package_dir}",
+            ], cwd=root, check=True)
+            subprocess.run(["/bin/sh", "-c", collect], cwd=root, check=True)
+            for field in ("Breaks", "Replaces"):
+                value = subprocess.check_output(
+                    ["dpkg-deb", "-f", root / "packaging" / name, field], text=True,
+                )
+                self.assertEqual(value.strip(), f"pam-himmelblau (<= 4.0.0-{distro}~20260518)")
 
     def test_all_debian_recipes_compile_once_then_package_without_building(self):
         for name, config in gen_dockerfiles.DISTS.items():
