@@ -97,6 +97,7 @@ test-sso-policies: ## Run isolated browser policy regressions
 	python3 -B scripts/test_sso_policies_scripts.py
 
 test-nss-scripts: ## Run isolated stable NSS script regressions
+	sh src/nss/tests/test-update-nss.sh
 	python3 -B scripts/test_nss_scripts.py
 
 test-selinux: ## Test the SELinux policy to ensure it builds
