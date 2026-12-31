@@ -1,4 +1,4 @@
-const URL_RE = /https?:\/\/[^\s<>"')\]]+/g;
+const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
 
 function extractUrls(message, urlRegex = URL_RE) {
     if (!message) {

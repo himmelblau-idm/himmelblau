@@ -34,6 +34,11 @@ function run() {
     });
     assertEqual(selectionBase.url, baseUrl, 'falls back to base url');
     assertFalse(selectionBase.usedComplete, 'marks base url used');
+
+    // Broker messages wrap device-login URLs in Markdown backticks.
+    const brokerMessage = 'To sign in, use a web browser to open the page `https://login.microsoft.com/device` and enter the code `BESBK78A2`.';
+    const selectionBroker = selectDeviceFlowUrl(brokerMessage);
+    assertEqual(selectionBroker.url, 'https://login.microsoft.com/device', 'extracts backtick-quoted URL');
 }
 
 run();
