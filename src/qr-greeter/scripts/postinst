@@ -10,7 +10,8 @@ esac
 # This service group must exist locally before the socket is enabled. During
 # installation NSS providers (including Himmelblau) may be unavailable. --root
 # makes sysusers consult the local account files instead of those providers.
-systemd-sysusers --root="${DPKG_ROOT:-/}" /usr/lib/sysusers.d/himmelblau-greeter.conf || exit 1
+# A basename lets sysusers find the definition under the selected root.
+systemd-sysusers --root="${DPKG_ROOT:-/}" himmelblau-greeter.conf || exit 1
 
 # Some systemd versions report a lookup error but still exit successfully.
 if ! grep -q '^himmelblau-greeter:' "${DPKG_ROOT:-}/etc/group"; then

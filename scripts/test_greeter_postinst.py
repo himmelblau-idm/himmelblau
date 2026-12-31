@@ -1,13 +1,14 @@
 """Exercise greeter group provisioning without changing the host."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "src/qr-greeter/scripts/postinst"
-SYSUSERS = "systemd-sysusers --root=/ /usr/lib/sysusers.d/himmelblau-greeter.conf"
+SYSUSERS = "systemd-sysusers --root=/ himmelblau-greeter.conf"
 ENABLE = "enable himmelblau-greeter-browser.socket"
 
 
@@ -39,6 +40,26 @@ class GreeterPostinstTests(unittest.TestCase):
         result, calls = self.run_postinst("configure")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(calls.index(SYSUSERS), calls.index(ENABLE))
+
+    @unittest.skipUnless(shutil.which("systemd-sysusers"), "requires systemd-sysusers")
+    def test_definition_only_in_dpkg_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "etc").mkdir()
+            definitions = root / "usr/lib/sysusers.d"
+            definitions.mkdir(parents=True)
+            shutil.copy(SCRIPT.parent.parent / "system/himmelblau-greeter.conf", definitions)
+
+            # Keep host service management and desktop tools out of PATH.
+            for tool in ("systemd-sysusers", "grep"):
+                (root / tool).symlink_to(shutil.which(tool))
+            (root / "systemctl").symlink_to("/bin/false")
+            result = subprocess.run(
+                ["/bin/sh", str(SCRIPT), "configure"],
+                env={"PATH": tmp, "DPKG_ROOT": tmp}, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertRegex((root / "etc/group").read_text(), r"(?m)^himmelblau-greeter:")
 
     def test_missing_or_failed_sysusers_stops_setup(self):
         for action in ("configure", "1", "2"):
