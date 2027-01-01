@@ -92,10 +92,10 @@ sketching = "1.10.0"
 tracing-forest = "^0.1.6"
 rusqlite = "^0.37.0"
 hashbrown = { version = "0.17.0", features = ["serde", "inline-more"] }
-lru = "^0.18.0"
+lru = "^0.19.3"
 kanidm_lib_crypto = "1.7.4"
 kanidm_utils_users = "~1.7.4"
-walkdir = "2"
+walkdir = "3"
 csv = "1.4.0"
 notify-debouncer-full = { version = "0.5" }
 utoipa = "4.2.0"
