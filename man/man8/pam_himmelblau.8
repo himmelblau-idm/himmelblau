@@ -6,7 +6,7 @@
 Himmelblau
 .SH SYNOPSIS
 \f[B]pam_himmelblau.so\f[R] [debug] [use_first_pass]
-[ignore_unknown_user] [mfa_poll_prompt] [no_hello_pin] [no_info_prompt] [try_unseal]
+[ignore_unknown_user] [mfa_poll_prompt] [no_hello_pin] [no_info_prompt] [prepare_local_authtok] [try_unseal]
 .SH DESCRIPTION
 \f[B]pam_himmelblau\f[R] is a PAM module that authenticates users
 against Microsoft Azure Entra ID using the Himmelblau daemon
@@ -62,6 +62,15 @@ a single \f[CR]PAM_PROMPT_ECHO_OFF\f[R] instead of sending a separate
 \f[CR]PAM_TEXT_INFO\f[R] message first.
 Required for PAM consumers that cannot carry a standalone info message during
 authentication, such as the MariaDB \f[CR]auth_pam\f[R] dialog relay.
+.IP \(bu 2
+\f[B]prepare_local_authtok\f[R]
+.PD 0
+.P
+.PD
+For the initial Debian password profile only. Ask Linux-PAM to collect the
+new local password for a following \f[CR]pam_unix.so use_authtok\f[R] rule.
+The local account still returns \f[CR]PAM_IGNORE\f[R] on success; the
+downstream stack validates and changes the password.
 .IP \(bu 2
 \f[B]try_unseal\f[R]
 .PD 0

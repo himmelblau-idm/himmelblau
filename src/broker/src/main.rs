@@ -417,6 +417,7 @@ impl InteractiveSessionBroker {
             no_hello_pin: false,
             no_info_prompt: false,
             set_authtok: false,
+            prepare_local_authtok: false,
             try_unseal: false,
             force_reauth: false,
         };
