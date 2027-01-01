@@ -24,6 +24,15 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         deb-systemd-helper enable himmelblau-greeter-browser.socket >/dev/null || true
     fi
     deb-systemd-helper update-state himmelblau-greeter-browser.socket >/dev/null || true
+elif [ -e /run/ostree-booted ] && [ "${SYSTEMD_OFFLINE:-}" = 1 ]; then
+    # rpm-ostree ignores plain systemctl enable. Write the deployment's
+    # default under /etc instead; OSTree merges administrator changes at
+    # deployment time. Do not rely on a marker in the shared, read-only /var.
+    socket=himmelblau-greeter-browser.socket
+    case "$(systemctl --root=/ is-enabled "$socket" 2>/dev/null || true)" in
+        masked|masked-runtime|enabled) ;;
+        *) systemctl --root=/ enable "$socket" ;;
+    esac
 elif [ "${1:-0}" -ge 1 ] 2>/dev/null && [ ! -e /var/lib/himmelblau-qr-greeter/browser-socket-initialized ]; then
     systemctl enable himmelblau-greeter-browser.socket >/dev/null 2>&1 || true
     install -d -m 0755 /var/lib/himmelblau-qr-greeter
