@@ -95,6 +95,7 @@ use std::time::Duration;
 use himmelblau_unix_common::auth::{
     authenticate_with_client, fido_auth, wait_for_daemon_client, MessagePrinter,
 };
+use himmelblau_unix_common::config::is_local_account;
 use himmelblau_unix_common::pam::Options;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
@@ -433,6 +434,16 @@ fn local_password_result(
     PamResultCode::PAM_IGNORE
 }
 
+/// The daemon's answer for a user it does not know, which is what a local
+/// /etc/passwd account without a user map entry is.
+fn unknown_user_code(opts: &Options) -> PamResultCode {
+    if opts.ignore_unknown_user {
+        PamResultCode::PAM_IGNORE
+    } else {
+        PamResultCode::PAM_USER_UNKNOWN
+    }
+}
+
 impl PamHooks for PamKanidm {
     #[instrument(skip(pamh, args, _flags))]
     fn acct_mgmt(pamh: &PamHandle, args: Vec<&CStr>, _flags: PamFlag) -> PamResultCode {
@@ -466,7 +477,8 @@ impl PamHooks for PamKanidm {
         let user_map = UserMap::new(&cfg.get_user_map_file());
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None if is_local_account(&account_id) => return unknown_user_code(&opts),
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -591,7 +603,8 @@ impl PamHooks for PamKanidm {
         let user_map = UserMap::new(&cfg.get_user_map_file());
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None if is_local_account(&account_id) => return unknown_user_code(&opts),
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -727,10 +740,18 @@ impl PamHooks for PamKanidm {
             Ok(cfg) => cfg,
             Err(e) => return e,
         };
+        // An unmapped local user skips the daemon, but pam_unix may still
+        // need the password token when this profile is first in the stack.
+        let local_result = || {
+            local_password_result(flags, opts.prepare_local_authtok, || {
+                pamh.prepare_local_authtok()
+            })
+        };
         let user_map = UserMap::new(&cfg.get_user_map_file());
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None if is_local_account(&account_id) => return local_result(),
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -743,11 +764,7 @@ impl PamHooks for PamKanidm {
         // check and left it unable to handle the UPDATE_AUTHTOK phase.
         let (_, domain) = match split_username(&account_id) {
             Some(resp) => resp,
-            None => {
-                return local_password_result(flags, opts.prepare_local_authtok, || {
-                    pamh.prepare_local_authtok()
-                });
-            }
+            None => return local_result(),
         };
 
         if flags & PAM_PRELIM_CHECK != 0 {
@@ -1275,7 +1292,8 @@ impl PamHooks for PamKanidm {
         let user_map = UserMap::new(&cfg.get_user_map_file());
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
-            None => match cfg.map_name_to_upn(&account_id) {
+            None if is_local_account(&account_id) => return PamResultCode::PAM_IGNORE,
+            None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
             },
@@ -1670,6 +1688,14 @@ mod tests {
             }),
             Some("alice".to_string())
         );
+    }
+
+    #[test]
+    fn test_unknown_user_code_follows_ignore_unknown_user() {
+        let mut opts = Options::default();
+        assert_eq!(unknown_user_code(&opts), PamResultCode::PAM_USER_UNKNOWN);
+        opts.ignore_unknown_user = true;
+        assert_eq!(unknown_user_code(&opts), PamResultCode::PAM_IGNORE);
     }
 
     #[test]
