@@ -109,6 +109,28 @@ def check_fresh_prepared_guest(root=Path("/")):
         marker.write("Fresh isolated smoke guest\n")
 
 
+def main_services():
+    config = Path("/etc/himmelblau/himmelblau.conf")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\ncn_name_mapping = false\n")
+    release_packaged_services()
+    command("systemctl", "daemon-reload")
+    command("systemctl", "start", *SERVICES, timeout=120)
+    healthy()
+    nss()
+    invocation = properties(SERVICES[0])["InvocationID"]
+    command("systemctl", "restart", *SERVICES, timeout=120)
+    healthy()
+    if properties(SERVICES[0])["InvocationID"] == invocation:
+        raise RuntimeError("Restart did not create a new invocation")
+    command("systemctl", "stop", *SERVICES, timeout=120)
+    if any(command("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0 for unit in SERVICES):
+        raise RuntimeError("Service failed to stop")
+    command("systemctl", "start", *SERVICES, timeout=120)
+    healthy()
+    nss()
+
+
 def main():
     if sys.argv[1] == "boot":
         if Path("/proc/1/comm").read_text().strip() != "systemd":
@@ -121,30 +143,10 @@ def main():
         hold_packaged_services()
         check_held_units()
     elif sys.argv[1] == "services":
-        config = Path("/etc/himmelblau/himmelblau.conf")
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text("[global]\ndomain = himmelblau-idm.org\nhsm_type = soft\ncn_name_mapping = false\n")
-        release_packaged_services()
-        command("systemctl", "daemon-reload")
-        command("systemctl", "start", *SERVICES, timeout=120)
-        healthy()
-        nss()
-        invocation = properties(SERVICES[0])["InvocationID"]
-        command("systemctl", "restart", *SERVICES, timeout=120)
-        healthy()
-        if properties(SERVICES[0])["InvocationID"] == invocation:
-            raise RuntimeError("Restart did not create a new invocation")
-        command("systemctl", "stop", *SERVICES, timeout=120)
-        if any(command("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0 for unit in SERVICES):
-            raise RuntimeError("Service failed to stop")
-        command("systemctl", "start", *SERVICES, timeout=120)
-        healthy()
-        nss()
+        main_services()
     else:
         raise ValueError("Unknown probe")
 
 
 if __name__ == "__main__":
     main()
-
-

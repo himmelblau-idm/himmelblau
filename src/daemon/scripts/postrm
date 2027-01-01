@@ -1,6 +1,20 @@
 #!/bin/sh
 set -e
 
+# A package-generated runtime unit must not survive final removal and shadow
+# the vendor unit on a same-boot reinstall. Keep administrator units, host
+# state during alternate-root operations, and ordinary upgrade removals intact.
+if [ -z "${DPKG_ROOT:-}" ]; then
+    case "${1:-}" in
+        remove|purge|0)
+            hb_runtime=/run/systemd/system/himmelblaud.service
+            if [ -f "$hb_runtime" ] && grep -q 'himmelblau-upgrade-runtime-override' "$hb_runtime"; then
+                rm -f "$hb_runtime"
+            fi
+            ;;
+    esac
+fi
+
 if [ -d /run/systemd/system ]; then
     if command -v deb-systemd-invoke >/dev/null 2>&1; then
         if [ -z "$DPKG_ROOT" ] && [ "$1" = remove ]; then

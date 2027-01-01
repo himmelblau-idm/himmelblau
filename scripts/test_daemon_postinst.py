@@ -19,7 +19,7 @@ class DaemonPostinstTests(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / "calls"
 
-        for tool in ("awk", "grep"):
+        for tool in ("awk", "grep", "rm"):
             self.helper(tool, f'#!/bin/sh\nexec "{shutil.which(tool)}" "$@"\n')
         # Host unit files under /etc/systemd/system are visible to the script;
         # never match a known hash so the test cannot remove them.
@@ -43,8 +43,15 @@ class DaemonPostinstTests(unittest.TestCase):
             (self.bin / "systemd-creds").unlink(missing_ok=True)
 
         self.log.unlink(missing_ok=True)
+        script = self.root / "postinst"
+        systemd = self.root / "run/systemd/system"
+        systemd.mkdir(parents=True, exist_ok=True)
+        script.write_text(SCRIPT.read_text().replace('. /usr/lib/himmelblau/service-state.sh',
+                                                    (SCRIPT.parent.parent / 'service-state.sh').read_text())
+                          .replace("/run/systemd/system", str(systemd))
+                          .replace("/run/himmelblau-selinux-deferred-start", str(self.root / "deferred")))
         result = subprocess.run(
-            ["/bin/sh", str(SCRIPT)],
+            ["/bin/sh", str(script)],
             env={
                 "PATH": str(self.bin),
                 "POSTINST_TEST_LOG": str(self.log),
