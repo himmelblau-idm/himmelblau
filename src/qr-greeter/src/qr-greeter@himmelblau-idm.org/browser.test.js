@@ -42,6 +42,25 @@ const {BrowserDialog, frameBounds, size} = runInNewContext(
         GdkPixbuf: {Colorspace: {RGB: 0}, Pixbuf: {new_from_bytes: bytes => bytes.frame}},
     });
 
+test('legacy Unicode fallback restricts editing keys to non-Latin letters', () => {
+    const legacy = runInNewContext(source + '\n;browserKeySymbol;', {
+        Clutter: {...Clutter, keysym_to_unicode: symbol => symbol},
+        Config: {PACKAGE_VERSION: '40'},
+        SyntaxError,
+        RegExp: function () { throw new SyntaxError('unsupported Unicode property'); },
+        GLib: {
+            UnicodeScript: {LATIN: 1},
+            unichar_isalpha: c => /\p{Letter}/u.test(c),
+            unichar_get_script: c => /\p{Script=Latin}/u.test(c) ? 1 : 2,
+        },
+    });
+    const ctrl = Clutter.ModifierType.CONTROL_MASK;
+    assert.equal(legacy(0x0444, ctrl, 38), Clutter.KEY_a);
+    assert.equal(legacy(0x0444, ctrl, 28), null);
+    assert.equal(legacy(0x00e9, ctrl, 38), null);
+    assert.equal(legacy(0x0021, ctrl, 38), null);
+});
+
 test('vertical layout uses the supported property on legacy and current Shell', () => {
     const vertical = Symbol('vertical');
     const evaluate = version => runInNewContext(source + '\n;verticalLayout;', {

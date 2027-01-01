@@ -202,7 +202,7 @@ export default class QrGreeterExtension extends Extension {
         const extensionPath = this.path;
 
         GdmAuthPrompt.prototype.setMessage = function(message, styleClass) {
-            if (message?.startsWith(BROWSER_PREFIX)) {
+            if (message && message.startsWith(BROWSER_PREFIX)) {
                 showBrowser(this, message.slice(BROWSER_PREFIX.length));
                 return;
             }
@@ -319,7 +319,7 @@ export default class QrGreeterExtension extends Extension {
                 // moved into the QR box.
                 const shell51Layout = shellMajorVersion >= 51;
                 const parent = shell51Layout
-                    ? (this._message?.get_parent() || this._inputWell)
+                    ? ((this._message && this._message.get_parent()) || this._inputWell)
                     : this._message.get_parent();
                 if (!parent)
                     return;
@@ -374,7 +374,7 @@ export default class QrGreeterExtension extends Extension {
 
                 if (!shell51Layout)
                     parent.add_child(vbox);
-                else if (this._message?.get_parent() === parent)
+                else if (this._message && this._message.get_parent() === parent)
                     parent.insert_child_above(vbox, this._message);
                 else
                     parent.add_child(vbox);
@@ -406,7 +406,7 @@ export default class QrGreeterExtension extends Extension {
                     if (this._qrContainer) this._qrContainer.hide();
                     if (this._qrCodeLabel) this._qrCodeLabel.hide();
                     if (this._qrLabel) this._qrLabel.hide();
-                    if (shellMajorVersion >= 51 && !this._fidoIcon?.visible)
+                    if (shellMajorVersion >= 51 && !(this._fidoIcon && this._fidoIcon.visible))
                         this._qrVBox.hide();
                 }
                 this._qrBtActive = true;
@@ -584,7 +584,7 @@ export default class QrGreeterExtension extends Extension {
             // Hiding the box on Shell 45-50 would also hide the message,
             // which still lives inside it.
             if (shellMajorVersion >= 51 &&
-                !this._qrContainer.visible && !this._fidoIcon?.visible)
+                !this._qrContainer.visible && !(this._fidoIcon && this._fidoIcon.visible))
                 this._qrVBox.hide();
         };
 
