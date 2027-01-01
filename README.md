@@ -515,7 +515,18 @@ Disable nscd
 
 Setup NSS
 
-    cp /usr/etc/nsswitch.conf /etc/nsswitch.conf
+If `/etc/nsswitch.conf` is a symlink, configure NSS through its owner instead
+of copying or editing the file below. The package helper leaves symlinks
+alone. On authselect systems, the `himmelblau` profile supplies the NSS
+entries. Check `authselect current` and `authselect check` after upgrading.
+If an earlier install replaced the link with a regular file, back up local
+changes and reconcile them with the selected profile before restoring it.
+Reinstalling the NSS package does not reconstruct a lost link.
+
+For a manually managed configuration, copy a vendor default only if the
+local file is absent:
+
+    test -e /etc/nsswitch.conf || test -L /etc/nsswitch.conf || cp /usr/etc/nsswitch.conf /etc/nsswitch.conf
 
     # vim /etc/nsswitch.conf
     passwd:     compat systemd himmelblau

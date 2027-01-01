@@ -15,6 +15,11 @@ esac
 conf="${DPKG_ROOT:-}/etc/nsswitch.conf"
 usr_conf="${DPKG_ROOT:-}/usr/etc/nsswitch.conf"
 
+# A symlink belongs to authselect or another configuration manager. The
+# Himmelblau authselect profile supplies its own NSS entries. Never replace
+# the link or edit its target, even if the target is not yet populated.
+[ ! -L "$conf" ] || exit 0
+
 if [ "$action" = add ] && [ ! -f "$conf" ] && [ -f "$usr_conf" ]; then
   cp "$usr_conf" "$conf"
 fi
@@ -57,6 +62,11 @@ awk -v action="$action" '
   }
   { print }
 ' "$conf" > "$tmp"
+
+# A reinstall with identical contents should retain the inode and labels.
+if cmp -s "$conf" "$tmp"; then
+  exit 0
+fi
 
 chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
 chown --reference="$conf" "$tmp" 2>/dev/null || true

@@ -94,6 +94,40 @@ printf 'passwd: files\n' >"$work/usr/etc/nsswitch.conf"
 run add
 check "add seeds /etc from /usr/etc" "passwd: files himmelblau" "$(dbline passwd)"
 
+# A no-op transaction must not replace a regular file or its metadata.
+ln "$conf" "$work/unchanged"
+run add
+check "unchanged add keeps the inode" yes "$(test "$conf" -ef "$work/unchanged" && echo yes)"
+
+# authselect owns both the link and its generated target. Check the link
+# itself as well as the data: identical bytes alone do not mean success.
+mkdir -p "$work/etc/authselect"
+managed="$work/etc/authselect/nsswitch.conf"
+for action in add remove; do
+  rm -f "$conf"
+  printf 'passwd: files himmelblau systemd\n' >"$managed"
+  ln -s authselect/nsswitch.conf "$conf"
+  run "$action"
+  check "$action keeps authselect link" authselect/nsswitch.conf "$(readlink "$conf" || :)"
+  check "$action leaves managed data alone" 'passwd: files himmelblau systemd' "$(cat "$managed")"
+done
+
+rm -f "$conf"
+printf 'group: files custom\n' >"$work/etc/custom"
+ln -s custom "$conf"
+run add
+check "add preserves admin symlink" custom "$(readlink "$conf" || :)"
+check "add does not edit the admin target" 'group: files custom' "$(cat "$work/etc/custom")"
+
+# The vendor fallback above is still available, but a dangling link is
+# not permission to seed a new file or write through the link.
+rm -f "$conf"
+ln -s not-yet-generated "$conf"
+if run add; then status=0; else status=$?; fi
+check "dangling link does not fail installation" 0 "$status"
+check "dangling link stays intact" not-yet-generated "$(readlink "$conf" || :)"
+check "dangling target stays absent" yes "$(test ! -e "$work/etc/not-yet-generated" && echo yes)"
+
 rm -f "$conf"
 rm -rf "${work:?}/usr"
 run remove
