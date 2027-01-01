@@ -226,6 +226,14 @@ class PackagingToolTests(unittest.TestCase):
 
 
 class DebianBuildTests(unittest.TestCase):
+    def test_questing_arm64_ports_match_base_image(self):
+        config = gen_dockerfiles.DISTS["ubuntu25.10"]
+        sources = gen_dockerfiles.build_multiarch_sources(config)
+        self.assertEqual(re.findall(r"^Suites: (.+)$", sources, re.MULTILINE), [
+            "questing questing-updates questing-backports",
+            "questing-security",
+        ])
+
     def test_all_debian_recipes_compile_once_then_package_without_building(self):
         for name, config in gen_dockerfiles.DISTS.items():
             if config["family"] != "deb" or name == "test":
