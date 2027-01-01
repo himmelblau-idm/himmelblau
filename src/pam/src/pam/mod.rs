@@ -740,10 +740,17 @@ impl PamHooks for PamKanidm {
             Ok(cfg) => cfg,
             Err(e) => return e,
         };
+        // An unmapped local user skips the daemon, but pam_unix may still
+        // need the password token when this profile is first in the stack.
+        let local_result = || {
+            local_password_result(flags, opts.prepare_local_authtok, || {
+                pamh.prepare_local_authtok()
+            })
+        };
         let user_map = UserMap::new(&cfg.get_user_map_file());
         let account_id = match user_map.get_upn_from_local(&account_id) {
             Some(account_id) => account_id,
-            None if is_local_account(&account_id) => return PamResultCode::PAM_IGNORE,
+            None if is_local_account(&account_id) => return local_result(),
             None => match cfg.map_nonlocal_name_to_upn(&account_id) {
                 Some(upn) => upn,
                 None => return PamResultCode::PAM_IGNORE,
@@ -757,11 +764,7 @@ impl PamHooks for PamKanidm {
         // check and left it unable to handle the UPDATE_AUTHTOK phase.
         let (_, domain) = match split_username(&account_id) {
             Some(resp) => resp,
-            None => {
-                return local_password_result(flags, opts.prepare_local_authtok, || {
-                    pamh.prepare_local_authtok()
-                });
-            }
+            None => return local_result(),
         };
 
         if flags & PAM_PRELIM_CHECK != 0 {
