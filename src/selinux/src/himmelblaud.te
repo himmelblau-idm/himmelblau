@@ -416,6 +416,14 @@ optional {
 	}
 	allow himmelblaud_t passwd_file_t:file watch;
 	}
+	# Watching /etc keeps notifications active when passwd or group is replaced.
+	optional {
+	require {
+		type etc_t;
+		class dir { watch };
+	}
+	allow himmelblaud_t etc_t:dir watch;
+	}
 	allow himmelblaud_t net_conf_t:lnk_file read;
 	allow himmelblaud_t net_conf_t:file { getattr open read };
 	allow himmelblaud_t systemd_resolved_var_run_t:dir search;
