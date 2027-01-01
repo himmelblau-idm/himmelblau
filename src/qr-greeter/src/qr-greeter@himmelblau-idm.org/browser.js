@@ -53,6 +53,22 @@ const BROWSER_KEYS = new Set([
     Clutter.KEY_Menu, Clutter.KEY_Print, Clutter.KEY_Sys_Req,
 ]);
 
+// SpiderMonkey 60 cannot parse Unicode property escapes in regex literals.
+// Keep the same letter and script checks on older GJS using GLib instead.
+function nonLatinLetterPredicate() {
+    try {
+        const letter = new RegExp('\\p{Letter}', 'u');
+        const latin = new RegExp('\\p{Script=Latin}', 'u');
+        return character => letter.test(character) && !latin.test(character);
+    } catch (error) {
+        if (!(error instanceof SyntaxError))
+            throw error;
+        return character => GLib.unichar_isalpha(character) &&
+            GLib.unichar_get_script(character) !== GLib.UnicodeScript.LATIN;
+    }
+}
+const isNonLatinLetter = nonLatinLetterPredicate();
+
 function browserKeySymbol(symbol, state, code) {
     // Keep editing shortcuts, normal text (including AltGr), and the keys
     // needed to interact with Chromium's security-key prompts.
@@ -70,7 +86,7 @@ function browserKeySymbol(symbol, state, code) {
     const character = String.fromCodePoint(Clutter.keysym_to_unicode(symbol));
     const editingKey = XKB_EDITING_KEYS.get(code);
     if (editingKey !== undefined && allowed.has(editingKey) &&
-        /\p{Letter}/u.test(character) && !/\p{Script=Latin}/u.test(character))
+        isNonLatinLetter(character))
         return editingKey;
     return null;
 }
@@ -109,7 +125,8 @@ export function showBrowser(prompt, path) {
 }
 
 export function closeBrowser() {
-    activeBrowser?.close();
+    if (activeBrowser)
+        activeBrowser.close();
 }
 
 class BrowserDialog {
@@ -146,7 +163,7 @@ class BrowserDialog {
     }
 
     mount() {
-        const monitor = Main.layoutManager.currentMonitor ?? Main.layoutManager.primaryMonitor;
+        const monitor = Main.layoutManager.currentMonitor || Main.layoutManager.primaryMonitor;
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         this.unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         this.dialog = new ModalDialog.ModalDialog({
@@ -156,12 +173,11 @@ class BrowserDialog {
         });
         const signInLabel = tr("Organization sign-in");
         this.dialog.accessible_name = signInLabel;
-        const window = new St.BoxLayout({
+        const window = new St.BoxLayout(Object.assign({}, verticalLayout, {
             style_class: 'himmelblau-browser-window',
-            ...verticalLayout,
             width: Math.min(552 * this.unit, area.width - 32 * this.unit),
             height: Math.min(535 * this.unit, area.height - 104 * this.unit),
-        });
+        }));
         const header = new St.BoxLayout({style_class: 'himmelblau-browser-header'});
         this.lock = new St.Icon({
             icon_name: 'channel-secure-symbolic',
@@ -201,13 +217,12 @@ class BrowserDialog {
             layout_manager: new Clutter.BinLayout(),
             y_expand: true,
         });
-        this.loading = new St.BoxLayout({
+        this.loading = new St.BoxLayout(Object.assign({}, verticalLayout, {
             style_class: 'himmelblau-browser-loading',
-            ...verticalLayout,
             width: window.width - 32 * this.unit,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
-        });
+        }));
         this.loading.add_child(this.createSpinner());
         const loadingLabel = new St.Label({
             text: tr("Opening organization sign-in…"),
@@ -307,7 +322,7 @@ class BrowserDialog {
                 return;
             }
             const start = GLib.get_monotonic_time();
-            const period = 900_000;
+            const period = 900000;
             tick = GLib.timeout_add(PRIORITY, 33, () => {
                 const elapsed = GLib.get_monotonic_time() - start;
                 spinner.rotation_angle_z = 360 * (elapsed % period) / period;
@@ -340,7 +355,8 @@ class BrowserDialog {
         this.loading.show();
         this.releaseKeys();
         for (const button of this.pressedButtons)
-            this.send(1, button + 8, this.pointerX ?? 0, this.pointerY ?? 0);
+            this.send(1, button + 8, this.pointerX == null ? 0 : this.pointerX,
+                this.pointerY == null ? 0 : this.pointerY);
         this.pressedButtons.clear();
     }
 
@@ -404,7 +420,7 @@ class BrowserDialog {
 
     event(event) {
         const type = event.type();
-        if (this.loading?.visible)
+        if (this.loading && this.loading.visible)
             return Clutter.EVENT_PROPAGATE;
         if (type === Clutter.EventType.KEY_PRESS || type === Clutter.EventType.KEY_RELEASE) {
             const code = event.get_key_code();
@@ -422,7 +438,8 @@ class BrowserDialog {
             }
             const browserSymbol = browserKeySymbol(symbol, event.get_state(), code);
             if (browserSymbol !== null) {
-                const press = this.pressedKeys.get(code) ?? browserSymbol;
+                const previous = this.pressedKeys.get(code);
+                const press = previous == null ? browserSymbol : previous;
                 this.pressedKeys.set(code, press);
                 this.send(2, 1, 0, press);
             }
@@ -494,7 +511,7 @@ class BrowserDialog {
         view.setUint16(2, x);
         view.setUint32(4, value);
         const last = this.pending[this.pending.length - 1];
-        if (kind === 1 && detail === 0 && last?.[0] === kind && last[1] === detail)
+        if (kind === 1 && detail === 0 && last && last[0] === kind && last[1] === detail)
             this.pending[this.pending.length - 1] = data;
         else
             this.pending.push(data);
@@ -529,8 +546,10 @@ class BrowserDialog {
             this.prompt.disconnect(id);
         this.signals.length = 0;
         this.pending.length = 0;
-        this.connection?.get_socket().close();
-        this.dialog?.close();
+        if (this.connection)
+            this.connection.get_socket().close();
+        if (this.dialog)
+            this.dialog.close();
         this.pixels = null;
     }
 }
