@@ -23,13 +23,13 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
-const ACCOUNT: &str = "testuser@example.com";
-const DOMAIN: &str = "example.com";
+pub(super) const ACCOUNT: &str = "testuser@example.com";
+pub(super) const DOMAIN: &str = "example.com";
 const TENANT: &str = "58e8a301-2502-4814-81c5-a4d17c399a45";
 const OTP_PROMPT: &str = "Enter the verification code";
 
 #[derive(Default)]
-struct TestKeyStore(HashMap<String, Vec<u8>>);
+pub(super) struct TestKeyStore(HashMap<String, Vec<u8>>);
 
 impl KeyStoreTxn for TestKeyStore {
     fn get_tagged_hsm_key<K: serde::de::DeserializeOwned>(
@@ -60,18 +60,18 @@ impl KeyStoreTxn for TestKeyStore {
     }
 }
 
-struct Fixture {
-    provider: HimmelblauProvider,
-    keystore: TestKeyStore,
-    tpm: BoxedDynTpm,
-    machine_key: StorageKey,
-    old_token: UserToken,
+pub(super) struct Fixture {
+    pub(super) provider: HimmelblauProvider,
+    pub(super) keystore: TestKeyStore,
+    pub(super) tpm: BoxedDynTpm,
+    pub(super) machine_key: StorageKey,
+    pub(super) old_token: UserToken,
     password: String,
     config_path: PathBuf,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let config_path =
             std::env::temp_dir().join(format!("himmelblau-password-first-{}.conf", Uuid::new_v4()));
         std::fs::write(&config_path, "[global]\n").unwrap();
@@ -163,7 +163,7 @@ impl Fixture {
         }
     }
 
-    async fn script(&self, steps: Vec<AuthStep>) {
+    pub(super) async fn script(&self, steps: Vec<AuthStep>) {
         self.provider
             .client
             .lock()
@@ -171,7 +171,7 @@ impl Fixture {
             .set_steps(ACCOUNT, &self.password, steps);
     }
 
-    async fn step(
+    pub(super) async fn step(
         &mut self,
         handler: &mut AuthCredHandler,
         request: PamAuthRequest,
@@ -220,7 +220,7 @@ fn password_first_handler() -> AuthCredHandler {
     }
 }
 
-fn token() -> UnixUserToken {
+pub(super) fn token() -> UnixUserToken {
     UnixUserToken {
         token_type: "Bearer".to_string(),
         scope: None,
@@ -261,7 +261,7 @@ fn refresh(error: MsalError) -> AuthStep {
     }
 }
 
-fn token_error(codes: Vec<u32>) -> MsalError {
+pub(super) fn token_error(codes: Vec<u32>) -> MsalError {
     MsalError::AcquireTokenFailed(ErrorResponse {
         error: "invalid_grant".to_string(),
         error_description: "test authentication requirement".to_string(),
@@ -307,7 +307,7 @@ fn assert_denied(result: (AuthResult, AuthCacheAction)) {
 // The macro-expanded provider future has large debug-build construction/move
 // frames. Construct and poll each test future on a dedicated stack rather than
 // changing process-wide stack settings or production authentication code.
-fn run_provider_test<F, Fut>(test: F)
+pub(super) fn run_provider_test<F, Fut>(test: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()>,

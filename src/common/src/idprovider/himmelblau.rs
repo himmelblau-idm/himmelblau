@@ -57,7 +57,7 @@ use crate::{
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use himmelblau::auth::{
-    AuthorizationCodePkceFlow, BrokerClientApplication, LoadedMsHelloKey, PublicClientApplication,
+    AuthorizationCodePkceFlow, BrokerClientApplication, LoadedMsHelloKey,
     UserToken as UnixUserToken, BROKER_APP_ID,
 };
 use himmelblau::discovery::EnrollAttrs;
@@ -86,7 +86,14 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 mod password_first_tests;
 #[cfg(test)]
+mod refresh_token_tests;
+#[cfg(test)]
 mod test_client;
+
+#[cfg(not(test))]
+use himmelblau::auth::PublicClientApplication;
+#[cfg(test)]
+use test_client::TestPublicClient as PublicClientApplication;
 
 #[cfg(not(test))]
 type ProviderClient = BrokerClientApplication;
@@ -279,6 +286,19 @@ const SIGN_IN_FREQUENCY_EXPIRED: u32 = 70043;
 
 fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
     error_codes.contains(&SIGN_IN_FREQUENCY_EXPIRED) && !is_device_removed_error(error_codes)
+}
+
+const INVALID_GRANT: u32 = 70000;
+// Expired (70008, 700082) or revoked (50173) refresh tokens.
+const REFRESH_TOKEN_EXPIRED: [u32; 3] = [70008, 700082, 50173];
+
+fn is_refresh_token_rejected(error: &MsalError, is_consumer: bool) -> bool {
+    // Personal accounts also report 70000 for scopes without consent.
+    let rejected = |code: &u32| {
+        REFRESH_TOKEN_EXPIRED.contains(code) || (*code == INVALID_GRANT && !is_consumer)
+    };
+    matches!(error, MsalError::AcquireTokenFailed(response)
+        if !response.error_codes.is_empty() && response.error_codes.iter().all(rejected))
 }
 
 #[derive(Clone, Copy)]
@@ -531,6 +551,29 @@ fn graph_refresh_scopes(graph_scope: &str, is_consumer: bool) -> Vec<&str> {
 }
 
 impl HimmelblauProvider {
+    /// Redeem a cached refresh token. If Entra rejects it for good, drop it so
+    /// that later requests do not keep sending it.
+    async fn redeem_cached_refresh_token(
+        &self,
+        client: &PublicClientApplication,
+        account_id: &str,
+        refresh_token: &str,
+        scopes: Vec<&str>,
+    ) -> Result<UnixUserToken, MsalError> {
+        let result = client
+            .acquire_token_by_refresh_token(refresh_token, scopes)
+            .await;
+        if let Err(e) = &result {
+            if is_refresh_token_rejected(e, self.is_consumer_tenant().await) {
+                info!("Entra rejected the cached refresh token; removing it from the cache");
+                self.refresh_cache
+                    .remove_rejected_refresh_token(account_id, refresh_token)
+                    .await;
+            }
+        }
+        result
+    }
+
     async fn graph_token_target(&self) -> Result<(String, String), IdpError> {
         let graph_url = self.graph.graph_url().await.map_err(|e| {
             error!("Failed discovering the graph_url: {}", e);
@@ -1525,8 +1568,13 @@ impl IdProvider for HimmelblauProvider {
                 })?;
                 let refresh_scopes =
                     graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await);
-                let mtoken = client
-                    .acquire_token_by_refresh_token(&refresh_token, refresh_scopes.clone())
+                let mtoken = self
+                    .redeem_cached_refresh_token(
+                        &client,
+                        &account_id,
+                        &refresh_token,
+                        refresh_scopes.clone(),
+                    )
                     .await;
                 match mtoken {
                     Ok(val) => val,
@@ -1534,9 +1582,13 @@ impl IdProvider for HimmelblauProvider {
                         // Retry on network failure, as these can be rather common
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         net_down_check!(
-                            client
-                                .acquire_token_by_refresh_token(&refresh_token, refresh_scopes)
-                                .await,
+                            self.redeem_cached_refresh_token(
+                                &client,
+                                &account_id,
+                                &refresh_token,
+                                refresh_scopes,
+                            )
+                            .await,
                             Err(e) => {
                                 error!("{:?}", e);
                                 // Never return IdpError::NotFound. This deletes the existing
@@ -2909,15 +2961,29 @@ impl IdProvider for HimmelblauProvider {
                                 }),
                             Err(_) | Ok(None) => None,
                         };
-                        cached_prt.or_else(|| {
+                        let cached_entry = cached_prt.or_else(|| {
                             sealed_refresh_token_or(
                                 keystore,
                                 tpm,
                                 $loaded_hello_key.storage_key(),
                                 &hello_refresh_token_tag,
-                                in_memory_entry,
+                                None,
                             )
-                        })
+                        });
+                        match cached_entry {
+                            Some(RefreshCacheEntry::RefreshToken(token))
+                                if self.refresh_cache.is_rejected(&token).await =>
+                            {
+                                info!("Removing a sealed refresh token that was already rejected");
+                                if let Err(e) =
+                                    keystore.delete_tagged_hsm_key(&hello_refresh_token_tag)
+                                {
+                                    error!("Failed to delete hello refresh token: {:?}", e);
+                                }
+                                in_memory_entry
+                            }
+                            entry => entry.or(in_memory_entry),
+                        }
                     };
                     if let Some(RefreshCacheEntry::Prt(prt)) = refresh_cache_entry {
                         prt_cache_update = PrtCacheUpdate::Reused;
@@ -3143,7 +3209,9 @@ impl IdProvider for HimmelblauProvider {
                                 ));
                             }
                         };
-                        match app.acquire_token_by_refresh_token(
+                        match self.redeem_cached_refresh_token(
+                            &app,
+                            account_id,
                             &refresh_token,
                             graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await),
                         ).await {
@@ -5750,8 +5818,8 @@ impl HimmelblauProvider {
             .await
             .get(&self.domain, "tenant_id")
             .unwrap_or("".to_string());
-        tenant_id == "9188040d-6c67-4c5b-b112-36a304b66dad"
-            || tenant_id == "9cd80435-793b-4f48-844b-6b3f37d1c1f3"
+        tenant_id.eq_ignore_ascii_case("9188040d-6c67-4c5b-b112-36a304b66dad")
+            || tenant_id.eq_ignore_ascii_case("9cd80435-793b-4f48-844b-6b3f37d1c1f3")
     }
 
     #[instrument(level = "debug", skip_all)]
