@@ -514,7 +514,7 @@ $(DEB_ARM64_TARGETS): arm64-%: .packaging dockerfiles-arm64
 		-v $(CURDIR)/target/arm64-$*:/himmelblau/target \
 		$(LIBHIMMELBLAU_MOUNT) \
 		himmelblau-arm64-$*-build /bin/sh -c \
-			'mv ./target/debian/*.deb ./packaging/'
+			'mv ./target/aarch64-unknown-linux-gnu/debian/*.deb ./packaging/'
 
 # ARM64 RPM build rules (non-SLE)
 $(RPM_ARM64_TARGETS): arm64-%: .packaging dockerfiles-arm64
