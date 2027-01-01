@@ -109,7 +109,7 @@ def build_project(repo_root: Path, features: list = None):
 
     # Generate service files first
     subprocess.run(
-        ["python3", "scripts/gen_servicefiles.py", "--out", "./platform/opensuse/"],
+        ["python3", "scripts/gen_servicefiles.py", "--stage-daemon-units", "--out", "./platform/opensuse/"],
         cwd=repo_root,
         check=True
     )
@@ -198,6 +198,29 @@ def conf_examples_need_regeneration(
     return False
 
 
+DAEMON_UNITS = "platform/opensuse/daemon-units"
+
+
+def staged_daemon_units(repo_root: Path) -> list:
+    """Validate the generated service and its exact socket set before installing."""
+    directory = repo_root / DAEMON_UNITS
+    service = directory / "himmelblaud.service"
+    error = (f"Missing or invalid staged daemon units in {directory}. Run "
+             "python3 scripts/gen_servicefiles.py --stage-daemon-units --out-dir platform/opensuse")
+    if directory.is_symlink() or service.is_symlink() or not service.is_file():
+        raise SystemExit(error)
+    names = {service.name}
+    lines = service.read_text().splitlines()
+    if any(line.startswith("Sockets=") for line in lines):
+        names.update(("himmelblaud.socket", "himmelblaud-tasks.socket", "himmelblaud-broker.socket"))
+    elif "RuntimeDirectory=himmelblaud" not in lines:
+        raise SystemExit(error)
+    files = sorted(directory.iterdir())
+    if {f.name for f in files} != names or any(f.is_symlink() or not f.is_file() for f in files):
+        raise SystemExit(error)
+    return files
+
+
 def install_assets(repo_root: Path, destdir: Path):
     """Install all assets to destdir."""
     crate_names = ["himmelblaud", "nss_himmelblau", "pam_himmelblau", "sshd-config", "sso", "qr-greeter", "o365"]
@@ -209,6 +232,10 @@ def install_assets(repo_root: Path, destdir: Path):
         install_fallback(repo_root, destdir)
         return
 
+    units = staged_daemon_units(repo_root)
+    if not any(asset["source"] == f"{DAEMON_UNITS}/himmelblaud*" for asset in assets):
+        raise SystemExit("Missing daemon unit assets in the daemon Cargo.toml")
+
     print(f"Installing to {destdir}...")
 
     for asset in assets:
@@ -218,6 +245,11 @@ def install_assets(repo_root: Path, destdir: Path):
 
         # Skip selinux assets
         if "selinux" in src.lower() or "selinux" in dest.lower():
+            continue
+
+        if src == f"{DAEMON_UNITS}/himmelblaud*":
+            for path in units:
+                install_file(path, destdir / dest.lstrip("/") / path.name, mode)
             continue
 
         # Skip wildcards - handle them specially
@@ -277,10 +309,8 @@ def install_fallback(repo_root: Path, destdir: Path):
         ("target/release/broker", "/usr/sbin/broker", "755"),
         ("target/release/libnss_himmelblau.so", "/usr/lib64/libnss_himmelblau.so.2", "755"),
         ("target/release/libpam_himmelblau.so", "/usr/lib64/security/pam_himmelblau.so", "755"),
-        ("platform/opensuse/himmelblaud.service", "/usr/lib/systemd/system/himmelblaud.service", "644"),
-        ("platform/systemd/himmelblaud.socket", "/usr/lib/systemd/system/himmelblaud.socket", "644"),
-        ("platform/systemd/himmelblaud-tasks.socket", "/usr/lib/systemd/system/himmelblaud-tasks.socket", "644"),
-        ("platform/systemd/himmelblaud-broker.socket", "/usr/lib/systemd/system/himmelblaud-broker.socket", "644"),
+        *[(path.relative_to(repo_root).as_posix(), f"/usr/lib/systemd/system/{path.name}", "644")
+          for path in staged_daemon_units(repo_root)],
         ("platform/opensuse/himmelblaud-tasks.service", "/usr/lib/systemd/system/himmelblaud-tasks.service", "644"),
         ("target/config/himmelblau.conf.example", "/usr/lib/himmelblau/himmelblau.conf", "644"),
     ]

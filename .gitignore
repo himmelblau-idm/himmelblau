@@ -64,3 +64,7 @@ crate-hashes.json
 /smoke-diagnostics/
 /.github/scripts/__pycache__/
 /tests/authentication/__pycache__/
+
+# Target-specific daemon service and socket packaging inputs
+/platform/debian/daemon-units/
+/platform/opensuse/daemon-units/

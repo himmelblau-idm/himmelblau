@@ -95,6 +95,7 @@ test-cargo-vet-review: ## Run offline cargo-vet review assistant regressions
 .PHONY: test-build-options
 test-build-options: ## Run isolated package and configuration generator regressions
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_daemon_packaging.py scripts/test_greeter_postinst.py scripts/test_greeter_legacy.py \
+		scripts/test_staged_daemon_units.py scripts/test_staged_local_install.py \
 		scripts/test_gen_dockerfiles.py scripts/test_gen_dockerfiles_orchestrator.py scripts/test_orchestrator_config_options.py
 
 test-selinux: ## Test the SELinux policy to ensure it builds
@@ -237,10 +238,10 @@ orchestrator-container: ## Build the local orchestrator Playwright container ima
 	pushd $(ORCHESTRATOR_CONTAINER_DIRECTORY) && $(DOCKER) build -t $(ORCHESTRATOR_CONTAINER_IMAGE) .
 
 deb-servicefiles:
-	python3 ./scripts/gen_servicefiles.py --out ./platform/debian/ --orchestrator-apparmor-profile himmelblau-orchestrator-container
+	python3 ./scripts/gen_servicefiles.py --stage-daemon-units --out ./platform/debian/ --orchestrator-apparmor-profile himmelblau-orchestrator-container
 
 rpm-servicefiles:
-	python3 ./scripts/gen_servicefiles.py --out ./platform/opensuse/ $(if $(ORCHESTRATOR_APPARMOR_PROFILE),--orchestrator-apparmor-profile $(ORCHESTRATOR_APPARMOR_PROFILE),)
+	python3 ./scripts/gen_servicefiles.py --stage-daemon-units --out ./platform/opensuse/ $(if $(ORCHESTRATOR_APPARMOR_PROFILE),--orchestrator-apparmor-profile $(ORCHESTRATOR_APPARMOR_PROFILE),)
 
 authselect:
 	python3 ./scripts/gen_authselect.py --root=./ --aad-tool=./target/release/aad-tool --output-dir=./platform/el/authselect/
@@ -429,7 +430,7 @@ $(GENTOO_TARGETS): %: .packaging dockerfiles
 		-v $(CURDIR):/himmelblau \
 		himmelblau-$@-build
 	@echo "Building from local sources..."
-	python3 scripts/gen_servicefiles.py --out ./platform/opensuse/
+	python3 scripts/gen_servicefiles.py --stage-daemon-units --out ./platform/opensuse/
 	cargo build --release --features tpm
 	strip -s target/release/*.so 2>/dev/null || true
 	strip -s target/release/aad-tool target/release/himmelblaud target/release/himmelblaud_tasks target/release/broker target/release/linux-entra-sso 2>/dev/null || true
