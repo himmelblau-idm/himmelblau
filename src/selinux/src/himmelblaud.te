@@ -952,6 +952,17 @@ ifdef(`files_pid_file',`optional {
         typeattribute himmelblau_var_run_t file_type;
        }')
 
+# Keep GDM control socket access independent of daemon and UI sockets.
+type himmelblau_greeter_control_t;
+ifdef(`files_pid_file',`optional {
+        require { attribute file_type; }
+        files_pid_file(himmelblau_greeter_control_t)
+       }',
+      `optional {
+        require { attribute file_type; }
+        typeattribute himmelblau_greeter_control_t file_type;
+       }')
+
 type himmelblau_var_cache_t;
 # files_type macro may not exist on all distros - provide fallback
 # Keep fallback optional: some minimal policies omit the file_type attribute
@@ -1064,6 +1075,7 @@ allow init_t himmelblau_var_lib_t:dir { add_name getattr open read setattr };
 allow init_t himmelblau_var_lib_t:file { create getattr open read setattr write };
 allow init_t himmelblau_var_lib_t:lnk_file read;
 allow init_t himmelblau_var_run_t:dir { add_name create getattr mounton open read remove_name rmdir search setattr write };
+allow init_t himmelblau_greeter_control_t:sock_file { create getattr setattr write unlink };
 allow init_t himmelblau_var_run_t:sock_file { create getattr setattr write unlink };
 
 # init_t needs to modify /etc/subuid and /etc/subgid for user namespace subordinate IDs
@@ -1530,6 +1542,7 @@ optional {
 	allow xdm_t himmelblau_var_cache_t:dir { getattr open read search };
 	allow xdm_t himmelblau_server_conf_t:file { getattr open read };
 	allow xdm_t himmelblau_var_cache_t:lnk_file read;
+	allow xdm_t himmelblau_greeter_control_t:sock_file { getattr write };
 	allow xdm_t himmelblau_var_run_t:dir search;
 	allow xdm_t himmelblau_var_run_t:sock_file write;
 	allow xdm_t himmelblaud_exec_t:file getattr;

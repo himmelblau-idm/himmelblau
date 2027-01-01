@@ -15,6 +15,10 @@
 /run/himmelblaud(/.*)?                   gen_context(system_u:object_r:himmelblau_var_run_t,s0)
 /var/run/himmelblaud(/.*)?               gen_context(system_u:object_r:himmelblau_var_run_t,s0)
 
+# Only the systemd control socket, not the per-session UI listeners.
+/run/himmelblau-greeter/browser      -s  gen_context(system_u:object_r:himmelblau_greeter_control_t,s0)
+/var/run/himmelblau-greeter/browser  -s  gen_context(system_u:object_r:himmelblau_greeter_control_t,s0)
+
 # daemon cache (private)
 /var/cache/private/himmelblaud(/.*)?    gen_context(system_u:object_r:himmelblau_var_cache_t,s0)
 # compatibility symlink target (if present)
