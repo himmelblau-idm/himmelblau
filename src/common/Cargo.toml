@@ -49,8 +49,8 @@ regex = "1.12.3"
 sha2 = "0.11.1"
 base64.workspace = true
 authenticator = { version = "0.5.0", default-features = false, features = ["crypto_openssl"] }
-libwebauthn = "0.10.0"
-rpassword = "7.5.2"
+libwebauthn = "0.11.0"
+rpassword = "8.0.0"
 der = "0.8.3"
 openidconnect = "4.0.1"
 oauth2 = "5.0.0"
@@ -58,7 +58,7 @@ totp-rs = { version = "5.7.1", features = ["gen_secret", "otpauth", "qr", "serde
 hostname = "0.4.2"
 qrcodegen = "1.8.0"
 urlencoding = { workspace = true }
-zbus = "5.14"
+zbus = "6.10"
 rand.workspace = true
 gettextrs.workspace = true
 
