@@ -243,6 +243,36 @@ fn preserve_exchanged_path(prepared: NamedTempFile<()>, error: impl std::fmt::Di
     )
 }
 
+fn exchange_is_unsupported(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(code)
+            if code == libc::EINVAL
+                || code == libc::ENOSYS
+                || code == libc::EOPNOTSUPP
+    )
+}
+
+/// Preserve compatibility with filesystems that do not implement
+/// RENAME_EXCHANGE. Recheck immediately before the ordinary rename so only a
+/// destination still observed as a stale symlink takes this weaker path.
+fn install_home_alias_without_exchange(
+    prepared: NamedTempFile<()>,
+    alias_path: &Path,
+    target: &Path,
+) -> Result<(), String> {
+    match home_alias_state(alias_path, target)? {
+        HomeAliasState::CurrentOrProtected => prepared.close().map_err(|e| format!("{:?}", e)),
+        HomeAliasState::Missing => {
+            prepared.close().map_err(|e| format!("{:?}", e))?;
+            create_missing_home_alias(alias_path, target)
+        }
+        HomeAliasState::StaleSymlink => {
+            fs::rename(prepared.path(), alias_path).map_err(|e| format!("{:?}", e))
+        }
+    }
+}
+
 fn install_prepared_home_alias(
     prepared: NamedTempFile<()>,
     alias_path: &Path,
@@ -259,6 +289,9 @@ fn install_prepared_home_alias(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             prepared.close().map_err(|e| format!("{:?}", e))?;
             return create_missing_home_alias(alias_path, target);
+        }
+        Err(e) if exchange_is_unsupported(&e) => {
+            return install_home_alias_without_exchange(prepared, alias_path, target);
         }
         Err(e) => return Err(format!("{:?}", e)),
     }
@@ -1566,6 +1599,33 @@ mod tests {
         ensure_home_alias(&alias, Path::new("real")).unwrap();
 
         assert_eq!(fs::read_to_string(&alias).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn home_alias_creates_missing_symlink() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let alias = tmpdir.path().join("alias");
+
+        ensure_home_alias(&alias, Path::new("real")).unwrap();
+
+        assert_symlink(&alias, "real");
+        assert_eq!(fs::read_dir(tmpdir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn home_alias_fallback_replaces_wrong_symlink() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let alias = tmpdir.path().join("alias");
+        symlink("wrong", &alias).unwrap();
+        let prepared = tempfile::Builder::new()
+            .prefix(".himmelblau-home-alias-")
+            .make_in(tmpdir.path(), |path| symlink("real", path))
+            .unwrap();
+
+        install_home_alias_without_exchange(prepared, &alias, Path::new("real")).unwrap();
+
+        assert_symlink(&alias, "real");
+        assert_eq!(fs::read_dir(tmpdir.path()).unwrap().count(), 1);
     }
 
     #[test]
