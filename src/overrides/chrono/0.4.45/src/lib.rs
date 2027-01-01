@@ -1,6 +1,6 @@
 //! The UTC subset of chrono used by this workspace's dependencies, backed by jiff.
 
-use std::{fmt, marker::PhantomData};
+use std::{fmt, marker::PhantomData, ops::Sub, str::FromStr};
 
 pub mod prelude {
     pub use crate::DateTime;
@@ -52,15 +52,71 @@ impl TimeZone for Utc {
     }
 }
 
+/// A calendar date without a time zone, used for bulk package expiry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NaiveDate(jiff::civil::Date);
+
+#[derive(Debug)]
+pub struct ParseDateError;
+
+impl fmt::Display for ParseDateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("expected a valid YYYY-MM-DD calendar date")
+    }
+}
+
+impl std::error::Error for ParseDateError {}
+
+impl FromStr for NaiveDate {
+    type Err = ParseDateError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let date = value
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| ParseDateError)?;
+        // Accept only the date, not a datetime whose time/offset would be lost.
+        if value.len() != 10 || date.to_string() != value {
+            return Err(ParseDateError);
+        }
+        Ok(Self(date))
+    }
+}
+
+impl NaiveDate {
+    pub fn format<'a>(&self, format: &'a str) -> jiff::fmt::strtime::Display<'a> {
+        self.0.strftime(format)
+    }
+}
+
+impl Sub for NaiveDate {
+    type Output = Duration;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Duration(self.0.duration_since(rhs.0))
+    }
+}
+
 pub struct Duration(jiff::SignedDuration);
 
 impl Duration {
+    pub fn num_days(&self) -> i64 {
+        self.0.as_secs() / 86_400
+    }
+
     pub fn from_std(duration: std::time::Duration) -> Result<Self, jiff::Error> {
         jiff::SignedDuration::try_from(duration).map(Self)
     }
 }
 
 impl DateTime<Utc> {
+    pub fn from_timestamp(seconds: i64, nanos: u32) -> Option<Self> {
+        Utc.timestamp_opt(seconds, nanos).single()
+    }
+
+    pub fn date_naive(&self) -> NaiveDate {
+        NaiveDate(self.timestamp.to_zoned(jiff::tz::TimeZone::UTC).date())
+    }
+
     pub fn timestamp(&self) -> i64 {
         // jiff's as_second truncates toward zero; chrono rounds down.
         self.timestamp.as_nanosecond().div_euclid(1_000_000_000) as i64
@@ -192,6 +248,51 @@ mod tests {
             "1970-01-01T00:00:00+00:00"
         );
         assert_eq!(date.to_string(), "1970-01-01 00:00:00.123 UTC");
+    }
+
+    #[test]
+    fn bulk_enrollment_date_parsing_and_formatting() {
+        let leap: NaiveDate = "2028-02-29".parse().unwrap();
+        assert_eq!(leap.format("%m/%d/%Y").to_string(), "02/29/2028");
+        for invalid in [
+            "2027-02-29",
+            "2028-02-30",
+            "2028-13-01",
+            "2028-2-29",
+            "2028-02-29T00:00:00Z",
+            "2028-02-29 ",
+        ] {
+            assert!(invalid.parse::<NaiveDate>().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn bulk_enrollment_expiry_is_checked_in_utc_calendar_days() {
+        // Test both sides of midnight UTC (including the day before the epoch).
+        let today = DateTime::from_timestamp(0, 0).unwrap().date_naive();
+        let prior = DateTime::from_timestamp(-1, 0).unwrap().date_naive();
+        assert_eq!(today, "1970-01-01".parse().unwrap());
+        assert_eq!(prior, "1969-12-31".parse().unwrap());
+        assert_eq!(
+            DateTime::from_timestamp(86_399, 999_999_999)
+                .unwrap()
+                .date_naive(),
+            today
+        );
+        let tomorrow = DateTime::from_timestamp(86_400, 0).unwrap().date_naive();
+        assert_eq!((tomorrow - today).num_days(), 1);
+        assert_eq!((today - tomorrow).num_days(), -1);
+        assert_eq!((today - "1970-01-01".parse().unwrap()).num_days(), 0);
+        assert!(prior <= today);
+        assert!(today < tomorrow);
+
+        let limit: NaiveDate = "1970-04-01".parse().unwrap();
+        let too_late: NaiveDate = "1970-04-02".parse().unwrap();
+        assert_eq!((limit - today).num_days(), 90);
+        assert_eq!((too_late - today).num_days(), 91);
+        assert_eq!(tomorrow.min(limit), tomorrow);
+        assert!(DateTime::from_timestamp(i64::MAX, 0).is_none());
+        assert!(DateTime::from_timestamp(0, 1_000_000_000).is_none());
     }
 
     #[cfg(feature = "serde")]

@@ -388,7 +388,7 @@
       "grant_type": "authorization_code"
     }
   },
-  "auth::resolve_nametosid:GET:1": {
+  "auth::request_sidtoname:GET:1": {
     "scenario": "broker",
     "method": "GET",
     "path": "/[^/]+/sidtoname",
