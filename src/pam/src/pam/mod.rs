@@ -418,6 +418,21 @@ fn canonicalize_pam_user(
     }
 }
 
+// When our profile is first, pam-auth-update selects pam_unix's non-initial
+// password rule. It requires an existing token, even when we ignore the user.
+fn local_password_result(
+    flags: PamFlag,
+    prepare: bool,
+    collect: impl FnOnce() -> Result<(), PamResultCode>,
+) -> PamResultCode {
+    if prepare && flags & PAM_UPDATE_AUTHTOK != 0 && flags & PAM_PRELIM_CHECK == 0 {
+        if let Err(err) = collect() {
+            return err;
+        }
+    }
+    PamResultCode::PAM_IGNORE
+}
+
 impl PamHooks for PamKanidm {
     #[instrument(skip(pamh, args, _flags))]
     fn acct_mgmt(pamh: &PamHandle, args: Vec<&CStr>, _flags: PamFlag) -> PamResultCode {
@@ -729,8 +744,9 @@ impl PamHooks for PamKanidm {
         let (_, domain) = match split_username(&account_id) {
             Some(resp) => resp,
             None => {
-                debug!(%account_id, "chauthtok: not a UPN, skipping (local user)");
-                return PamResultCode::PAM_IGNORE;
+                return local_password_result(flags, opts.prepare_local_authtok, || {
+                    pamh.prepare_local_authtok()
+                });
             }
         };
 
@@ -1309,6 +1325,27 @@ impl PamHooks for PamKanidm {
 #[allow(clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_password_handoff_only_collects_on_opted_in_update() {
+        let fail = || Err(PamResultCode::PAM_CONV_ERR);
+        assert_eq!(
+            local_password_result(PAM_PRELIM_CHECK, true, fail),
+            PamResultCode::PAM_IGNORE
+        );
+        assert_eq!(
+            local_password_result(PAM_UPDATE_AUTHTOK, false, fail),
+            PamResultCode::PAM_IGNORE
+        );
+        assert_eq!(
+            local_password_result(PAM_UPDATE_AUTHTOK, true, fail),
+            PamResultCode::PAM_CONV_ERR
+        );
+        assert_eq!(
+            local_password_result(PAM_UPDATE_AUTHTOK, true, || Ok(())),
+            PamResultCode::PAM_IGNORE
+        );
+    }
 
     struct TestPrinter(Option<String>);
 
