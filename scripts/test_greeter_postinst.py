@@ -85,5 +85,66 @@ class GreeterPostinstTests(unittest.TestCase):
                 self.assertEqual(calls, [])
 
 
+
+class GreeterRpmDeploymentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.calls = self.root / 'calls'
+        self.calls.touch()
+        (self.root / 'run').mkdir()
+        (self.root / 'run/ostree-booted').touch()
+        units = self.root / 'usr/lib/systemd/system'
+        units.mkdir(parents=True)
+        (units / 'himmelblau-greeter-browser.socket').touch()
+        for command in ('systemd-sysusers', 'grep', 'systemctl', 'install', 'touch', 'rm', 'rmdir'):
+            helper = self.root / command
+            helper.write_text('''#!/bin/sh
+echo "${0##*/} $*" >> calls
+case "$*" in
+    */var/lib/*) exit 1 ;;
+    *is-enabled*) echo "${STATE:-disabled}"; exit 1 ;;
+esac
+''')
+            helper.chmod(0o755)
+
+    def script(self, name, action, state='disabled'):
+        # Redirect absolute file tests into the fixture. Only stub utilities
+        # are in PATH; none can modify the host's services or configuration.
+        text = (SCRIPT.parent / name).read_text()
+        for path in ('/run/', '/usr/', '/var/', '/etc/'):
+            text = text.replace(path, str(self.root) + path)
+        result = subprocess.run(
+            ['/bin/sh', '-c', text, name, action], cwd=self.root,
+            env={'PATH': str(self.root), 'SYSTEMD_OFFLINE': '1', 'STATE': state},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('/var/lib/', self.calls.read_text())
+
+    def test_offline_install_and_upgrade(self):
+        for action in ('1', '2'):
+            self.calls.write_text('')
+            self.script('rpm-preinst', action)
+            self.script('postinst', action)
+            self.assertIn('systemctl --root=/ ' + ENABLE, self.calls.read_text().splitlines())
+
+    def test_offline_mask(self):
+        self.script('postinst', '1', 'masked')
+        self.assertNotIn(ENABLE, self.calls.read_text())
+
+    def test_mutable_rpm_respects_existing_marker(self):
+        (self.root / 'run/ostree-booted').unlink()
+        marker = self.root / 'var/lib/himmelblau-qr-greeter/browser-socket-initialized'
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.script('postinst', '2')
+        self.assertNotIn(ENABLE, self.calls.read_text())
+
+    def test_offline_removal(self):
+        self.script('postrm', '0')
+
+
 if __name__ == "__main__":
     unittest.main()
