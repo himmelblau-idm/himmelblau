@@ -6,10 +6,35 @@ set -eu
 id=$(/usr/bin/systemd-id128 new)
 user="gdm-greeter-$(printf '%.16s' "$id")"
 
+# SELinux can deny systemd permission to create e.g. net_conf_t files when
+# preparing the worker's private /etc. Supply empty mount points instead.
+# The dispatcher owns the private parent until systemd-run --wait returns;
+# the worker sees only its read-only subtree and the existing allowlisted binds.
+etc="${RUNTIME_DIRECTORY:?}/etc"
+(
+    umask 022
+    mkdir "$etc"
+    for file in resolv.conf hosts nsswitch.conf host.conf localtime machine-id passwd group; do
+        if [ -f "/etc/$file" ]; then
+            : >"$etc/$file"
+        fi
+    done
+    for dir in alternatives ssl/certs pki ca-certificates fonts chromium.d; do
+        if [ -d "/etc/$dir" ]; then
+            mkdir -p "$etc/$dir"
+        fi
+    done
+    for browser in chromium opt/chrome; do
+        mkdir -p "$etc/$browser/policies/managed"
+        : >"$etc/$browser/policies/managed/himmelblau-greeter.json"
+    done
+)
+
 # --pipe passes the original, connected PAM socket as stdin. The worker still
 # checks its peer credentials. The launcher exits after the transient unit.
 # Disable Xvfb's repeat timer because GDM already sends repeat events.
 exec /usr/bin/systemd-run --quiet --wait --pipe --collect \
+    --property="BindReadOnlyPaths=$etc:/etc" \
     --unit="himmelblau-greeter-worker-$id.service" --uid="$user" \
     /usr/bin/xvfb-run -a -s '-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset -r' \
     /usr/libexec/himmelblau-greeter-browser
