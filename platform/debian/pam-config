@@ -10,6 +10,8 @@ Account:
 Password-Type: Primary
 Password:
 	[success=end ignore=ignore default=die]    pam_himmelblau.so ignore_unknown_user set_authtok
+Password-Initial:
+	[success=end ignore=ignore default=die]    pam_himmelblau.so ignore_unknown_user set_authtok prepare_local_authtok
 Session-Type: Additional
 Session:
 	optional	pam_himmelblau.so

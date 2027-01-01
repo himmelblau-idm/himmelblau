@@ -77,6 +77,13 @@ extern "C" {
     fn pam_set_item(pamh: *mut PamHandle, item_type: PamItemType, item: &PamItemT)
         -> PamResultCode;
 
+    fn pam_get_authtok(
+        pamh: *mut PamHandle,
+        item: PamItemType,
+        authtok: *mut *const c_char,
+        prompt: *const c_char,
+    ) -> PamResultCode;
+
     fn pam_get_user(
         pamh: *const PamHandle,
         user: &mut *const c_char,
@@ -245,6 +252,27 @@ impl PamHandle {
             }
         } else {
             Err(res)
+        }
+    }
+
+    /// Let Linux-PAM collect and confirm the new password for a downstream
+    /// use_authtok module. The token stays owned by PAM; never copy it here.
+    pub fn prepare_local_authtok(&self) -> PamResult<()> {
+        let mut token = ptr::null();
+        // SAFETY: the module invocation provides a live opaque PAM handle;
+        // the output slot is valid for this call. NULL selects PAM's prompts.
+        let result = unsafe {
+            pam_get_authtok(
+                self as *const PamHandle as *mut PamHandle,
+                crate::pam::constants::PAM_AUTHTOK,
+                &mut token,
+                ptr::null(),
+            )
+        };
+        match result {
+            PamResultCode::PAM_SUCCESS if token.is_null() => Err(PamResultCode::PAM_AUTHTOK_ERR),
+            PamResultCode::PAM_SUCCESS => Ok(()),
+            err => Err(err),
         }
     }
 
