@@ -43,6 +43,47 @@ hsm_pin_initializer_supported() {
     command -v systemd-creds >/dev/null 2>&1
 }
 
+# Ensure MIT Kerberos reads tenant snippets and the packaged keyring default.
+# The system-wide default intentionally matches the cache used by himmelblaud_tasks.
+#
+# The includedir line is appended to the shared /etc/krb5.conf, which this
+# package does not own as a conffile. Do not delete it on purge: an
+# administrator may have edited the file, and the tenant snippets still need
+# the include. Failures warn and return success so a read-only profile cannot
+# abort the rest of this script under set -e.
+configure_kerberos() {
+    krb5_root="$1"
+    krb5_dir="${krb5_root}/etc/krb5.conf.d"
+    KRB5_CONF="${krb5_root}/etc/krb5.conf"
+    # Resolve image paths inside the target root, not the host filesystem.
+    if [ -n "$krb5_root" ] && command -v dpkg-realpath >/dev/null 2>&1; then
+        if ! krb5_path=$(dpkg-realpath --root "$krb5_root" /etc/krb5.conf) ||
+           ! krb5_dir_path=$(dpkg-realpath --root "$krb5_root" /etc/krb5.conf.d); then
+            echo "Warning: could not resolve Kerberos configuration inside $krb5_root" >&2
+            return 0
+        fi
+        KRB5_CONF="${krb5_root}${krb5_path}"
+        krb5_dir="${krb5_root}${krb5_dir_path}"
+    elif [ -n "$krb5_root" ] && { [ -L "$KRB5_CONF" ] || [ -L "$krb5_dir" ] || [ -L "$krb5_root/etc" ]; }; then
+        echo "Warning: could not safely resolve Kerberos configuration inside $krb5_root" >&2
+        return 0
+    fi
+    if ! install -d -m 0755 "$krb5_dir"; then
+        echo "Warning: could not create $krb5_dir; Kerberos include was not updated" >&2
+        return 0
+    fi
+    # MIT krb5 treats trailing whitespace and inline comments as part of the
+    # directory name. Only recognize directives with an exact path ending.
+    if ! grep -Eq '^includedir[[:space:]]+/etc/krb5[.]conf[.]d/?$' "$KRB5_CONF" 2>/dev/null; then
+        if ! (umask 022; printf '\n%s\n' 'includedir /etc/krb5.conf.d' >> "$KRB5_CONF"); then
+            echo "Warning: could not update $KRB5_CONF; Kerberos include was not added" >&2
+            return 0
+        fi
+        echo "Added 'includedir /etc/krb5.conf.d' to $KRB5_CONF"
+    fi
+    return 0
+}
+
 skip_start=0
 if ! selinux_policy_loaded; then
     skip_start=1
@@ -98,6 +139,10 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         exit 0
     fi
 
+    # krb5-config is a Depends, so its base profile is configured first.
+    # DPKG_ROOT is set during a Debian chroot install and unset otherwise.
+    configure_kerberos "${DPKG_ROOT:-}" || echo "Warning: Kerberos configuration was not updated" >&2
+
     # The following line should be removed in trixie or trixie+1
     deb-systemd-helper unmask himmelblaud.service himmelblaud-tasks.service himmelblau-hsm-pin-init.service >/dev/null || true
 
@@ -130,7 +175,13 @@ if command -v deb-systemd-helper >/dev/null 2>&1; then
         # cleaned up on purge. Also remove old symlinks.
         deb-systemd-helper --user update-state himmelblau-compliance-check.timer >/dev/null || true
     fi
-elif command -v systemctl >/dev/null 2>&1; then
+else
+    # RPM %post runs on both installation and upgrade, including image builds
+    # without a running systemd. DPKG_ROOT is unset on RPM, so this uses /.
+    configure_kerberos "${DPKG_ROOT:-}" || echo "Warning: Kerberos configuration was not updated" >&2
+fi
+
+if ! command -v deb-systemd-helper >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1; then
     # Reload systemd to pick up the new service files from /usr/lib/systemd/system/
     systemctl daemon-reload || true
 
