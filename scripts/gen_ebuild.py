@@ -183,6 +183,7 @@ def render_install_commands(assets: list) -> str:
     # Group assets by type for cleaner output
     binaries = []
     sbinaries = []
+    libexec = []
     libraries = []
     pam_modules = []
     configs = []
@@ -209,6 +210,8 @@ def render_install_commands(assets: list) -> str:
             binaries.append((src, dest))
         elif dest.startswith("/usr/sbin/") or dest.endswith("/usr/sbin/"):
             sbinaries.append((src, dest))
+        elif dest.startswith("/usr/libexec/") and asset.get("mode") in ("755", "0755"):
+            libexec.append((src, dest))
         elif "/security/" in dest and (dest.endswith(".so") or src_basename.endswith(".so")):
             pam_modules.append((src, dest))
         elif dest.endswith(".so") or dest.endswith(".so.2"):
@@ -241,6 +244,16 @@ def render_install_commands(assets: list) -> str:
                 lines.append(f'\tnewsbin "${{S}}/{src}" "{os.path.basename(dest)}"')
             else:
                 lines.append(f'\tdosbin "${{S}}/{src}"')
+
+    if libexec:
+        lines.append("\n\t# Install executable helpers (doins defaults to 0644)")
+        for src, dest in libexec:
+            directory, name = os.path.split(dest)
+            lines.append(f'\texeinto "{directory}"')
+            if name and name != os.path.basename(src):
+                lines.append(f'\tnewexe "${{S}}/{src}" "{name}"')
+            else:
+                lines.append(f'\tdoexe "${{S}}/{src}"')
 
     if libraries:
         lines.append("\n\t# Install NSS library")

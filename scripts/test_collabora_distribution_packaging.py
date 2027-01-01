@@ -256,7 +256,16 @@ command() {
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(len(calls), 1)
 
-    def check_gentoo_install(self, ebuild):
+    def check_gentoo_install(self, ebuild, *, check_libexec=False):
+        if check_libexec:
+            (self.repo / "target/release/himmelblau-greeter-browser").write_text("browser fixture\n")
+            for source in (
+                "src/qr-greeter/system/himmelblau-greeter-dispatch",
+                "src/daemon/scripts/himmelblau-init-hsm-pin",
+                "src/qr-greeter/system/policy.json",
+            ):
+                (self.repo / source).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / source, self.repo / source)
         ebuild_path = self.root / "himmelblau.ebuild"
         ebuild_path.write_text(ebuild)
         self.assertIn('IUSE="+tpm collabora"', ebuild)
@@ -293,15 +302,43 @@ doins() {
     printf 'doins %s\\n' "$*"
     stage_asset 644 "$1" "$INSDEST/${1##*/}"
 }
+exeinto() { printf 'exeinto %s\n' "$*"; EXEDEST="$1"; }
+doexe() {
+    printf 'doexe %s\n' "$*"
+    stage_asset 755 "$1" "$EXEDEST/${1##*/}"
+}
+newexe() {
+    printf 'newexe %s\n' "$*"
+    stage_asset 755 "$1" "$EXEDEST/$2"
+}
 src_install
+# Exercise the renamed-helper path separately from the generated package.
+if [ "$CHECK_LIBEXEC" = 1 ]; then
+    exeinto /usr/libexec/qa
+    newexe "$S/src/qr-greeter/system/himmelblau-greeter-dispatch" renamed
+fi
 '''
         for enabled in (0, 1):
             with self.subTest(collabora=enabled):
                 dest = self.root / f"gentoo-{enabled}"
                 output = self.shell(
                     script, EBUILD=ebuild_path, COLLABORA=enabled,
+                    CHECK_LIBEXEC=int(check_libexec),
                     FIXTURE_S=self.repo, DEST=dest,
                 )
+                if check_libexec:
+                    for path, mode in {
+                        "usr/libexec/himmelblau-greeter-browser": 0o755,
+                        "usr/libexec/himmelblau-greeter-dispatch": 0o755,
+                        "usr/libexec/himmelblau-init-hsm-pin": 0o755,
+                        "usr/libexec/qa/renamed": 0o755,
+                        "usr/share/himmelblau/greeter-browser/policy.json": 0o644,
+                    }.items():
+                        self.assertEqual((dest / path).stat().st_mode & 0o777, mode, path)
+                    self.assertEqual(
+                        (dest / "usr/libexec/qa/renamed").read_bytes(),
+                        (self.repo / "src/qr-greeter/system/himmelblau-greeter-dispatch").read_bytes(),
+                    )
                 bridge = [line for line in output.splitlines() if "himmelblau-collabora" in line]
                 if enabled:
                     self.assertEqual(len(bridge), 3)
@@ -334,7 +371,7 @@ src_install
                     self.assertFalse(list(dest.rglob("*himmelblau-collabora*")))
 
     def test_gentoo_optional_assets_from_cargo_metadata(self):
-        self.check_gentoo_install(gen_ebuild.generate_ebuild(REPO))
+        self.check_gentoo_install(gen_ebuild.generate_ebuild(REPO), check_libexec=True)
 
     def test_gentoo_optional_assets_in_asset_fallback(self):
         with patch.object(gen_ebuild, "collect_all_assets", return_value=[]):
