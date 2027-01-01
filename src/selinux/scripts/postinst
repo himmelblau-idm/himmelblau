@@ -53,6 +53,8 @@ if selinux_configured; then
         # Relabel existing dirs (may not exist on fresh install)
         [ -d /usr/lib/himmelblau ]            && restorecon -RFv /usr/lib/himmelblau || :
         [ -d /etc/himmelblau ]                && restorecon -RFv /etc/himmelblau || :
+        # The socket may already be listening when this module is installed.
+        [ -S /run/himmelblau-greeter/browser ] && restorecon -Fv /run/himmelblau-greeter/browser || :
         [ -d /run/himmelblaud ]               && restorecon -RFv /run/himmelblaud || :
         [ -d /var/run/himmelblaud ]           && restorecon -RFv /var/run/himmelblaud || :
         [ -d /var/cache/private/himmelblaud ] && restorecon -RFv /var/cache/private/himmelblaud || :
