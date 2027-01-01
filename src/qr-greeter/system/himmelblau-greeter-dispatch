@@ -8,8 +8,19 @@ user="gdm-greeter-$(printf '%.16s' "$id")"
 
 # --pipe passes the original, connected PAM socket as stdin. The worker still
 # checks its peer credentials. The launcher exits after the transient unit.
-# Disable Xvfb's repeat timer because GDM already sends repeat events.
+# GDM sends key repeats itself. Keep the private display at the frame size
+# expected by the worker, including during Xwayland's initial configuration.
+if [ -x /usr/bin/Xvfb ] && [ -x /usr/bin/xvfb-run ]; then
+    set -- /usr/bin/xvfb-run -a -s '-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset -r'
+elif [ -x /usr/bin/xwfb-run ] && [ -x /usr/bin/Xwayland ] &&
+     [ -x /usr/bin/mutter ] && [ -x /usr/bin/dbus-run-session ]; then
+    set -- /usr/bin/xwfb-run -c mutter -z=--virtual-monitor -z=800x560 \
+        -s=-nolisten -s=tcp -s=-nolisten -s=local -s=-geometry -s=800x560 -s=-r --
+else
+    echo 'No supported headless display backend' >&2
+    exit 1
+fi
+
 exec /usr/bin/systemd-run --quiet --wait --pipe --collect \
     --unit="himmelblau-greeter-worker-$id.service" --uid="$user" \
-    /usr/bin/xvfb-run -a -s '-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset -r' \
-    /usr/libexec/himmelblau-greeter-browser
+    "$@" /usr/libexec/himmelblau-greeter-browser

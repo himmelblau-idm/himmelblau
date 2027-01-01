@@ -90,8 +90,8 @@ systemd = "*"
 "/usr/bin/dconf" = "*"
 himmelblau = "*"
 acl = "*"
-xorg-x11-server-Xvfb = "*"
-"/usr/bin/xvfb-run" = "*"
+# EL10 ships headless Xwayland instead of Xvfb. Require one complete backend.
+"((xorg-x11-server-Xvfb and /usr/bin/xvfb-run) or (xwayland-run and mutter))" = "*"
 "libX11.so.6()(64bit)" = "*"
 "libXtst.so.6()(64bit)" = "*"
 
