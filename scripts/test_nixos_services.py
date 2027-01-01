@@ -709,6 +709,17 @@ class NixosServiceTests(unittest.TestCase):
         self.assertIn("nscd.service", daemon["After"].split())
         self.assertNotIn("nscd.service", daemon.get("Conflicts", "").split())
 
+    def test_gnome3_pinentry_registers_gcr(self):
+        self.assertIn(self.evaluated["paths"]["gcr"], self.evaluated["dbusPackages"])
+        curses = evaluate(pinentry="curses")
+        self.assertNotIn(curses["paths"]["gcr"], curses["dbusPackages"])
+        self.assertIn(
+            f'{curses["paths"]["pinentryCurses"]}/bin',
+            curses["userUnits"]["himmelblau-broker.service"],
+        )
+        qt = evaluate(pinentry="qt")
+        self.assertNotIn(qt["paths"]["gcr"], qt["dbusPackages"])
+
     def test_nixos_default_shell_is_a_registered_bash(self):
         self.assertEqual(
             self.evaluated["defaultShell"],

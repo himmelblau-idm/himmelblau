@@ -9,6 +9,8 @@
   tryUnseal ? false,
   dropInTarget ? "himmelblau/himmelblau.conf.d/90-test.conf",
   customPinentry ? false,
+  # "gnome3", "curses", "qt", or null to keep the module default.
+  pinentry ? null,
   shell ? null,
   emptyCorePackages ? false,
 }:
@@ -25,7 +27,17 @@ let
           aadToolPackage = pkgs.writeShellScriptBin "aad-tool" "";
           ssoPackage = pkgs.emptyDirectory;
           brokerPackage = pkgs.emptyDirectory;
-          pinentryPackage = pkgs.lib.mkIf customPinentry pkgs.pinentry-qt;
+          pinentryPackage =
+            if pinentry == null then
+              pkgs.lib.mkIf customPinentry pkgs.pinentry-qt
+            else if pinentry == "gnome3" then
+              pkgs.pinentry-gnome3
+            else if pinentry == "curses" then
+              pkgs.pinentry-curses
+            else if pinentry == "qt" then
+              pkgs.pinentry-qt
+            else
+              throw "unsupported pinentry fixture value: ${pinentry}";
           pamPackage = pkgs.emptyDirectory // { lib = pkgs.emptyDirectory; };
           nssPackage = pkgs.emptyDirectory;
           settings = {
@@ -74,6 +86,7 @@ in
   allowedShells = cfg.environment.etc.shells.text;
   corePackages = map toString cfg.environment.corePackages;
   tmpfilesRules = cfg.systemd.tmpfiles.rules;
+  dbusPackages = map toString cfg.services.dbus.packages;
   chromiumPolicies = pkgs.lib.genAttrs [
     "chromium/policies/managed/default.json"
     "opt/chrome/policies/managed/default.json"
@@ -92,6 +105,8 @@ in
       pkgs.xdg-utils
     ];
     customPinentry = toString pkgs.pinentry-qt;
+    gcr = toString pkgs.gcr;
+    pinentryCurses = toString pkgs.pinentry-curses;
     config = toString cfg.environment.etc."himmelblau/himmelblau.conf".source;
     dropIn = toString cfg.environment.etc."fixture-drop-in".source;
     dropInTarget = cfg.environment.etc."fixture-drop-in".target;
