@@ -1060,7 +1060,7 @@ allow init_t himmelblau_var_cache_t:file { create getattr lock open read setattr
 allow init_t himmelblau_server_conf_t:file { create getattr lock open read setattr unlink write };
 type_transition init_t himmelblau_var_cache_t:file himmelblau_server_conf_t "himmelblau.conf";
 allow init_t himmelblau_var_cache_t:lnk_file read;
-allow init_t himmelblau_var_lib_t:dir { add_name getattr open read setattr };
+allow init_t himmelblau_var_lib_t:dir { add_name getattr open read rename reparent setattr };
 allow init_t himmelblau_var_lib_t:file { create getattr open read setattr write };
 allow init_t himmelblau_var_lib_t:lnk_file read;
 allow init_t himmelblau_var_run_t:dir { add_name create getattr mounton open read remove_name rmdir search setattr write };
