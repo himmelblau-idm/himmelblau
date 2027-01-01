@@ -22,7 +22,7 @@
 
 use std::ffi::{CString, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::str;
@@ -209,39 +209,109 @@ fn home_alias_state(alias_path: &Path, target: &Path) -> Result<HomeAliasState, 
     }
 }
 
+/// Exchange two directory entries without an overwrite window. Both paths must
+/// be on the same Linux filesystem.
+fn exchange_paths(left: &Path, right: &Path) -> io::Result<()> {
+    let left = CString::new(left.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let right = CString::new(right.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            left.as_ptr(),
+            libc::AT_FDCWD,
+            right.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Keep a raced object reachable when an exchange cannot be safely completed.
+fn preserve_exchanged_path(prepared: NamedTempFile<()>, error: impl std::fmt::Display) -> String {
+    let recovery_path = prepared.path().to_path_buf();
+    std::mem::forget(prepared);
+    format!(
+        "{}; the concurrently changed path was preserved at {}",
+        error,
+        recovery_path.display()
+    )
+}
+
 fn install_prepared_home_alias(
-    temp_path: &Path,
+    prepared: NamedTempFile<()>,
     alias_path: &Path,
-    state: HomeAliasState,
+    target: &Path,
 ) -> Result<(), String> {
-    match state {
-        HomeAliasState::Missing => match fs::hard_link(temp_path, alias_path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(format!("{:?}", e)),
-        },
-        HomeAliasState::StaleSymlink => {
-            fs::rename(temp_path, alias_path).map_err(|e| format!("{:?}", e))
+    let prepared_attr = fs::symlink_metadata(prepared.path()).map_err(|e| format!("{:?}", e))?;
+    let prepared_id = (prepared_attr.dev(), prepared_attr.ino());
+
+    // RENAME_EXCHANGE lets us inspect the destination object without ever
+    // overwriting it. A stale symlink is discarded; any non-symlink is put
+    // back at the alias path before the temporary link is removed.
+    match exchange_paths(prepared.path(), alias_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            prepared.close().map_err(|e| format!("{:?}", e))?;
+            return create_missing_home_alias(alias_path, target);
         }
-        HomeAliasState::CurrentOrProtected => Ok(()),
+        Err(e) => return Err(format!("{:?}", e)),
+    }
+
+    let replaced_attr = match fs::symlink_metadata(prepared.path()) {
+        Ok(attr) => attr,
+        Err(e) => return Err(preserve_exchanged_path(prepared, e)),
+    };
+    if replaced_attr.file_type().is_symlink() {
+        return prepared.close().map_err(|e| format!("{:?}", e));
+    }
+
+    if let Err(e) = exchange_paths(prepared.path(), alias_path) {
+        return Err(preserve_exchanged_path(prepared, e));
+    }
+
+    let current_attr = match fs::symlink_metadata(prepared.path()) {
+        Ok(attr) => attr,
+        Err(e) => return Err(preserve_exchanged_path(prepared, e)),
+    };
+    if (current_attr.dev(), current_attr.ino()) != prepared_id {
+        return Err(preserve_exchanged_path(
+            prepared,
+            "the alias changed again while restoring a protected path",
+        ));
+    }
+
+    prepared.close().map_err(|e| format!("{:?}", e))
+}
+
+fn create_missing_home_alias(alias_path: &Path, target: &Path) -> Result<(), String> {
+    match symlink(target, alias_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(format!("{:?}", e)),
     }
 }
 
 fn ensure_home_alias(alias_path: &Path, target: &Path) -> Result<(), String> {
-    if home_alias_state(alias_path, target)? == HomeAliasState::CurrentOrProtected {
-        return Ok(());
+    match home_alias_state(alias_path, target)? {
+        HomeAliasState::CurrentOrProtected => Ok(()),
+        HomeAliasState::Missing => create_missing_home_alias(alias_path, target),
+        HomeAliasState::StaleSymlink => {
+            let parent = alias_path
+                .parent()
+                .ok_or_else(|| "Invalid home directory alias - no parent found".to_string())?;
+            let prepared = tempfile::Builder::new()
+                .prefix(".himmelblau-home-alias-")
+                .make_in(parent, |path| symlink(target, path))
+                .map_err(|e| format!("{:?}", e))?;
+            install_prepared_home_alias(prepared, alias_path, target)
+        }
     }
-
-    let parent = alias_path
-        .parent()
-        .ok_or_else(|| "Invalid home directory alias - no parent found".to_string())?;
-    let temp_file = NamedTempFile::new_in(parent).map_err(|e| format!("{:?}", e))?;
-    let temp_path = temp_file.into_temp_path();
-    fs::remove_file(&temp_path).map_err(|e| format!("{:?}", e))?;
-    symlink(target, &temp_path).map_err(|e| format!("{:?}", e))?;
-
-    let state = home_alias_state(alias_path, target)?;
-    install_prepared_home_alias(temp_path.as_ref(), alias_path, state)
 }
 
 fn create_home_directory(
@@ -1464,8 +1534,6 @@ mod tests {
 
     #[test]
     fn home_alias_keeps_correct_symlink() {
-        use std::os::unix::fs::MetadataExt;
-
         let tmpdir = tempfile::tempdir().unwrap();
         let alias = tmpdir.path().join("alias");
         symlink("real", &alias).unwrap();
@@ -1503,15 +1571,28 @@ mod tests {
     #[test]
     fn missing_home_alias_does_not_clobber_concurrent_file() {
         let tmpdir = tempfile::tempdir().unwrap();
-        let prepared = tmpdir.path().join("prepared");
         let alias = tmpdir.path().join("alias");
-        symlink("real", &prepared).unwrap();
         fs::write(&alias, "keep me").unwrap();
 
-        install_prepared_home_alias(&prepared, &alias, HomeAliasState::Missing).unwrap();
+        create_missing_home_alias(&alias, Path::new("real")).unwrap();
 
         assert_eq!(fs::read_to_string(&alias).unwrap(), "keep me");
-        assert_symlink(&prepared, "real");
+    }
+
+    #[test]
+    fn stale_home_alias_does_not_clobber_concurrent_file() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let alias = tmpdir.path().join("alias");
+        fs::write(&alias, "keep me").unwrap();
+        let prepared = tempfile::Builder::new()
+            .prefix(".himmelblau-home-alias-")
+            .make_in(tmpdir.path(), |path| symlink("real", path))
+            .unwrap();
+
+        install_prepared_home_alias(prepared, &alias, Path::new("real")).unwrap();
+
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "keep me");
+        assert_eq!(fs::read_dir(tmpdir.path()).unwrap().count(), 1);
     }
 
     #[test]
