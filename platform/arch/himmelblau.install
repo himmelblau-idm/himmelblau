@@ -41,7 +41,7 @@ _configure_keyring() {
     awk '
         !ins && /^[[:space:]]*auth[[:space:]]/ {
             print "# himmelblau-keyring-prelude"
-            print "auth       [success=ok ignore=2 default=2] pam_himmelblau.so ignore_unknown_user set_authtok"
+            print "auth       [success=ok ignore=2 abort=die default=2] pam_himmelblau.so ignore_unknown_user set_authtok"
             print "auth       optional                        pam_gnome_keyring.so use_authtok"
             print "auth       [default=done]                  pam_permit.so"
             ins = 1

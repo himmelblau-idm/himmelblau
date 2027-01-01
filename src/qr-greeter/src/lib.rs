@@ -49,4 +49,9 @@ mod tests {
     fn browser_js_test() {
         run_js_test("browser.test.js");
     }
+
+    #[test]
+    fn user_code_parser_js_test() {
+        run_js_test("usercode.test.cjs");
+    }
 }
