@@ -730,7 +730,7 @@ optional {
 	require {
 		type user_home_dir_t;
 	}
-	allow himmelblaud_tasks_t user_home_dir_t:lnk_file { create read unlink };
+	allow himmelblaud_tasks_t user_home_dir_t:lnk_file { create read rename unlink };
 }
 
 # Network access for himmelblaud_t (needs to connect to Azure/Entra ID)
@@ -839,7 +839,7 @@ optional {
 		type home_root_t;
 	}
 	allow himmelblaud_tasks_t home_root_t:dir { add_name create getattr open read remove_name search write setattr };
-	allow himmelblaud_tasks_t home_root_t:lnk_file { create getattr read unlink };
+	allow himmelblaud_tasks_t home_root_t:lnk_file { create getattr read rename unlink };
 }
 
 # Label new homes and aliases at creation time, before copying the skeleton.
