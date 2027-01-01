@@ -305,8 +305,8 @@ def main():
         browser,
     )
     browser = re.sub(
-        r"import \* as (\w+) from 'resource:///org/gnome/shell/ui/(\w+)\.js';",
-        lambda m: f"const {m[1]} = imports.ui.{m[2]};",
+        r"import \* as (\w+) from 'resource:///org/gnome/shell/(ui|misc)/(\w+)\.js';",
+        lambda m: f"const {m[1]} = imports.{m[2]}.{m[3]};",
         browser,
     )
     (legacy_dir / "browser.js").write_text(browser.replace("export function ", "function "))
