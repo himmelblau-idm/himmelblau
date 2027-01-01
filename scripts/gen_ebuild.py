@@ -75,7 +75,7 @@ def find_cargo_toml_files(root: Path):
 def get_workspace_metadata(repo_root: Path) -> dict:
     """Extract version and license from workspace Cargo.toml."""
     defaults = {
-        "version": "0.0.0", "license": "GPL-3.0-or-later", "rust_version": "1.70",
+        "version": "0.0.0", "license": "GPL-3.0-or-later", "rust_version": "1.96",
         "homepage": "https://github.com/himmelblau-idm/himmelblau",
     }
     cargo_toml = repo_root / "Cargo.toml"
@@ -93,7 +93,7 @@ def get_workspace_metadata(repo_root: Path) -> dict:
     return {
         "version": package.get("version", "0.0.0"),
         "license": package.get("license", "GPL-3.0-or-later"),
-        "rust_version": package.get("rust-version", "1.70"),
+        "rust_version": package.get("rust-version", defaults["rust_version"]),
         "homepage": package.get("homepage", "https://github.com/himmelblau-idm/himmelblau"),
     }
 
@@ -349,6 +349,8 @@ EBUILD_TEMPLATE = """\
 
 EAPI=8
 
+# cargo.eclass inherits rust.eclass, which selects rust or rust-bin.
+RUST_MIN_VER="{rust_version}"
 inherit cargo pam systemd
 
 DESCRIPTION="Entra ID authentication for Linux"
@@ -372,7 +374,6 @@ RDEPEND="${{DEPEND}}
 "
 BDEPEND="
 {bdepend}
-\t>=virtual/rust-{rust_version}
 "
 
 S="${{WORKDIR}}/${{PN}}-${{PV}}"
