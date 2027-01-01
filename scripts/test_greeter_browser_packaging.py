@@ -33,8 +33,12 @@ class BrowserPackagingTests(unittest.TestCase):
                 source = asset[0] if isinstance(asset, list) else asset["source"]
                 if not source.startswith("target/"):
                     self.assertTrue((GREETER / source).exists(), source)
-        self.assertIn("chromium (>= 1) | google-chrome-stable", metadata["deb"]["depends"])
-        self.assertIn("(chromium or chromium-freeworld or google-chrome-stable)", metadata["generate-rpm"]["requires"])
+        deb_browser = "chromium (>= 1) | google-chrome-stable"
+        rpm_browser = "(chromium or chromium-freeworld or google-chrome-stable)"
+        self.assertIn(deb_browser, metadata["deb"]["recommends"])
+        self.assertNotIn(deb_browser, metadata["deb"]["depends"])
+        self.assertIn(rpm_browser, metadata["generate-rpm"]["recommends"])
+        self.assertNotIn(rpm_browser, metadata["generate-rpm"]["requires"])
 
     def test_legacy_browser_payload_is_complete_and_parses(self):
         subprocess.run(["python3", str(GREETER / "scripts/transpile-legacy.py")],
