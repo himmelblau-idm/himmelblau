@@ -65,14 +65,17 @@ def main():
 
     Every directive newer than BASELINE_VERSION is gated on its MINVER entry,
     so one source tree yields units a 239 manager can still parse as well as
-    units that use everything a current manager offers. The service, timer and
-    HSM PIN units land in --out-dir; the .socket units are written next to this
-    script in platform/systemd, because packaging lists them as static assets
-    rather than build outputs, and are skipped entirely below the
-    SocketActivation minimum.
+    units that use everything a current manager offers. By default sockets
+    go in platform/systemd for compatibility with standalone callers.
+    Package builds use --stage-daemon-units to group himmelblaud.service
+    with its supported sockets under --out-dir/daemon-units. Other units
+    remain in --out-dir. Below the SocketActivation minimum the daemon
+    binds its own sockets, so the staged directory contains just the service.
     """
     ap = argparse.ArgumentParser(description="Generate Himmelblau systemd unit files.")
     ap.add_argument("--out-dir", default=".", help="Output directory for generated units.")
+    ap.add_argument("--stage-daemon-units", action="store_true",
+                    help="Stage the daemon service and supported sockets together under --out-dir/daemon-units.")
     ap.add_argument("--assume-version", type=int, default=None,
                     help=f"Assume this systemd version, at least {BASELINE_VERSION} (skip detection).")
     ap.add_argument("--force-notify-reload", action="store_true",
@@ -462,8 +465,26 @@ WantedBy=timers.target
         "PartOf=himmelblaud.service\n"
     )
 
-    # Debian and openSUSE socket units are the same. Write them once.
+    # A package glob always has the service, even on systemd 239 where the
+    # daemon binds its own sockets. Never consume a previous target's sockets.
+    service_dir = out_dir
     socket_dir = Path(__file__).resolve().parent.parent / "platform" / "systemd"
+    if args.stage_daemon_units:
+        service_dir = socket_dir = out_dir / "daemon-units"
+        if service_dir.is_symlink():
+            ap.error(f"Refusing symlinked staging directory: {service_dir}")
+        try:
+            service_dir.mkdir(exist_ok=True)
+        except FileExistsError:
+            ap.error(f"Staging path is not a directory: {service_dir}; move it aside and retry")
+        names = {"himmelblaud.service", *socket_units.split()}
+        for path in service_dir.iterdir():
+            if path.name not in names or path.is_symlink() or not path.is_file():
+                ap.error(f"Unexpected file in daemon unit staging directory: {path}; move it aside and retry")
+        for name in names:
+            path = service_dir / name
+            if path.exists():
+                path.unlink()
 
     def write_socket(name: str, desc: str, listen: str, fdname: str, extra: str = "") -> None:
         (socket_dir / name).write_text(
@@ -502,7 +523,7 @@ WantedBy=timers.target
         print(f"[gen-systemd] systemd {ver} predates $SYSTEMD_ACTIVATION_UNIT "
               "(240); skipping socket units, himmelblaud will bind its own.")
 
-    (out_dir / "himmelblaud.service").write_text(daemon_unit)
+    (service_dir / "himmelblaud.service").write_text(daemon_unit)
     (out_dir / "himmelblaud-tasks.service").write_text(tasks_unit)
     (out_dir / "himmelblau-hsm-pin-init.service").write_text(hsm_pin_init_unit)
     (out_dir / "himmelblaud-orchestrator.service").write_text(orchestrator_unit)
@@ -510,7 +531,7 @@ WantedBy=timers.target
     (out_dir / "himmelblau-compliance-check.timer").write_text(compliance_check_timer)
 
     print(f"[gen-systemd] systemd version detected/assumed: {ver}")
-    print(f"[gen-systemd] Wrote: {out_dir/'himmelblaud.service'}")
+    print(f"[gen-systemd] Wrote: {service_dir/'himmelblaud.service'}")
     print(f"[gen-systemd] Wrote: {out_dir/'himmelblaud-tasks.service'}")
     print(f"[gen-systemd] Wrote: {out_dir/'himmelblau-hsm-pin-init.service'}")
     print(f"[gen-systemd] Wrote: {out_dir/'himmelblaud-orchestrator.service'}")

@@ -203,7 +203,15 @@ def merge_metadata(crate_names: list[str], metadata: list[dict], repo_root: Path
                 rel_src = abs_src
             new_asset = dict(asset)
             new_asset["source"] = rel_src.as_posix()
-            assets.append(new_asset)
+            # These SUSE specs assume systemd >= 240 (socket activation).
+            # EL8 uses the Cargo asset glob instead. Keep the spec's file list
+            # explicit to avoid claiming unrelated units in the buildroot.
+            if new_asset["source"] == "platform/opensuse/daemon-units/himmelblaud*":
+                for name in ("himmelblaud.service", "himmelblaud.socket",
+                             "himmelblaud-tasks.socket", "himmelblaud-broker.socket"):
+                    assets.append(dict(new_asset, source=(rel_src.parent / name).as_posix()))
+            else:
+                assets.append(new_asset)
 
         scripts = extract_generate_rpm_scripts(crate)
 

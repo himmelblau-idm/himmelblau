@@ -101,7 +101,7 @@ build() {
     --conf-example-output target/config/himmelblau.conf.example \
     --xml-dir src/common/docs-xml/himmelblauconf
 
-  python3 scripts/gen_servicefiles.py --out ./platform/opensuse/
+  python3 scripts/gen_servicefiles.py --stage-daemon-units --out ./platform/opensuse/
 
   # `tpm` is defined by himmelblau_unix_common, so with an explicit package
   # selection it has to be requested as <crate>/<feature>.
@@ -129,14 +129,7 @@ package_himmelblau() {
   install -Dm644 target/config/himmelblau.conf.example \
     "$pkgdir/etc/himmelblau/himmelblau.conf"
 
-  install -Dm644 platform/opensuse/himmelblaud.service \
-    "$pkgdir/usr/lib/systemd/system/himmelblaud.service"
-  install -Dm644 platform/systemd/himmelblaud.socket \
-    "$pkgdir/usr/lib/systemd/system/himmelblaud.socket"
-  install -Dm644 platform/systemd/himmelblaud-tasks.socket \
-    "$pkgdir/usr/lib/systemd/system/himmelblaud-tasks.socket"
-  install -Dm644 platform/systemd/himmelblaud-broker.socket \
-    "$pkgdir/usr/lib/systemd/system/himmelblaud-broker.socket"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" platform/opensuse/daemon-units/himmelblaud*
   install -Dm644 platform/opensuse/himmelblaud-tasks.service \
     "$pkgdir/usr/lib/systemd/system/himmelblaud-tasks.service"
   install -Dm644 platform/opensuse/himmelblau-hsm-pin-init.service \

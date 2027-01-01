@@ -199,6 +199,10 @@ def render_install_commands(assets: list) -> str:
         if "selinux" in src.lower() or "selinux" in dest.lower():
             continue
 
+        if src == "platform/opensuse/daemon-units/himmelblaud*":
+            lines.append('\tsystemd_dounit "${S}/platform/opensuse/daemon-units/"himmelblaud*')
+            continue
+
         # Skip wildcards for now - handle manually
         if "*" in src:
             continue
@@ -332,10 +336,7 @@ def _fallback_install() -> str:
 \tdopammod target/release/libpam_himmelblau.so
 
 \t# Install systemd units
-\tsystemd_dounit platform/opensuse/himmelblaud.service
-\tsystemd_dounit platform/systemd/himmelblaud.socket
-\tsystemd_dounit platform/systemd/himmelblaud-tasks.socket
-\tsystemd_dounit platform/systemd/himmelblaud-broker.socket
+\tsystemd_dounit platform/opensuse/daemon-units/himmelblaud*
 \tsystemd_dounit platform/opensuse/himmelblaud-tasks.service
 
 \t# Install configuration
@@ -386,7 +387,7 @@ src_configure() {{
 
 src_compile() {{
 \t# Generate service files
-\tpython3 scripts/gen_servicefiles.py --out ./platform/opensuse/ || die
+\tpython3 scripts/gen_servicefiles.py --stage-daemon-units --out ./platform/opensuse/ || die
 \t# Generate config examples used by install assets
 \tpython3 src/common/scripts/gen_param_code.py --gen-conf-example --conf-example-output target/config/himmelblau.conf.example --gen-debian-conf-example --debian-conf-example-output target/debian/himmelblau.conf.example || die
 
