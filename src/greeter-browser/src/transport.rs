@@ -55,6 +55,14 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     Ok(credentials.uid)
 }
 
+fn display_available(executable: impl Fn(&str) -> bool) -> bool {
+    (executable("/usr/bin/Xvfb") && executable("/usr/bin/xvfb-run"))
+        || (executable("/usr/bin/xwfb-run")
+            && executable("/usr/bin/Xwayland")
+            && executable("/usr/bin/mutter")
+            && executable("/usr/bin/dbus-run-session"))
+}
+
 pub fn available() -> bool {
     // GDM's local PAM worker is privileged. An ordinary program using
     // gdm-password as its PAM service cannot negotiate browser sign-in.
@@ -66,7 +74,9 @@ pub fn available() -> bool {
         && CHROMIUM_EXECUTABLES
             .iter()
             .any(|path| std::path::Path::new(path).is_file())
-        && std::path::Path::new("/usr/bin/Xvfb").is_file()
+        && display_available(|path| {
+            fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+        })
         && fs::symlink_metadata(SOCKET)
             .is_ok_and(|m| m.uid() == 0 && m.file_type().is_socket() && m.mode() & 0o077 == 0)
 }
@@ -276,6 +286,29 @@ pub fn read_message<T: DeserializeOwned>(stream: &mut UnixStream) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_requires_one_complete_backend() {
+        let xvfb = ["/usr/bin/Xvfb", "/usr/bin/xvfb-run"];
+        let xwayland = [
+            "/usr/bin/xwfb-run",
+            "/usr/bin/Xwayland",
+            "/usr/bin/mutter",
+            "/usr/bin/dbus-run-session",
+        ];
+        assert!(!display_available(|_| false));
+        for backend in [xvfb.as_slice(), xwayland.as_slice()] {
+            assert!(display_available(|path| backend.contains(&path)));
+            for missing in backend {
+                assert!(!display_available(|path| {
+                    backend.contains(&path) && path != *missing
+                }));
+            }
+        }
+        assert!(!display_available(|path| {
+            path == "/usr/bin/Xvfb" || path == "/usr/bin/xwfb-run"
+        }));
+    }
 
     #[test]
     fn passes_one_connected_socket_over_the_control_connection() {

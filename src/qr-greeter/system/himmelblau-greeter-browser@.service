@@ -1,6 +1,7 @@
 [Unit]
 Description=Dispatch a Himmelblau GDM browser sign-in session
-ConditionFileIsExecutable=/usr/bin/Xvfb
+ConditionFileIsExecutable=|/usr/bin/xvfb-run
+ConditionFileIsExecutable=|/usr/bin/xwfb-run
 
 [Service]
 ExecStart=/usr/libexec/himmelblau-greeter-dispatch
