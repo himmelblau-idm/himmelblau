@@ -1,0 +1,11 @@
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -311,3 +311,7 @@
+         for requires in find_requires(expanded_file_paths, auto_req)? {
+-            builder.requires(Dependency::any(requires));
++            if let Some(evr) = requires.strip_prefix("glibc >= ") {
++                builder.requires(Dependency::greater_eq("glibc", evr));
++            } else {
++                builder.requires(Dependency::any(requires));
++            }
+         }
