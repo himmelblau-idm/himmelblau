@@ -2,14 +2,14 @@
 # teams-for-linux: single-file wrapper that updates an AppImage (best-effort) then runs it.
 # - If update detection fails for ANY reason, it just tries to run the currently cached AppImage.
 # - On first run (no cached AppImage), it attempts a download; if that fails, you'll see an error.
-# - With --profile=<slug>, map to teams-for-linux's supported flags:
-#     --user-data-dir=<abs path> and --class=<name> so multiple apps can run at once.
+# - With --profile=<slug>, emit --user-data-dir=<abs path> and --class=<name>.
+#   At launch, rewrite --class to --window.class for Teams >= 2.29.0.
 
 set -Eeuo pipefail
 
 ########## configurable bits (edit in-place) ##########
 GITHUB_REPO="IsmaelMartinez/teams-for-linux"
-PINNED_VERSION="2.6.19"
+PINNED_VERSION="2.35.0"
 SYSTEM_INSTALL_DIR="/opt/teams-for-linux"
 : "${TEAMSL_APP_DIR:=}"
 : "${GITHUB_TOKEN:=}"
@@ -17,6 +17,15 @@ SYSTEM_INSTALL_DIR="/opt/teams-for-linux"
 #######################################################
 
 APP_BASENAME="Teams-for-Linux"
+
+# Teams 2.7.2 introduced auth.intune.enabled and deprecated ssoInTuneEnabled.
+# https://github.com/IsmaelMartinez/teams-for-linux/blob/v2.7.2/app/config/index.js#L433-L438
+readonly NESTED_INTUNE_SINCE="2.7.2"
+
+# Teams 2.29.0 began honoring nested CLI options. Flat names are due for removal in 2.36.0.
+# https://github.com/IsmaelMartinez/teams-for-linux/releases/tag/v2.29.0
+readonly NESTED_LAUNCH_OPTIONS_SINCE="2.29.0"
+
 CURL_BIN="${CURL_BIN:-curl}"
 SHA512SUM_BIN="${SHA512SUM_BIN:-sha512sum}"
 
@@ -99,6 +108,36 @@ need_update() {
   local expected="$APP_BASENAME-${REMOTE_TAG}${ASSET_SUFFIX}.AppImage"
   [[ -x "$app" ]] || return 0
   [[ "$(basename "$(readlink -f "$app")")" != "$expected" ]]
+}
+
+appimage_older_than() {
+  local name="${1##*/}" version="$2"
+  [[ "$name" =~ ^"$APP_BASENAME"-([0-9]+\.[0-9]+\.[0-9]+)(-arm64)?\.AppImage$ ]] || return 1
+
+  # With -u, sort -C requires strictly increasing versions.
+  printf '%s\n' "${BASH_REMATCH[1]}" "$version" | sort -V -C -u
+}
+
+# Desktop entries and the URL handler use the same o365 interface for all versions.
+# Upstream mapping: https://github.com/IsmaelMartinez/teams-for-linux/blob/v2.35.0/app/config/renames.js
+use_nested_launch_options() {
+  local -n args="$1"
+  local i key replacement
+  for i in "${!args[@]}"; do
+    key="${args[i]%%=*}"
+    case "$key" in
+      --appIcon)           replacement=--tray.icon ;;
+      --appTitle)          replacement=--app.title ;;
+      --class)             replacement=--window.class ;;
+      --closeAppOnCross)   replacement=--window.closeOnCross ;;
+      --defaultURLHandler) replacement=--urlHandling.defaultHandler ;;
+      --trayIconEnabled)   replacement=--tray.enabled ;;
+      --url)               replacement=--app.url ;;
+      --) break ;;
+      *) continue ;;
+    esac
+    args[i]="$replacement${args[i]#"$key"}"
+  done
 }
 
 download_and_switch() {
@@ -253,15 +292,22 @@ maybe_update_then_run() {
     fi
   fi
 
-  if [[ -x "$app" ]]; then
-    exec "$app" --ssoInTuneEnabled=true "${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}"
-  else
+  local target intune_arg="--auth.intune.enabled=true"
+  if ! target="$(readlink -f -- "$app")" || [[ ! -x "$target" ]]; then
     die "No cached AppImage found at $app and update attempt failed."
   fi
+  # A failed or skipped update can leave us running an older cached AppImage.
+  local -a launch_args=("${EXTRA_ELECTRON_ARGS[@]}" "${PASSTHRU[@]}")
+  if ! appimage_older_than "$target" "$NESTED_LAUNCH_OPTIONS_SINCE"; then
+    use_nested_launch_options launch_args
+  elif appimage_older_than "$target" "$NESTED_INTUNE_SINCE"; then
+    intune_arg="--ssoInTuneEnabled=true"
+  fi
+  exec "$target" "$intune_arg" "${launch_args[@]}"
 }
 
 main() {
-  for need in "$CURL_BIN"; do
+  for need in "$CURL_BIN" sort; do
     have_cmd "$need" || die "Required tool missing: $need"
   done
   choose_dir
