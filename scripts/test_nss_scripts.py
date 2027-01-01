@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise stable's NSS maintainer script with the fixtures from update-nss.
-
-Adapted from upstream src/nss/tests/test-update-nss.sh (9f511c66 and
-follow-ups). Stable has an inline installer rather than an update-nss helper;
-rewrite paths in a temporary copy so no host NSS configuration is touched.
-"""
+"""Exercise the packaged NSS maintainer scripts under a temporary DPKG_ROOT."""
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -23,6 +19,9 @@ class NssScriptsTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.conf = self.root / "etc/nsswitch.conf"
         self.conf.parent.mkdir()
+        helper = self.root / "usr/share/nss-himmelblau/update-nss"
+        helper.parent.mkdir(parents=True)
+        shutil.copy(ROOT / "src/nss/src/update-nss", helper)
         self.bin = self.root / "bin"
         self.bin.mkdir()
         tool = self.bin / "systemd-tmpfiles"
@@ -32,15 +31,10 @@ class NssScriptsTests(unittest.TestCase):
     def fixture(self, *lines):
         self.conf.write_text("\n".join(lines) + "\n")
 
-    def run_script(self, name="postinst"):
-        source = ROOT / "src/nss/scripts" / name
-        text = source.read_text()
-        text = text.replace("/usr/etc/nsswitch.conf", str(self.root / "usr/etc/nsswitch.conf"))
-        text = text.replace('"/etc/nsswitch.conf"', '"' + str(self.conf) + '"')
-        script = self.root / name
-        script.write_text(text)
+    def run_script(self, name="postinst", action="configure"):
+        script = ROOT / "src/nss/scripts" / name
         result = subprocess.run(
-            ["/bin/sh", str(script), "configure"], capture_output=True, text=True,
+            ["/bin/sh", str(script), action], capture_output=True, text=True,
             timeout=30,
             env={**os.environ, "PATH": str(self.bin) + os.pathsep + os.defpath,
                  "DPKG_ROOT": str(self.root)},
@@ -87,12 +81,27 @@ class NssScriptsTests(unittest.TestCase):
         self.run_script()
         self.assertFalse(self.conf.exists())
 
-    @unittest.skip("stable has no NSS removal script; update-nss uninstall support is not backported")
-    def test_remove_restores_databases_and_preserves_other_services(self):
-        self.fixture("passwd: files himmelblau systemd himmelblau_extra")
-        self.run_script("prerm")
-        self.assertEqual(self.conf.read_text(), "passwd: files systemd himmelblau_extra\n")
+    def test_upgrades_leave_nss_configured(self):
+        self.fixture("passwd: files himmelblau")
+        for action in ("upgrade", "failed-upgrade", "1", "2"):
+            self.run_script("prerm", action)
+            self.assertEqual(self.conf.read_text(), "passwd: files himmelblau\n")
 
+    def test_preserves_file_metadata(self):
+        self.fixture("passwd: files")
+        self.conf.chmod(0o640)
+        before = self.conf.stat()
+        for script, action in (("postinst", "configure"), ("prerm", "remove")):
+            self.run_script(script, action)
+            after = self.conf.stat()
+            self.assertEqual((before.st_mode, before.st_uid, before.st_gid),
+                             (after.st_mode, after.st_uid, after.st_gid))
+
+    def test_remove_restores_databases_and_preserves_other_services(self):
+        for action in ("remove", "0"):
+            self.fixture("passwd: files himmelblau systemd himmelblau_extra")
+            self.run_script("prerm", action)
+            self.assertEqual(self.conf.read_text(), "passwd: files systemd himmelblau_extra\n")
 
 if __name__ == "__main__":
     unittest.main()

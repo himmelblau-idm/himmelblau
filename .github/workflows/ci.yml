@@ -75,6 +75,10 @@ jobs:
     name: NSS helper
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:13', 'archlinux:latest', 'fedora:43']
     steps:
       - uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
@@ -82,7 +86,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: "Test update-nss on ${{ matrix.image }}"
+        run: docker run --rm -v "${{ github.workspace }}:/work:ro" -e TMPDIR=/tmp -w /work "${{ matrix.image }}" sh src/nss/tests/test-update-nss.sh
       - name: Test stable NSS maintainer scripts
+        if: matrix.image == 'ubuntu:24.04'
         run: python3 -B scripts/test_nss_scripts.py -v
 
   fmt:

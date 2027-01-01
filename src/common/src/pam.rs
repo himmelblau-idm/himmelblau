@@ -75,6 +75,7 @@ pub struct Options {
     pub no_hello_pin: bool,
     pub no_info_prompt: bool,
     pub set_authtok: bool,
+    pub prepare_local_authtok: bool,
     pub try_unseal: bool,
     /// Only set by CLI (aad-tool auth-test --force-reauth), not parsed from PAM module arguments.
     pub force_reauth: bool,
@@ -102,6 +103,7 @@ impl TryFrom<&Vec<&CStr>> for Options {
             no_hello_pin: gopts.contains("no_hello_pin"),
             no_info_prompt: gopts.contains("no_info_prompt"),
             set_authtok: gopts.contains("set_authtok") || gopts.contains("keyring_authtok"),
+            prepare_local_authtok: gopts.contains("prepare_local_authtok"),
             try_unseal,
             force_reauth: false,
         })

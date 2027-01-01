@@ -655,7 +655,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry curl https://sh.rustup.rs -s
 UBUNTU_CODENAMES = {
     "ubuntu:22.04": "jammy",
     "ubuntu:24.04": "noble",
-    "ubuntu:25.10": "plucky",
+    "ubuntu:25.10": "questing",
     "ubuntu:26.04": "resolute",
 }
 
