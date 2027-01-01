@@ -921,6 +921,28 @@ async fn confidential_client_access_token(
     None
 }
 
+async fn daemon_status(socket: &str, timeout: u64) -> ExitCode {
+    if !Path::new(socket).exists() {
+        error!("himmelblaud socket {socket} does not exist - is the service running?");
+        return ExitCode::FAILURE;
+    }
+
+    match call_daemon(socket, ClientRequest::Status, timeout).await {
+        Ok(ClientResponse::Ok) => {
+            println!("working!");
+            ExitCode::SUCCESS
+        }
+        Ok(response) => {
+            error!("Error: unexpected response -> {:?}", response);
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            error!("Error -> {:?}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[instrument]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -2550,28 +2572,7 @@ async fn main() -> ExitCode {
                 }
             };
 
-            let req = ClientRequest::Status;
-
-            let spath = PathBuf::from(cfg.get_socket_path());
-            if !spath.exists() {
-                error!(
-                    "himmelblaud socket {} does not exist - is the service running?",
-                    cfg.get_socket_path()
-                )
-            } else {
-                match call_daemon(&cfg.get_socket_path(), req, cfg.get_unix_sock_timeout()).await {
-                    Ok(r) => match r {
-                        ClientResponse::Ok => println!("working!"),
-                        _ => {
-                            error!("Error: unexpected response -> {:?}", r);
-                        }
-                    },
-                    Err(e) => {
-                        error!("Error -> {:?}", e);
-                    }
-                }
-            }
-            ExitCode::SUCCESS
+            daemon_status(&cfg.get_socket_path(), cfg.get_unix_sock_timeout()).await
         }
         HimmelblauUnixOpt::Tpm { debug: _ } => {
             debug!("Starting tpm tool ...");
@@ -3729,5 +3730,49 @@ mod tests {
             .render_long_help()
             .to_string()
             .contains(DONATIONS_URL));
+    }
+
+    #[tokio::test]
+    async fn status_requires_a_positive_daemon_reply() -> anyhow::Result<()> {
+        use super::{daemon_status, ClientRequest, ClientResponse};
+        use std::process::ExitCode;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixListener;
+
+        let dir = temp_pam_dir("status", &[])?;
+        let path = dir.join("sock");
+        let socket = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid path"))?;
+        assert_eq!(daemon_status(socket, 5).await, ExitCode::FAILURE);
+
+        let listener = UnixListener::bind(socket)?;
+        for (reply, expected) in [
+            (ClientResponse::Error, ExitCode::FAILURE),
+            (ClientResponse::Ok, ExitCode::SUCCESS),
+        ] {
+            let server = async {
+                let (mut stream, _) = listener.accept().await?;
+                let request = serde_json::to_vec(&ClientRequest::Status)?;
+                let mut received = vec![0; request.len()];
+                stream.read_exact(&mut received).await?;
+                assert_eq!(received, request);
+                stream.write_all(&serde_json::to_vec(&reply)?).await?;
+                anyhow::Ok(())
+            };
+            let (code, result) = tokio::join!(
+                daemon_status(socket, 5),
+                tokio::time::timeout(Duration::from_secs(5), server)
+            );
+            result??;
+            assert_eq!(code, expected);
+        }
+
+        // A bound listener without a responder times out; a stale socket refuses.
+        assert_eq!(daemon_status(socket, 1).await, ExitCode::FAILURE);
+        drop(listener);
+        assert_eq!(daemon_status(socket, 5).await, ExitCode::FAILURE);
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }
