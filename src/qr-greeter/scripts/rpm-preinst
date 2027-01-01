@@ -1,6 +1,11 @@
 #!/bin/sh
 set -e
 
+# rpm-ostree composes deployment defaults without a writable /var.
+if [ -e /run/ostree-booted ] && [ "${SYSTEMD_OFFLINE:-}" = 1 ]; then
+    exit 0
+fi
+
 # An existing socket file means an earlier version could already have been
 # enabled or disabled by the administrator.
 if [ "${1:-0}" -gt 1 ] && [ -f /usr/lib/systemd/system/himmelblau-greeter-browser.socket ]; then
