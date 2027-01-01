@@ -143,7 +143,7 @@ reqwest = { version = "^0.13.1", features = ["json"] }
 anyhow = "^1.0.102"
 tokio = { version = "^1.53.3", features = ["rt", "macros", "sync", "time", "net", "io-util", "signal", "rt-multi-thread"] }
 tokio-util = { version = "^0.7.20", features = ["codec"] }
-zbus = "5.14"
+zbus = "6.10"
 async-trait = "^0.1.89"
 himmelblau_policies = { path = "src/policies" }
 pem = "^3.0.6"
@@ -181,10 +181,10 @@ sketching = "1.10.0"
 tracing-forest = "^0.1.6"
 rusqlite = "^0.37.0"
 hashbrown = { version = "0.17.0", features = ["serde", "inline-more"] }
-lru = "^0.18.0"
+lru = "^0.19.3"
 kanidm_lib_crypto = { version = "1.12.1" }
 kanidm_utils_users = { version = "1.12.1" }
-walkdir = "2"
+walkdir = "3"
 csv = "1.4.0"
 notify-debouncer-full = { version = "0.5" }
 gettextrs = { package = "gettext-rs", version = "0.8", features = ["gettext-system"] }
