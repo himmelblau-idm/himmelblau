@@ -11,6 +11,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod greeter;
+
 pub const SOCKET: &str = "/run/himmelblau-greeter/browser";
 const SESSION_DIR: &str = "/run/himmelblau-greeter";
 const MAX_MESSAGE: usize = 32 * 1024;
@@ -71,7 +73,11 @@ pub fn available() -> bool {
             .is_ok_and(|m| m.uid() == 0 && m.file_type().is_socket() && m.mode() & 0o077 == 0)
 }
 
-pub fn open(mut challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<BrowserResult> {
+pub fn open(
+    mut challenge: Challenge,
+    seat: Option<&str>,
+    prompt: impl FnOnce(&str),
+) -> io::Result<BrowserResult> {
     if !available() {
         return Ok(BrowserResult::Unavailable);
     }
@@ -87,7 +93,17 @@ pub fn open(mut challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<B
         ));
     }
     let gdm_uids = local_greeter_uids()?;
-    if gdm_uids.is_empty() {
+    // Modern GDM supplies its own local greeter identity, not a passwd entry.
+    // Keep the static account path for older systems without that service.
+    let managed = if greeter::service_present()? {
+        let Some(display) = greeter::current(challenge.time_left()?, seat) else {
+            return Ok(BrowserResult::Unavailable);
+        };
+        Some(display)
+    } else {
+        None
+    };
+    if gdm_uids.is_empty() && managed.is_none() {
         return Ok(BrowserResult::Unavailable);
     }
 
@@ -113,7 +129,15 @@ pub fn open(mut challenge: Challenge, prompt: impl FnOnce(&str)) -> io::Result<B
         match listener.accept() {
             Ok((stream, _)) => {
                 let uid = peer_uid(&stream)?;
-                if gdm_uids.contains(&uid) {
+                let trusted = match &managed {
+                    Some(display) => display.matches(
+                        uid,
+                        deadline.saturating_duration_since(Instant::now()),
+                        seat,
+                    ),
+                    None => gdm_uids.contains(&uid) && !greeter::service_present()?,
+                };
+                if trusted && Instant::now() < deadline {
                     break (stream, uid);
                 }
             }
