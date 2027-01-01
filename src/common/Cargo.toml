@@ -17,6 +17,7 @@ name = "himmelblau_unix_common"
 path = "src/lib.rs"
 
 [dependencies]
+greeter-browser = { path = "../greeter-browser" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -40,13 +41,13 @@ uuid = { workspace = true }
 async-trait = { workspace = true }
 kanidm_lib_crypto = { workspace = true }
 libc = { workspace = true }
-bytes = "^1.11.1"
+bytes = "^1.12.2"
 futures = "^0.3.32"
 anyhow = { workspace = true }
 csv = { workspace = true }
 sketching = { workspace = true }
 regex = "1.12.3"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 base64.workspace = true
 authenticator = { version = "0.5.0", default-features = false, features = ["crypto_openssl"] }
 libwebauthn = "0.10.0"

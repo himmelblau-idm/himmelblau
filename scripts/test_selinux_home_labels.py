@@ -43,6 +43,14 @@ SKELETON_FILES = {
     ".ssh/config": b"# no keys or hosts in this fixture\n",
 }
 
+# Symlinks are copied as symlinks. The first dangles inside the skeleton and
+# only resolves in a set-up home, like Omarchy's nvim theme link.
+SKELETON_LINKS = {
+    ".config/nvim/lua/plugins/theme.lua": "../../../../.local/state/theme/neovim.lua",
+    ".bash_profile": ".bashrc",
+    ".local/share/notes": "flatpak/nested",
+}
+
 
 def output(*args):
     """Run a checked command and return its trimmed stdout."""
@@ -86,6 +94,10 @@ def test_home_prefix(prefix):
             path = skeleton / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
+        for relative, target in SKELETON_LINKS.items():
+            path = skeleton / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target)
         entries = sorted(skeleton.rglob("*"))
         configuration = root / "configuration"
         configuration.mkdir()
@@ -172,7 +184,10 @@ def test_home_prefix(prefix):
                     if not os.path.lexists(target):
                         failures.append(f"missing skeleton entry: {relative}")
                         continue
-                    if source.is_file():
+                    if source.is_symlink():
+                        copied = (target.is_symlink()
+                                  and os.readlink(target) == os.readlink(source))
+                    elif source.is_file():
                         copied = (not target.is_symlink() and target.is_file()
                                   and source.read_bytes() == target.read_bytes())
                     else:

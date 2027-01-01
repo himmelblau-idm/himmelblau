@@ -1,0 +1,61 @@
+name: Cache Cargo downloads and build outputs
+description: Share downloaded sources while isolating compiled artifacts by workload and compiler.
+
+inputs:
+  workload:
+    description: Identity of this workload; compiled outputs never restore from another workload.
+    required: true
+  profile:
+    description: Build profile or profile combination used by this workload.
+    default: debug
+  cache-target:
+    description: Set to false for metadata-only jobs that do not compile the project.
+    default: 'true'
+  target-dir:
+    description: Build output paths to cache, one per line.
+    default: target
+
+runs:
+  using: composite
+  steps:
+    - name: Identify Cargo cache environment
+      id: identity
+      shell: bash
+      run: |
+        compiler_info="$(rustc -vV)"
+        fingerprint="$({
+          printf '%s\n' "$compiler_info"
+          cat /etc/os-release
+          printf '%s\n' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
+            "${RUSTDOCFLAGS:-}" "${CARGO_BUILD_TARGET:-}" "${RUSTC_WRAPPER:-}"
+          env | LC_ALL=C sort | sed -n '/^CARGO_PROFILE_/p'
+        } | sha256sum | cut -d ' ' -f 1)"
+        echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+        echo "cargo-home=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Cargo downloads
+      continue-on-error: true
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Do not cache credentials, installed tools, or compiler outputs here.
+        path: |
+          ${{ steps.identity.outputs.cargo-home }}/registry
+          ${{ steps.identity.outputs.cargo-home }}/git
+        # Source contents may be shared; only one job needs to upload each run.
+        key: ci-cargo-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ci-cargo-sources-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}-
+          ci-cargo-sources-v2-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Cache Cargo build outputs
+      if: inputs.cache-target == 'true'
+      continue-on-error: true
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.target-dir }}
+        # Rotate saves even when Cargo.lock is unchanged. Restore prefixes retain
+        # workload/profile/compiler identity, including stable versus nightly.
+        key: ci-cargo-target-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.workload }}-${{ inputs.profile }}-${{ steps.identity.outputs.fingerprint }}-${{ hashFiles('**/Cargo.lock', '.cargo/config', '.cargo/config.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ci-cargo-target-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.workload }}-${{ inputs.profile }}-${{ steps.identity.outputs.fingerprint }}-${{ hashFiles('**/Cargo.lock', '.cargo/config', '.cargo/config.toml') }}-
+          ci-cargo-target-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.workload }}-${{ inputs.profile }}-${{ steps.identity.outputs.fingerprint }}-

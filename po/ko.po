@@ -5,7 +5,7 @@
 msgid ""
 msgstr "Project-Id-Version: himmelblau\n"
 "POT-Creation-Date: 2026-07-22 22:33+0000\n"
-"PO-Revision-Date: 2026-07-23 14:39+0000\n"
+"PO-Revision-Date: 2026-12-08 22:15+0000\n"
 "Last-Translator: Automated via Codex <noreply@himmelblau-idm.org>\n"
 "Language-Team: Korean\n"
 "Language: ko\n"
@@ -399,6 +399,9 @@ msgstr "사용자 확인이 잘못되었습니다! {message}"
 msgid "You have {attempts} attempt left."
 msgid_plural "You have {attempts} attempts left."
 msgstr[0] "남은 시도 횟수는 {attempts}회입니다."
+
+msgid "Your account has reached the Microsoft Entra device registration limit. Contact your administrator."
+msgstr "계정이 Microsoft Entra 디바이스 등록 한도에 도달했습니다. 관리자에게 문의하세요."
 
 msgid "Your session has expired. Please sign in again."
 msgstr "세션이 만료되었습니다. 다시 로그인해 주세요."

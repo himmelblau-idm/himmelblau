@@ -142,6 +142,13 @@ impl RefreshCache {
             .and_then(|(_, iat)| iat.elapsed().ok())
     }
 
+    pub(crate) async fn remove_prt(&self, account_id: &str) {
+        self.refresh_cache
+            .write()
+            .await
+            .remove(&account_id.to_lowercase());
+    }
+
     pub(crate) async fn purge(&self) {
         let mut refresh_cache = self.refresh_cache.write().await;
         let mut remove_list = vec![];
@@ -1447,6 +1454,7 @@ macro_rules! impl_setup_hello_totp {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::{
         build_online_probe_client, should_block_hello_pin_attempts, should_offer_offline_hello_pin,
@@ -1456,6 +1464,45 @@ mod tests {
     use crate::idprovider::interface::CacheState;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime};
+
+    #[tokio::test]
+    async fn removing_prt_is_case_insensitive_and_preserves_other_credentials() {
+        use super::{RefreshCache, RefreshCacheEntry};
+        use kanidm_hsm_crypto::structures::SealedData;
+        use zeroize::Zeroizing;
+
+        let cache = RefreshCache::new();
+        let prt = RefreshCacheEntry::Prt(SealedData::SoftV1 {
+            data: Zeroizing::new(vec![1]),
+            tag: [1; 16],
+            iv: [1; 16],
+        });
+        cache.add("alice@example.com", &prt).await;
+        cache.add("bob@example.com", &prt).await;
+        cache.remove_prt("ALICE@EXAMPLE.COM").await;
+        assert!(cache.refresh_token("alice@example.com").await.is_err());
+        assert!(matches!(
+            cache.refresh_token("bob@example.com").await,
+            Ok(RefreshCacheEntry::Prt(_))
+        ));
+        let exported: serde_json::Value =
+            serde_json::from_slice(&cache.export_broker_prts().await.unwrap()).unwrap();
+        assert!(exported.get("alice@example.com").is_none());
+        assert!(exported.get("bob@example.com").is_some());
+
+        cache
+            .add(
+                "alice@example.com",
+                &RefreshCacheEntry::RefreshToken("refresh-token".to_string()),
+            )
+            .await;
+        cache.add("alice@example.com", &prt).await;
+        cache.remove_prt("ALICE@EXAMPLE.COM").await;
+        assert!(
+            matches!(cache.refresh_token("alice@example.com").await, Ok(RefreshCacheEntry::RefreshToken(token)) if token == "refresh-token")
+        );
+        cache.remove_prt("missing@example.com").await;
+    }
 
     struct ConnectivityFixture {
         state: tokio::sync::Mutex<CacheState>,
@@ -1536,7 +1583,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 4096];
-            socket.read(&mut request).await.unwrap();
+            assert!(socket.read(&mut request).await.unwrap() > 0);
             // Following this redirect would fail, just like the blocked host
             // behind the reporter's allowlisting proxy.
             socket

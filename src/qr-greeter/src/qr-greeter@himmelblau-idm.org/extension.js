@@ -8,6 +8,9 @@ import * as AuthPromptModule from 'resource:///org/gnome/shell/gdm/authPrompt.js
 import { QrCode, Ecc } from './qrcodegen.js';
 import { selectDeviceFlowUrl, URL_RE } from './qrselection.js';
 
+import { showBrowser, closeBrowser } from './browser.js';
+
+const BROWSER_PREFIX = '[GDM_BROWSER] ';
 const GdmAuthPrompt = AuthPromptModule.AuthPrompt;
 
 // Track active temp files for cleanup
@@ -178,6 +181,10 @@ export default class QrGreeterExtension extends Extension {
         const extensionPath = this.path;
 
         GdmAuthPrompt.prototype.setMessage = function(message, styleClass) {
+            if (message?.startsWith(BROWSER_PREFIX)) {
+                showBrowser(this, message.slice(BROWSER_PREFIX.length));
+                return;
+            }
             // Messages may be batched with \n to avoid GDM per-message delay.
             // Only split when at least one line carries a tagged prefix that
             // requires per-line routing (FIDO icon, QR/Bluetooth code, etc.).
@@ -480,6 +487,7 @@ export default class QrGreeterExtension extends Extension {
     }
 
     disable() {
+        closeBrowser();
         console.log("Himmelblau QR Greeter: disabled...");
         // Clean up any remaining temp files
         cleanupAllTempFiles();

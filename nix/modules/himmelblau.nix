@@ -47,6 +47,21 @@ let
 
   ini = pkgs.formats.ini { };
   configFile = ini.generate "himmelblau.conf" (toIniSettings cfg.settings);
+  managedConfigDropIns = lib.filterAttrs (
+    _: entry:
+    entry.enable
+    && (
+      entry.target == "himmelblau/himmelblau.conf.d"
+      || lib.hasPrefix "himmelblau/himmelblau.conf.d/" entry.target
+    )
+  ) config.environment.etc;
+  managedConfigDropInsTrigger = pkgs.writeText "himmelblau-managed-drop-ins.json" (
+    builtins.toJSON (
+      lib.mapAttrsToList (_: entry: {
+        inherit (entry) target source;
+      }) managedConfigDropIns
+    )
+  );
 in
 {
   # Import the auto-generated typed options
@@ -127,6 +142,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The cross-platform default is /bin/bash, which does not exist on NixOS.
+    # Use a stable path so cached identities survive Bash upgrades and store GC.
+    # Keep this override weaker than an explicit user setting.
+    services.himmelblau.settings.shell = lib.mkDefault "/run/current-system/sw/bin/bash";
+    # Keep Bash in the system profile independently of environment.corePackages.
+    environment.systemPackages = [ pkgs.bashInteractive ];
+    environment.shells = [ "/run/current-system/sw/bin/bash" ];
+
     # The default HSM mode uses the TPM when available. Configure its udev
     # permissions as well as compiling support, unless explicitly disabled.
     security.tpm2.enable = lib.mkDefault (cfg.settings.hsm_type != "soft");
@@ -257,12 +280,13 @@ in
 
         himmelblaud = {
           description = "Himmelblau Authentication Daemon";
+          restartTriggers = [ configFile managedConfigDropInsTrigger ];
           wants = [
             "chronyd.service"
             "ntpd.service"
             "network-online.target"
           ] ++ lib.optional config.security.tpm2.enable "tpm2-udev-trigger.service";
-          after = lib.optional config.security.tpm2.enable "tpm2-udev-trigger.service";
+          after = [ "nscd.service" ] ++ lib.optional config.security.tpm2.enable "tpm2-udev-trigger.service";
           before = [ "accounts-daemon.service" ];
           wantedBy = [
             "multi-user.target"
@@ -273,10 +297,12 @@ in
           environment.LD_LIBRARY_PATH = config.system.nssModules.path;
           serviceConfig = commonServiceConfig // {
             ExecStart =
-              "${cfg.daemonPackage}/bin/himmelblaud --config ${configFile}"
+              "${cfg.daemonPackage}/bin/himmelblaud"
               + lib.optionalString cfg.debugFlag " -d";
             Restart = "on-failure";
             WatchdogSec = "120s";
+            LimitNOFILE = 4096;
+            TasksMax = 512;
             DynamicUser = "yes";
             # Keep lookups in-process without disabling the host's NSS proxy.
             InaccessiblePaths = "-/run/nscd/socket -/var/run/nscd/socket";
@@ -298,6 +324,7 @@ in
 
         himmelblaud-tasks = {
           description = "Himmelblau Local Tasks";
+          restartTriggers = [ configFile managedConfigDropInsTrigger ];
           bindsTo = [ "himmelblaud.service" ];
           wantedBy = [ "multi-user.target" ];
           path = [

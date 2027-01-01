@@ -60,7 +60,11 @@ macro_rules! auth_handle_mfa_resp {
         match $resp.get_default_mfa_method_details() {
             Some(value) => match value.auth_method_id.as_str() {
                 "FidoKey" => $on_fido,
-                "AccessPass" | "PhoneAppOTP" | "OneWaySMS" | "ConsolidatedTelephony" => $on_prompt,
+                "AccessPass"
+                | "PhoneAppOTP"
+                | "OneWaySMS"
+                | "ConsolidatedTelephony"
+                | "EmailOTP" => $on_prompt,
                 _ => $on_poll,
             },
             None => $on_poll,
@@ -69,10 +73,19 @@ macro_rules! auth_handle_mfa_resp {
 }
 
 pub trait MessagePrinter: Send + Sync {
+    fn supports_gdm_browser(&self) -> bool {
+        false
+    }
     fn print_text(&self, msg: &str);
     fn print_error(&self, msg: &str);
     fn prompt_echo_on(&self, prompt: &str) -> Option<String>;
     fn prompt_echo_off(&self, prompt: &str) -> Option<String>;
+    /// Prompt for a password or PIN to pass to the keyring after successful authentication.
+    /// Callers select credentials by authentication step, never by translated prompt text.
+    /// MFA codes, confirmations and other hidden input must use `prompt_echo_off`.
+    fn prompt_keyring_secret(&self, prompt: &str) -> Option<String> {
+        self.prompt_echo_off(prompt)
+    }
 }
 
 pub const DAEMON_START_WAIT_MESSAGE: &str = "Himmelblau authentication is starting, please wait...";
@@ -125,7 +138,7 @@ async fn fido_status_check(
                 msg_printer.print_text(&format!("[FIDO_TOUCH] {}", presence_prompt));
             }
             Ok(StatusUpdate::PinUvError(StatusPinUv::PinRequired(sender))) => {
-                match msg_printer.prompt_echo_off(&(tr("Fido PIN:") + " ")) {
+                match msg_printer.prompt_keyring_secret(&(tr("Fido PIN:") + " ")) {
                     Some(pin) => {
                         sender.send(Pin::new(&pin)).expect("Failed to send PIN");
                         continue;
@@ -146,7 +159,7 @@ async fn fido_status_check(
                 });
                 let msg = tr_fmt("Wrong PIN! {message}", &[("message", detail)]);
                 msg_printer.print_text(&msg);
-                match msg_printer.prompt_echo_off(&(tr("Fido PIN:") + " ")) {
+                match msg_printer.prompt_keyring_secret(&(tr("Fido PIN:") + " ")) {
                     Some(pin) => {
                         sender.send(Pin::new(&pin)).expect("Failed to send PIN");
                         continue;
@@ -865,13 +878,7 @@ fn handle_pam_auth_response_success() -> PamWhatNext {
 fn handle_pam_auth_response_denied(state: &AuthenticateState, msg: &str) -> PamWhatNext {
     state.msg_printer.print_text(msg);
     thread::sleep(Duration::from_secs(2));
-    let req = ClientRequest::PamAuthenticateInit(
-        state.account_id.to_string(),
-        state.service.to_string(),
-        state.opts.no_hello_pin,
-        state.opts.force_reauth,
-    );
-    PamWhatNext::Next(req)
+    PamWhatNext::Next(state.initial_request())
 }
 
 fn handle_pam_auth_response_password(
@@ -918,7 +925,7 @@ fn handle_pam_auth_response_password(
             (true, Some(long_prompt)) => format!("{}\n{}", long_prompt, prompt),
             _ => prompt,
         };
-        match state.msg_printer.prompt_echo_off(&prompt) {
+        match state.msg_printer.prompt_keyring_secret(&prompt) {
             Some(cred) => cred,
             None => {
                 debug!("no password");
@@ -1058,7 +1065,10 @@ fn handle_pam_auth_response_setup_pin(state: &AuthenticateState, msg: &str) -> P
     let mut confirm;
     loop {
         state.msg_printer.print_text(&msg);
-        pin = match state.msg_printer.prompt_echo_off(&(tr("New PIN:") + " ")) {
+        pin = match state
+            .msg_printer
+            .prompt_keyring_secret(&(tr("New PIN:") + " "))
+        {
             Some(cred) => {
                 if cred.len() < state.cfg.get_hello_pin_min_length() {
                     state.msg_printer.print_text(&tr_fmt(
@@ -1140,7 +1150,7 @@ fn handle_pam_auth_response_pin(state: &mut AuthenticateState) -> PamWhatNext {
             .print_text(&i18n::translate_external_message(
                 &state.cfg.get_hello_pin_prompt(),
             ));
-        match state.msg_printer.prompt_echo_off(&(tr("PIN:") + " ")) {
+        match state.msg_printer.prompt_keyring_secret(&(tr("PIN:") + " ")) {
             Some(cred) if !cred.is_empty() => cred,
             None => {
                 debug!("no pin");
@@ -1318,7 +1328,7 @@ fn handle_pam_auth_response_change_password(state: &AuthenticateState, msg: &str
             .print_text(&i18n::translate_external_message(msg));
         password = match state
             .msg_printer
-            .prompt_echo_off(&(tr("New password:") + " "))
+            .prompt_keyring_secret(&(tr("New password:") + " "))
         {
             Some(cred) => {
                 // Entra Id requires a minimum password length of 8 characters
@@ -1424,6 +1434,28 @@ fn authenticate_request_response(
     match response {
         PamAuthResponse::Unknown => handle_pam_auth_response_unknown(state),
         PamAuthResponse::Success => handle_pam_auth_response_success(),
+        PamAuthResponse::BrowserSignIn(challenge) => {
+            #[cfg(target_os = "linux")]
+            let request = match greeter_browser::transport::open(challenge, |path| {
+                state
+                    .msg_printer
+                    .print_text(&format!("[GDM_BROWSER] {path}"));
+            }) {
+                Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
+                    PamAuthRequest::BrowserSignIn(callback)
+                }
+                Ok(greeter_browser::transport::BrowserResult::Unavailable) | Err(_) => {
+                    PamAuthRequest::BrowserUnavailable
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let request = {
+                drop(challenge);
+                PamAuthRequest::BrowserUnavailable
+            };
+            PamWhatNext::Next(ClientRequest::PamAuthenticateStep(request))
+        }
+
         PamAuthResponse::Denied(msg) => handle_pam_auth_response_denied(state, &msg),
         PamAuthResponse::InitDenied { msg } => handle_pam_auth_init_denied(state, &msg),
         PamAuthResponse::Password {
@@ -1470,6 +1502,35 @@ struct AuthenticateState {
     msg_printer: Arc<dyn MessagePrinter>,
     poll_attempt: i32,
     polling_interval: u32,
+}
+
+fn browser_eligible(service: &str, experimental_mfa: bool, printer_support: bool) -> bool {
+    service == "gdm-password" && !experimental_mfa && printer_support
+}
+
+impl AuthenticateState {
+    fn initial_request(&self) -> ClientRequest {
+        if browser_eligible(
+            &self.service,
+            self.cfg.get_enable_experimental_mfa(),
+            self.msg_printer.supports_gdm_browser(),
+        ) {
+            #[cfg(target_os = "linux")]
+            if greeter_browser::transport::available() {
+                return ClientRequest::PamAuthenticateInitGdm(
+                    self.account_id.clone(),
+                    self.opts.no_hello_pin,
+                    self.opts.force_reauth,
+                );
+            }
+        }
+        ClientRequest::PamAuthenticateInit(
+            self.account_id.clone(),
+            self.service.clone(),
+            self.opts.no_hello_pin,
+            self.opts.force_reauth,
+        )
+    }
 }
 
 fn daemon_connect_error_is_retryable(err: &io::Error) -> bool {
@@ -1575,12 +1636,7 @@ pub fn authenticate_with_client(
     };
 
     // This is the initial request to the daemon
-    let mut req = ClientRequest::PamAuthenticateInit(
-        state.account_id.to_owned(),
-        state.service.to_owned(),
-        state.opts.no_hello_pin,
-        state.opts.force_reauth,
-    );
+    let mut req = state.initial_request();
 
     loop {
         let res = authenticate_request_response(&mut state, &req);
@@ -1638,11 +1694,74 @@ pub async fn authenticate_async(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::fs;
     use std::io::Error as IoError;
     use std::sync::Mutex;
+
+    #[test]
+    fn browser_auth_is_limited_to_capable_gdm_without_experimental_mfa() {
+        assert!(browser_eligible("gdm-password", false, true));
+        assert!(!browser_eligible("gdm-password", true, true));
+        assert!(!browser_eligible("gdm-password", false, false));
+        for service in ["sshd", "login", "sudo", "gdm-fingerprint"] {
+            assert!(!browser_eligible(service, false, true));
+        }
+    }
+
+    #[test]
+    fn mfa_dispatch_prompts_for_emailotp_and_preserves_other_channels() {
+        use himmelblau::auth::{MFAAuthContinue, MfaMethodInfo};
+        for (method, expected) in [
+            ("EmailOTP", "input"),
+            ("PhoneAppOTP", "input"),
+            ("OneWaySMS", "input"),
+            ("ConsolidatedTelephony", "input"),
+            ("AccessPass", "input"),
+            ("FidoKey", "fido"),
+            ("TwoWayVoiceOffice", "poll"),
+            ("PhoneAppNotification", "poll"),
+        ] {
+            let flow = MFAAuthContinue {
+                mfa_methods: vec![method.into()],
+                mfa_method_details: vec![MfaMethodInfo {
+                    auth_method_id: method.into(),
+                    display: "masked destination".into(),
+                    is_default: true,
+                }],
+                selected_mfa_method_id: Some(method.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                auth_handle_mfa_resp!(flow, "fido", "input", "poll"),
+                expected
+            );
+        }
+        // An explicitly selected email factor must override the account's polling default.
+        let flow = MFAAuthContinue {
+            mfa_methods: vec!["PhoneAppNotification".into(), "EmailOTP".into()],
+            mfa_method_details: vec![
+                MfaMethodInfo {
+                    auth_method_id: "PhoneAppNotification".into(),
+                    display: "***1234".into(),
+                    is_default: true,
+                },
+                MfaMethodInfo {
+                    auth_method_id: "EmailOTP".into(),
+                    display: "u***@example.test".into(),
+                    is_default: false,
+                },
+            ],
+            selected_mfa_method_id: Some("EmailOTP".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            auth_handle_mfa_resp!(flow, "fido", "input", "poll"),
+            "input"
+        );
+    }
 
     #[test]
     fn fido_relying_party_preserves_commercial_and_uses_other_authorities() {
@@ -1738,6 +1857,7 @@ mod tests {
         text: Mutex<Vec<String>>,
         error: Mutex<Vec<String>>,
         prompts: Mutex<Vec<String>>,
+        keyring_prompts: Mutex<Vec<String>>,
     }
 
     impl MessagePrinter for RecordingPrinter {
@@ -1756,6 +1876,14 @@ mod tests {
         fn prompt_echo_off(&self, prompt: &str) -> Option<String> {
             self.prompts.lock().unwrap().push(prompt.to_string());
             Some("hunter2".to_string())
+        }
+
+        fn prompt_keyring_secret(&self, prompt: &str) -> Option<String> {
+            self.keyring_prompts
+                .lock()
+                .unwrap()
+                .push(prompt.to_string());
+            self.prompt_echo_off(prompt)
         }
     }
 
@@ -2157,6 +2285,26 @@ mod tests {
             msg.len() > uri.len(),
             "enrollment text should include generated QR content"
         );
+    }
+
+    #[test]
+    fn localized_password_uses_keyring_prompt() {
+        let printer = Arc::new(RecordingPrinter::default());
+        let (mut state, listener) = test_password_state(printer.clone());
+
+        let next = handle_pam_auth_response_password(&mut state, Some("Passwort:"), None);
+
+        assert_eq!(
+            printer.keyring_prompts.lock().unwrap().as_slice(),
+            &["Passwort:".to_string()]
+        );
+        match next {
+            PamWhatNext::Next(ClientRequest::PamAuthenticateStep(PamAuthRequest::Password {
+                cred,
+            })) => assert_eq!(cred, "hunter2"),
+            _ => panic!("expected a password step request"),
+        }
+        fs::remove_file(listener.local_addr().unwrap().as_pathname().unwrap()).unwrap();
     }
 
     // no_info_prompt folds the info text into a single PAM_PROMPT_ECHO_OFF.

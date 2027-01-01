@@ -5,7 +5,7 @@
 msgid ""
 msgstr "Project-Id-Version: himmelblau\n"
 "POT-Creation-Date: 2026-07-22 22:33+0000\n"
-"PO-Revision-Date: 2026-07-23 14:41+0000\n"
+"PO-Revision-Date: 2026-12-08 22:18+0000\n"
 "Last-Translator: Automated via Codex <noreply@himmelblau-idm.org>\n"
 "Language-Team: Vietnamese\n"
 "Language: vi\n"
@@ -400,6 +400,9 @@ msgstr "Xác minh người dùng không đúng! {message}"
 msgid "You have {attempts} attempt left."
 msgid_plural "You have {attempts} attempts left."
 msgstr[0] "Bạn còn {attempts} lần thử."
+
+msgid "Your account has reached the Microsoft Entra device registration limit. Contact your administrator."
+msgstr "Tài khoản của bạn đã đạt đến giới hạn đăng ký thiết bị trong Microsoft Entra. Vui lòng liên hệ với quản trị viên của bạn."
 
 msgid "Your session has expired. Please sign in again."
 msgstr "Phiên của bạn đã hết hạn. Vui lòng đăng nhập lại."

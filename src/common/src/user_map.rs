@@ -17,6 +17,7 @@
 */
 use std::collections::HashMap;
 
+#[derive(Default)]
 pub struct UserMap {
     forward: HashMap<String, String>,
     reverse: HashMap<String, String>,
@@ -70,6 +71,7 @@ impl UserMap {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
     use std::fs;

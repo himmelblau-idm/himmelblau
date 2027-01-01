@@ -57,7 +57,8 @@ use crate::{
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use himmelblau::auth::{
-    BrokerClientApplication, PublicClientApplication, UserToken as UnixUserToken, BROKER_APP_ID,
+    AuthorizationCodePkceFlow, BrokerClientApplication, PublicClientApplication,
+    UserToken as UnixUserToken, BROKER_APP_ID,
 };
 use himmelblau::discovery::EnrollAttrs;
 use himmelblau::error::{MsalError, DEVICE_AUTH_FAIL};
@@ -76,12 +77,21 @@ use rand::RngExt;
 use reqwest::Url;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{broadcast, Mutex, OnceCell};
 use totp_rs::{Algorithm, Secret, TOTP};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+#[cfg(test)]
+mod password_first_tests;
+#[cfg(test)]
+mod test_client;
+
+#[cfg(not(test))]
+type ProviderClient = BrokerClientApplication;
+#[cfg(test)]
+type ProviderClient = test_client::TestBrokerClient;
 
 // AADSTS65002: Consent between first party application and resource is required.
 // This occurs when a tenant has not granted consent for an application to access
@@ -96,6 +106,23 @@ const MFA_REQUIRED_FOR_ENROLLMENT: [u32; 3] = [50072, 50074, 50076];
 const THROTTLING_ERROR: u32 = 90055;
 // AADSTS90006: ExternalServerRetryableError - The service is temporarily unavailable.
 const RETRYABLE_ERROR: u32 = 90006;
+
+// Only a user-backed refresh can update cached memberships. Keep app-first
+// discovery for new users and the directory fallback after a cache miss.
+async fn try_app_lookup(
+    cached_user: bool,
+    refresh: &Result<RefreshCacheEntry, IdpError>,
+    lookup: impl std::future::Future<Output = Result<Option<UserToken>, IdpError>>,
+) -> Result<Option<UserTokenState>, IdpError> {
+    if cached_user && refresh.is_ok() {
+        return Ok(None);
+    }
+    match lookup.await {
+        Ok(user) => Ok(user.map(UserTokenState::LookupOnly)),
+        Err(_) if refresh.is_ok() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 fn unexpired_prt_entry(prt: SealedData, prt_expired: bool) -> Option<RefreshCacheEntry> {
     (!prt_expired).then_some(RefreshCacheEntry::Prt(prt))
@@ -234,6 +261,79 @@ fn passwordless_mfa_response(
     )
 }
 
+fn reauth_mfa_response(
+    flow: MFAAuthContinue,
+    pin: Zeroizing<String>,
+) -> Result<(AuthRequest, AuthCredHandler), IdpError> {
+    // Preserve the existing preference for a complete FIDO challenge.
+    if let (Some(fido_challenge), Some(fido_allow_list)) =
+        (flow.fido_challenge.clone(), flow.fido_allow_list.clone())
+    {
+        let request = AuthRequest::Fido {
+            fido_challenge,
+            fido_allow_list,
+            has_physical_security_key: flow.has_physical_security_key,
+            has_cross_device: flow.has_cross_device_passkey,
+        };
+        return Ok((
+            request,
+            AuthCredHandler::MFA {
+                flow: Box::new(flow),
+                password: None,
+                extra_data: None,
+                reauth_hello_pin: Some(pin),
+            },
+        ));
+    }
+    let (request, mut handler) = passwordless_mfa_response(flow)?;
+    if let AuthCredHandler::MFA {
+        ref mut reauth_hello_pin,
+        ..
+    } = handler
+    {
+        *reauth_hello_pin = Some(pin);
+    }
+    Ok((request, handler))
+}
+
+fn fido_unavailable_handler(pin: Option<Zeroizing<String>>) -> AuthCredHandler {
+    match pin {
+        Some(reauth_hello_pin) => AuthCredHandler::ReauthPassword { reauth_hello_pin },
+        None => AuthCredHandler::None,
+    }
+}
+
+fn is_sign_in_frequency_expired(error_codes: &[u32]) -> bool {
+    error_codes.contains(&SIGN_IN_FREQUENCY_EXPIRED) && !is_device_removed_error(error_codes)
+}
+
+fn is_client_request_loop(error: &MsalError) -> bool {
+    const CLIENT_REQUEST_LOOP: u32 = 50196;
+    match error {
+        MsalError::AcquireTokenFailed(response) => {
+            response.error_codes.contains(&CLIENT_REQUEST_LOOP)
+        }
+        MsalError::AADSTSError(response) => response.code == CLIENT_REQUEST_LOOP,
+        _ => false,
+    }
+}
+
+const SIGN_IN_FREQUENCY_EXPIRED: u32 = 70043;
+
+fn is_sign_in_frequency_error(error: &MsalError) -> bool {
+    match error {
+        MsalError::AcquireTokenFailed(response) => {
+            is_sign_in_frequency_expired(&response.error_codes)
+        }
+        MsalError::AADSTSError(response) => is_sign_in_frequency_expired(&[response.code]),
+        _ => false,
+    }
+}
+
+fn is_device_removed_error(error_codes: &[u32]) -> bool {
+    error_codes.contains(&135011) || error_codes.contains(&DEVICE_AUTH_FAIL)
+}
+
 fn is_mfa_required_for_enrollment(e: &MsalError) -> bool {
     match e {
         MsalError::AcquireTokenFailed(resp) => resp
@@ -246,6 +346,56 @@ fn is_mfa_required_for_enrollment(e: &MsalError) -> bool {
         MsalError::MFARequired => true,
         _ => false,
     }
+}
+
+fn enrollment_error_to_user_message(e: &MsalError) -> String {
+    if let MsalError::GeneralFailure(message) = e {
+        if message.contains("Reason 'DeviceCapReached'") {
+            return tr("Your account has reached the Microsoft Entra device registration limit. Contact your administrator.");
+        }
+    }
+    tr("Failed to join domain. Please contact your administrator.")
+}
+
+fn password_change_handler(
+    old_cred: String,
+    reauth_hello_pin: Option<Zeroizing<String>>,
+) -> AuthCredHandler {
+    match reauth_hello_pin {
+        Some(reauth_hello_pin) => AuthCredHandler::ReauthChangePassword {
+            old_cred,
+            reauth_hello_pin,
+        },
+        None => AuthCredHandler::ChangePassword { old_cred },
+    }
+}
+
+// Do not turn a mixed response containing another policy/device failure into an
+// MFA retry. Enrollment keeps its existing error handling above.
+fn is_mfa_required_for_token(e: &MsalError) -> bool {
+    match e {
+        MsalError::AcquireTokenFailed(resp) => {
+            !resp.error_codes.is_empty()
+                && resp
+                    .error_codes
+                    .iter()
+                    .all(|code| MFA_REQUIRED_FOR_ENROLLMENT.contains(code))
+        }
+        _ => is_mfa_required_for_enrollment(e),
+    }
+}
+
+// The caller may escape the password-only path on an MFA demand. An empty
+// callback preserves the error, which is essential after MFA has already run.
+// Evaluate the request before the callback so no client lock is held by it.
+macro_rules! on_token_mfa_required {
+    ($result:expr, $on_mfa_required:block) => {{
+        let result = $result;
+        if matches!(&result, Err(e) if is_mfa_required_for_token(e)) {
+            $on_mfa_required
+        }
+        result
+    }};
 }
 
 fn password_change_required(
@@ -763,6 +913,7 @@ impl IdProvider for HimmelblauMultiProvider {
         service: &str,
         no_hello_pin: bool,
         force_reauth: bool,
+        gdm_browser: bool,
         keystore: &mut D,
         tpm: &mut tpm::provider::BoxedDynTpm,
         machine_key: &tpm::structures::StorageKey,
@@ -780,6 +931,7 @@ impl IdProvider for HimmelblauMultiProvider {
                         service,
                         no_hello_pin,
                         force_reauth,
+                        gdm_browser,
                         keystore,
                         tpm,
                         machine_key,
@@ -795,6 +947,7 @@ impl IdProvider for HimmelblauMultiProvider {
                         service,
                         no_hello_pin,
                         force_reauth,
+                        gdm_browser,
                         keystore,
                         tpm,
                         machine_key,
@@ -1072,9 +1225,24 @@ async fn probe_entra_authority(
     }
 }
 
+fn graph_token_target(graph_url: &str) -> (String, String) {
+    let resource = graph_url.trim_end_matches('/').to_string();
+    let scope = format!("{resource}/.default");
+    (resource, scope)
+}
+
+fn graph_refresh_scopes(graph_scope: &str, is_consumer: bool) -> Vec<&str> {
+    // Personal Microsoft accounts reject the Graph /.default scope on refresh.
+    if is_consumer {
+        vec![]
+    } else {
+        vec![graph_scope]
+    }
+}
+
 pub struct HimmelblauProvider {
     state: Mutex<CacheState>,
-    client: Mutex<BrokerClientApplication>,
+    client: Mutex<ProviderClient>,
     config: Arc<Mutex<HimmelblauConfig>>,
     domain: String,
     graph: Graph,
@@ -1084,7 +1252,94 @@ pub struct HimmelblauProvider {
     bad_pin_counter: BadPinCounter,
 }
 
+const ENTRA_BROWSER_REDIRECT: &str = "https://login.microsoftonline.com/applebroker/msauth";
+
+pub struct EntraBrowserFlow {
+    flow: AuthorizationCodePkceFlow,
+    expires: Instant,
+    force_mfa: bool,
+    reauth_hello_pin: Option<Zeroizing<String>>,
+}
+
 impl HimmelblauProvider {
+    async fn graph_token_target(&self) -> Result<(String, String), IdpError> {
+        let graph_url = self.graph.graph_url().await.map_err(|e| {
+            error!("Failed discovering the graph_url: {}", e);
+            IdpError::BadRequest
+        })?;
+        Ok(graph_token_target(&graph_url))
+    }
+
+    async fn begin_browser_auth(
+        &self,
+        account_id: &str,
+        force_mfa: bool,
+        reauth_hello_pin: Option<Zeroizing<String>>,
+    ) -> Option<(AuthRequest, AuthCredHandler)> {
+        let flow = self
+            .client
+            .lock()
+            .await
+            .initiate_authorization_code_pkce_flow(
+                vec!["https://enrollment.manage.microsoft.com/.default"],
+                ENTRA_BROWSER_REDIRECT,
+            )
+            .ok()?;
+        let mut url = Url::parse(flow.auth_url()).ok()?;
+        url.query_pairs_mut()
+            .append_pair("login_hint", account_id)
+            .append_pair("prompt", "login");
+        if force_mfa {
+            url.query_pairs_mut().append_pair("amr_values", "ngcmfa");
+        }
+        let (challenge, expires) =
+            greeter_browser::Challenge::new(url.into(), flow.redirect_uri().to_string());
+        Some((
+            AuthRequest::BrowserSignIn(challenge),
+            AuthCredHandler::EntraBrowser(Box::new(EntraBrowserFlow {
+                flow,
+                expires,
+                force_mfa,
+                reauth_hello_pin,
+            })),
+        ))
+    }
+
+    async fn begin_device_auth(
+        &self,
+        force_mfa: bool,
+        is_remote_service: bool,
+        reauth_hello_pin: Option<Zeroizing<String>>,
+    ) -> Result<(AuthRequest, AuthCredHandler), MsalError> {
+        let mut auth_options = Vec::new();
+        if force_mfa {
+            auth_options.push(AuthOption::ForceMFA);
+        }
+        if is_remote_service {
+            auth_options.push(AuthOption::RemoteSession);
+        }
+        let flow: MFAAuthContinue = self
+            .client
+            .lock()
+            .await
+            .initiate_device_flow_for_device_enrollment(&auth_options)
+            .await?
+            .into();
+        Ok((
+            AuthRequest::MFAPoll {
+                msg: flow.msg.clone(),
+                polling_interval: flow.polling_interval.unwrap_or(5000) / 1000,
+                show_push_hint: false,
+            },
+            AuthCredHandler::MFA {
+                flow: Box::new(flow),
+                password: None,
+                extra_data: None,
+                reauth_hello_pin,
+            },
+        ))
+    }
+
     pub fn new(
         client: BrokerClientApplication,
         config: &Arc<Mutex<HimmelblauConfig>>,
@@ -1092,6 +1347,8 @@ impl HimmelblauProvider {
         graph: Graph,
         idmap: &Arc<Mutex<Idmap>>,
     ) -> Result<Self, IdpError> {
+        #[cfg(test)]
+        let client = ProviderClient::from(client);
         Ok(HimmelblauProvider {
             state: Mutex::new(CacheState::OfflineNextCheck(SystemTime::now())),
             client: Mutex::new(client),
@@ -1118,6 +1375,36 @@ impl HimmelblauProvider {
     async fn domains_are_aliases(&self, domain1: &str, domain2: &str) -> bool {
         let mut cfg = self.config.lock().await;
         cfg.domains_are_aliases(domain1, domain2).await
+    }
+
+    async fn token_matches_account(
+        &self,
+        account_id: &str,
+        token: &UnixUserToken,
+    ) -> Result<bool, IdpError> {
+        let spn = token.spn().map_err(|e| {
+            error!("Failed fetching user spn: {:?}", e);
+            IdpError::BadRequest
+        })?;
+        if account_id.to_lowercase() == spn.to_lowercase() {
+            return Ok(true);
+        }
+        // Alias domains may return a different UPN for the same user. A
+        // different local part must still be denied, even in the same tenant.
+        let (requested, requested_domain) = split_username(account_id).ok_or_else(|| {
+            error!("Failed splitting account_id username");
+            IdpError::BadRequest
+        })?;
+        let (authenticated, authenticated_domain) = split_username(&spn).ok_or_else(|| {
+            error!("Failed splitting spn username");
+            IdpError::BadRequest
+        })?;
+        if requested.to_lowercase() != authenticated.to_lowercase() {
+            return Ok(false);
+        }
+        Ok(self
+            .domains_are_aliases(requested_domain, authenticated_domain)
+            .await)
     }
 
     /// Initiate MFA flow with automatic fallback if the requested method is unavailable.
@@ -1579,7 +1866,7 @@ impl IdProvider for HimmelblauProvider {
                 match app
                     .acquire_token_silent(
                         vec!["00000003-0000-0000-c000-000000000000/.default"],
-                        Some(tpm),
+                        Some(&mut *tpm),
                 )
                 .await
                 {
@@ -1601,10 +1888,7 @@ impl IdProvider for HimmelblauProvider {
                                         if let Some(old_token) = old_token {
                                             token.displayname.clone_from(&old_token.displayname)
                                         }
-                                        // App credentials authenticate the directory lookup,
-                                        // not this user on the host. Only user authentication
-                                        // or a refresh-token-backed result may populate the cache.
-                                        return Ok(UserTokenState::LookupOnly(token));
+                                        return Ok(Some(token));
                                     }
                                     Err(e) => {
                                         error!(?e, "Failed to obtain token from user object using confidential client");
@@ -1623,11 +1907,17 @@ impl IdProvider for HimmelblauProvider {
             }};
         }
 
-        // If we have ConfidentialClient creds, use those
-        if let Ok(Some((client_id, creds))) =
-            confidential_client_creds(tpm, keystore, machine_key, &self.domain)
-        {
-            fetch_user_confidential_client!(&client_id, creds)
+        let refresh = self.refresh_cache.refresh_token(&account_id).await;
+        let app_lookup = async {
+            if let Ok(Some((client_id, creds))) =
+                confidential_client_creds(tpm, keystore, machine_key, &self.domain)
+            {
+                fetch_user_confidential_client!(&client_id, creds);
+            }
+            Ok(None)
+        };
+        if let Some(user) = try_app_lookup(old_token.is_some(), &refresh, app_lookup).await? {
+            return Ok(user);
         }
 
         let idmap_cache = StaticIdCache::new(ID_MAP_CACHE, false).map_err(|e| {
@@ -1750,19 +2040,19 @@ impl IdProvider for HimmelblauProvider {
                 }
             };
         }
-        let refresh_cache_entry = match self.refresh_cache.refresh_token(&account_id).await {
+        let refresh_cache_entry = match refresh {
             Ok(refresh_cache_entry) => refresh_cache_entry,
-            Err(_) => fake_user!(),
+            Err(IdpError::NotFound { .. }) => fake_user!(),
+            Err(e) => return Err(e),
         };
         // If an app_id is defined in the config, the app should have the
         // GroupMember.Read.All API permission.
+        let (graph_resource, graph_scope) = self.graph_token_target().await?;
+        let group_scope = format!("{graph_resource}/GroupMember.Read.All");
         let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-            (None, vec!["GroupMember.Read.All"])
+            (None, vec![group_scope.as_str()])
         } else {
-            (
-                Some(EDGE_BROWSER_CLIENT_ID),
-                vec!["https://graph.microsoft.com/.default"],
-            )
+            (Some(EDGE_BROWSER_CLIENT_ID), vec![graph_scope.as_str()])
         };
         let token = match refresh_cache_entry {
             RefreshCacheEntry::Prt(prt) => {
@@ -1781,17 +2071,30 @@ impl IdProvider for HimmelblauProvider {
                         None,
                     )
                     .await;
+                // Error fallbacks can call fake_user!, which locks the broker again.
+                // Bind each exchange result before handling it so its guard is dropped.
                 match mtoken {
                     Ok(val) => val,
                     Err(MsalError::RequestFailed(_)) => {
                         // Retry on network failure, as these can be rather common
                         tokio::time::sleep(Duration::from_millis(500)).await;
+                        let retry_result = self
+                            .client
+                            .lock()
+                            .await
+                            .exchange_prt_for_access_token(
+                                &prt,
+                                scopes,
+                                None,
+                                client_id,
+                                tpm,
+                                machine_key,
+                                None,
+                                None,
+                            )
+                            .await;
                         net_down_check!(
-                            self.client
-                                .lock()
-                                .await
-                                .exchange_prt_for_access_token(&prt, scopes, None, client_id, tpm, machine_key, None, None)
-                                .await,
+                            retry_result,
                             Err(e) => {
                                 error!("{:?}", e);
                                 // Never return IdpError::NotFound. This deletes the existing
@@ -1811,22 +2114,22 @@ impl IdProvider for HimmelblauProvider {
                             "Consent not granted for Graph API access. \
                                Retrying token exchange without Graph API scopes."
                         );
-                        match self
+                        let retry_result = self
                             .client
                             .lock()
                             .await
                             .exchange_prt_for_access_token(
                                 &prt,
                                 vec![],
-                                None,
+                                Some(graph_resource.clone()),
                                 None,
                                 tpm,
                                 machine_key,
                                 None,
                                 None,
                             )
-                            .await
-                        {
+                            .await;
+                        match retry_result {
                             Ok(val) => val,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1847,7 +2150,7 @@ impl IdProvider for HimmelblauProvider {
                              Retrying with default app ID.",
                             err_resp.error_description
                         );
-                        match self
+                        let retry_result = self
                             .client
                             .lock()
                             .await
@@ -1861,8 +2164,8 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             )
-                            .await
-                        {
+                            .await;
+                        match retry_result {
                             Ok(val) => val,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1880,7 +2183,7 @@ impl IdProvider for HimmelblauProvider {
                             "AADSTS error with Edge Browser app. \
                              Retrying with default app ID."
                         );
-                        match self
+                        let retry_result = self
                             .client
                             .lock()
                             .await
@@ -1894,8 +2197,8 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             )
-                            .await
-                        {
+                            .await;
+                        match retry_result {
                             Ok(val) => val,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1928,8 +2231,10 @@ impl IdProvider for HimmelblauProvider {
                     error!("Failed to create public client application: {:?}", e);
                     IdpError::BadRequest
                 })?;
+                let refresh_scopes =
+                    graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await);
                 let mtoken = client
-                    .acquire_token_by_refresh_token(&refresh_token, vec![])
+                    .acquire_token_by_refresh_token(&refresh_token, refresh_scopes.clone())
                     .await;
                 match mtoken {
                     Ok(val) => val,
@@ -1938,10 +2243,7 @@ impl IdProvider for HimmelblauProvider {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         net_down_check!(
                             client
-                                .acquire_token_by_refresh_token(
-                                    &refresh_token,
-                                    vec![],
-                                )
+                                .acquire_token_by_refresh_token(&refresh_token, refresh_scopes)
                                 .await,
                             Err(e) => {
                                 error!("{:?}", e);
@@ -1985,6 +2287,7 @@ impl IdProvider for HimmelblauProvider {
         service: &str,
         no_hello_pin: bool,
         force_reauth: bool,
+        gdm_browser: bool,
         keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,
         _machine_key: &tpm::structures::StorageKey,
@@ -2176,6 +2479,7 @@ impl IdProvider for HimmelblauProvider {
                         AuthCredHandler::PasswordFirst {
                             auth_options,
                             is_domain_joined,
+                            gdm_browser: false,
                         },
                     ));
                 }
@@ -2226,41 +2530,19 @@ impl IdProvider for HimmelblauProvider {
                     passwordless_mfa_response(flow)
                 }
             } else {
-                let mut auth_options = vec![];
-                if is_remote_service || !console_password_only {
-                    auth_options.push(AuthOption::ForceMFA);
+                let force_mfa = is_remote_service || !console_password_only;
+                if gdm_browser && !is_remote_service {
+                    if let Some(prompt) = self.begin_browser_auth(account_id, force_mfa, None).await
+                    {
+                        return Ok(prompt);
+                    }
                 }
-                if is_remote_service {
-                    auth_options.push(AuthOption::RemoteSession);
-                }
-                let resp = net_down_check!(
-                    self.client
-                        .lock()
-                        .await
-                        .initiate_device_flow_for_device_enrollment(&auth_options)
-                        .await,
+                Ok(net_down_check!(
+                    self.begin_device_auth(force_mfa, is_remote_service, None).await,
                     Err(e) => {
-                        error!("{:?}", e);
+                        error!(?e, "Failed to start device authorization");
                         return Err(IdpError::BadRequest);
                     }
-                );
-                let flow: MFAAuthContinue = resp.into();
-                let msg = flow.msg.clone();
-                let polling_interval = flow.polling_interval.unwrap_or(5000);
-                Ok((
-                    AuthRequest::MFAPoll {
-                        msg,
-                        // Kanidm pam expects a polling_interval in
-                        // seconds, not milliseconds.
-                        polling_interval: polling_interval / 1000,
-                        show_push_hint: false,
-                    },
-                    AuthCredHandler::MFA {
-                        flow: Box::new(flow),
-                        password: None,
-                        extra_data: None,
-                        reauth_hello_pin: None,
-                    },
                 ))
             }
         } else {
@@ -2272,7 +2554,12 @@ impl IdProvider for HimmelblauProvider {
                 return Err(IdpError::BadRequest);
             }
 
-            Ok((AuthRequest::Pin, AuthCredHandler::None))
+            let handler = if gdm_browser && !is_remote_service {
+                AuthCredHandler::GdmBrowserPin
+            } else {
+                AuthCredHandler::None
+            };
+            Ok((AuthRequest::Pin, handler))
         }
     }
 
@@ -2381,7 +2668,12 @@ impl IdProvider for HimmelblauProvider {
             };
         }
         macro_rules! enroll_and_obtain_enrolled_token {
+            // Only PasswordFirst opts into the downstream MFA transition. In
+            // particular, a repeated demand after MFA completion must deny.
             ($token:ident, $cred:expr) => {{
+                enroll_and_obtain_enrolled_token!($token, $cred, {})
+            }};
+            ($token:ident, $cred:expr, $on_mfa_required:block) => {{
                 if !self.is_domain_joined(keystore).await {
                     debug!("Device is not enrolled. Enrolling now.");
                     if let Err(e) = self.join_domain(tpm, &$token, keystore, machine_key).await {
@@ -2474,7 +2766,7 @@ impl IdProvider for HimmelblauProvider {
                         }
                         error!("Failed to join domain: {:?}", e);
                         return Ok((
-                            AuthResult::Denied(tr("Failed to join domain. Please contact your administrator.")),
+                            AuthResult::Denied(enrollment_error_to_user_message(&e)),
                             AuthCacheAction::None,
                         ));
                     }
@@ -2483,12 +2775,14 @@ impl IdProvider for HimmelblauProvider {
                 }
                 // If an app_id is defined in the config, the app should have the
                 // GroupMember.Read.All API permission.
+                let (graph_resource, graph_scope) = self.graph_token_target().await?;
+                let group_scope = format!("{graph_resource}/GroupMember.Read.All");
                 let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-                    (None, vec!["GroupMember.Read.All"])
+                    (None, vec![group_scope.as_str()])
                 } else {
                     (
                         Some(EDGE_BROWSER_CLIENT_ID),
-                        vec!["https://graph.microsoft.com/.default"],
+                        vec![graph_scope.as_str()],
                     )
                 };
                 let mtoken2 = self
@@ -2504,10 +2798,20 @@ impl IdProvider for HimmelblauProvider {
                         machine_key,
                     )
                     .await;
+                let mtoken2 = on_token_mfa_required!(mtoken2, $on_mfa_required);
                 net_down_check!(mtoken2,
                     Ok(token) => token,
                     Err(e) => {
                         error!("{:?}", e);
+                        // If the caller did not opt into the password-only
+                        // escape, MFA is still required. Do not try a different
+                        // client to work around that demand after MFA completion.
+                        if is_mfa_required_for_token(&e) {
+                            return Ok((
+                                AuthResult::Denied(msal_error_to_user_message(&e)),
+                                AuthCacheAction::None,
+                            ));
+                        }
                         match e {
                             MsalError::AcquireTokenFailed(err_resp) => {
                                 if err_resp.error_codes.contains(&DEVICE_AUTH_FAIL) {
@@ -2595,7 +2899,7 @@ impl IdProvider for HimmelblauProvider {
                                     "AADSTS error with Edge Browser app. \
                                      Retrying with default app ID."
                                 );
-                                match self.client
+                                let retry = self.client
                                     .lock()
                                     .await
                                     .acquire_token_by_refresh_token(
@@ -2606,8 +2910,8 @@ impl IdProvider for HimmelblauProvider {
                                         tpm,
                                         machine_key,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match on_token_mfa_required!(retry, $on_mfa_required) {
                                     Ok(token) => token,
                                     Err(e) => {
                                         error!("{:?}", e);
@@ -2637,8 +2941,7 @@ impl IdProvider for HimmelblauProvider {
         //
         // When experimental_mfa is enabled, uses the interactive MFA flow (push
         // notification, FIDO, code entry) for a smoother UX. Otherwise falls
-        // back to Device Authorization Grant (DAG) which requires the user to
-        // authenticate via browser on another device.
+        // back to browser sign-in or device authorization.
         macro_rules! request_reauth {
             ($reauth_pin:expr) => {{
                 let reauth_pin_value = Zeroizing::new($reauth_pin);
@@ -2750,110 +3053,33 @@ impl IdProvider for HimmelblauProvider {
                         }
                     };
 
-                    // Check if Azure provided FIDO credentials
-                    if let (Some(fido_challenge), Some(fido_allow_list)) =
-                        (flow.fido_challenge.clone(), flow.fido_allow_list.clone())
-                    {
-                        let has_physical_security_key = flow.has_physical_security_key;
-                        let has_cross_device = flow.has_cross_device_passkey;
-                        *cred_handler = AuthCredHandler::MFA {
-                            flow: Box::new(flow),
-                            password: None,
-                            extra_data: None,
-                            reauth_hello_pin: Some(reauth_pin_value.clone()),
-                        };
-                        debug!("Session expired, initiating FIDO re-authentication with existing Hello key.");
-                        return Ok((
-                            AuthResult::Next(AuthRequest::Fido {
-                                fido_challenge,
-                                fido_allow_list,
-                                has_physical_security_key,
-                                has_cross_device,
-                            }),
-                            AuthCacheAction::None,
-                        ));
-                    }
-
-                    let msg = flow.msg.clone();
-                    let polling_interval = flow.polling_interval.unwrap_or(5000);
-                    let show_push_hint = mfa_flow_uses_push_hint(&flow);
-                    *cred_handler = AuthCredHandler::MFA {
-                        flow: Box::new(flow),
-                        password: None,
-                        extra_data: None,
-                        reauth_hello_pin: Some(reauth_pin_value.clone()),
-                    };
+                    let (request, handler) = reauth_mfa_response(flow, reauth_pin_value)?;
+                    *cred_handler = handler;
                     debug!("Session expired, initiating MFA re-authentication with existing Hello key.");
-                    return Ok((
-                        AuthResult::Next(AuthRequest::MFAPoll {
-                            msg,
-                            // Kanidm pam expects a polling_interval in
-                            // seconds, not milliseconds.
-                            polling_interval: polling_interval / 1000,
-                            show_push_hint,
-                        }),
-                        AuthCacheAction::None,
-                    ));
+                    return Ok((AuthResult::Next(request), AuthCacheAction::None));
                 } else {
-                    // DAG fallback: works in all configurations but requires
-                    // the user to authenticate via browser on another device.
-                    let mut auth_options = vec![];
-                    if is_remote_service || !console_password_only {
-                        auth_options.push(AuthOption::ForceMFA);
-                    }
-                    if is_remote_service {
-                        auth_options.push(AuthOption::RemoteSession);
-                    }
-                    let resp = match self
-                        .client
-                        .lock()
-                        .await
-                        .initiate_device_flow_for_device_enrollment(&auth_options)
-                        .await
-                    {
-                        Ok(resp) => resp,
-                        Err(MsalError::RequestFailed(msg)) => {
-                            let url = extract_base_url!(msg);
-                            info!(?url, "Network down detected during reauth DAG initiation");
-                            let mut state = self.state.lock().await;
-                            *state = CacheState::OfflineNextCheck(
-                                SystemTime::now() + OFFLINE_NEXT_CHECK,
-                            );
-                            return Ok((
-                                AuthResult::Denied(tr("Network outage detected.")),
-                                AuthCacheAction::None,
-                            ));
+                    let force_mfa = is_remote_service || !console_password_only;
+                    if matches!(cred_handler, AuthCredHandler::GdmBrowserPin) && !is_remote_service {
+                        if let Some((prompt, handler)) = self.begin_browser_auth(
+                            account_id, force_mfa, Some(reauth_pin_value.clone()),
+                        ).await {
+                            *cred_handler = handler;
+                            return Ok((AuthResult::Next(prompt), AuthCacheAction::None));
                         }
+                    }
+                    let (prompt, handler) = net_down_check!(
+                        self.begin_device_auth(force_mfa, is_remote_service, Some(reauth_pin_value)).await,
+                        Ok(result) => result,
                         Err(e) => {
-                            error!("Failed to initiate reauth device flow: {:?}", e);
+                            error!(?e, "Failed to initiate reauth device flow");
                             return Ok((
-                                AuthResult::Denied(
-                                    tr("Your session has expired. Please sign in again."),
-                                ),
+                                AuthResult::Denied(tr("Your session has expired. Please sign in again.")),
                                 AuthCacheAction::None,
                             ));
                         }
-                    };
-                    let flow: MFAAuthContinue = resp.into();
-                    let msg = flow.msg.clone();
-                    let polling_interval = flow.polling_interval.unwrap_or(5000);
-                    *cred_handler = AuthCredHandler::MFA {
-                        flow: Box::new(flow),
-                        password: None,
-                        extra_data: None,
-                        reauth_hello_pin: Some(reauth_pin_value),
-                    };
-                    debug!("Session expired, initiating DAG re-authentication with existing Hello key.");
-                    return Ok((
-                        AuthResult::Next(AuthRequest::MFAPoll {
-                            msg,
-                            // Kanidm pam expects a polling_interval in
-                            // seconds, not milliseconds.
-                            polling_interval: polling_interval / 1000,
-                            show_push_hint: false,
-                        }),
-                        AuthCacheAction::None,
-                    ));
+                    );
+                    *cred_handler = handler;
+                    return Ok((AuthResult::Next(prompt), AuthCacheAction::None));
                 }
             }};
         }
@@ -2904,7 +3130,7 @@ impl IdProvider for HimmelblauProvider {
             }};
         }
         macro_rules! auth_and_validate_hello_key {
-            ($hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr) => {{
+            ($hello_key:ident, $keytype:ident, $cred:ident, $require_hello_totp:expr, $hello_key_was_just_provisioned:expr) => {{
                 // CRITICAL: Validate that we can load the key, otherwise the offline
                 // fallback will allow the user to authenticate with a bad PIN here.
                 // `acquire_token_by_hello_for_business_key` CAN (and probably will)
@@ -2942,16 +3168,18 @@ impl IdProvider for HimmelblauProvider {
 
                 // If an app_id is defined in the config, the app should have the
                 // GroupMember.Read.All API permission.
+                let (graph_resource, graph_scope) = self.graph_token_target().await?;
+                let group_scope = format!("{graph_resource}/GroupMember.Read.All");
                 let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-                    (None, vec!["GroupMember.Read.All"])
+                    (None, vec![group_scope.as_str()])
                 } else {
                     (
                         Some(EDGE_BROWSER_CLIENT_ID),
-                        vec!["https://graph.microsoft.com/.default"],
+                        vec![graph_scope.as_str()],
                     )
                 };
                 let token = if $keytype == KeyType::Hello {
-                    match self
+                    let hello_result = self
                         .client
                         .lock()
                         .await
@@ -2965,8 +3193,8 @@ impl IdProvider for HimmelblauProvider {
                             machine_key,
                             &$cred,
                         )
-                        .await
-                    {
+                        .await;
+                    match hello_result {
                         Ok(token) => {
                             self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                             token
@@ -3020,6 +3248,14 @@ impl IdProvider for HimmelblauProvider {
                                 AuthCacheAction::None,
                             ));
                         }
+                        Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                            info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                            request_reauth!($cred.clone());
+                        }
+                        Err(ref e) if is_sign_in_frequency_error(e) => {
+                            self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                            request_reauth!($cred.clone());
+                        }
                         Err(MsalError::AcquireTokenFailed(e)) => {
                             if e.error_codes.contains(&CONSENT_REQUIRED) {
                                 /* Consent has not been granted for the application
@@ -3028,7 +3264,7 @@ impl IdProvider for HimmelblauProvider {
                                  * names will not be resolved. */
                                 warn!("Consent not granted for Graph API access. \
                                        Retrying authentication without Graph API scopes.");
-                                match self
+                                let retry_result = self
                                     .client
                                     .lock()
                                     .await
@@ -3036,17 +3272,25 @@ impl IdProvider for HimmelblauProvider {
                                         account_id,
                                         &$hello_key,
                                         vec![],
-                                        None,
+                                        Some(graph_resource.clone()),
                                         None,
                                         tpm,
                                         machine_key,
                                         &$cred,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match retry_result {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
+                                    }
+                                    Err(ref e) if is_sign_in_frequency_error(e) => {
+                                        self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(e) => {
                                         error!("Failed to authenticate with hello key (retry): {:?}", e);
@@ -3071,25 +3315,33 @@ impl IdProvider for HimmelblauProvider {
                                      Retrying with default app ID.",
                                     e.error_description
                                 );
-                                match self
+                                let retry_result = self
                                     .client
                                     .lock()
                                     .await
                                     .acquire_token_by_hello_for_business_key(
                                         account_id,
                                         &$hello_key,
-                                        vec!["https://graph.microsoft.com/.default"],
+                                        vec![graph_scope.as_str()],
                                         None,
                                         Some(DEFAULT_APP_ID),
                                         tpm,
                                         machine_key,
                                         &$cred,
                                     )
-                                    .await
-                                {
+                                    .await;
+                                match retry_result {
                                     Ok(token) => {
                                         self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                         token
+                                    }
+                                    Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                        info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                        request_reauth!($cred.clone());
+                                    }
+                                    Err(ref e) if is_sign_in_frequency_error(e) => {
+                                        self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                        request_reauth!($cred.clone());
                                     }
                                     Err(e) => {
                                         error!("Failed to authenticate with hello key (fallback): {:?}", e);
@@ -3118,25 +3370,33 @@ impl IdProvider for HimmelblauProvider {
                                 "AADSTS error with Edge Browser app. \
                                  Retrying with default app ID."
                             );
-                            match self
+                            let retry_result = self
                                 .client
                                 .lock()
                                 .await
                                 .acquire_token_by_hello_for_business_key(
                                     account_id,
                                     &$hello_key,
-                                    vec!["https://graph.microsoft.com/.default"],
+                                    vec![graph_scope.as_str()],
                                     None,
                                     Some(DEFAULT_APP_ID),
                                     tpm,
                                     machine_key,
                                     &$cred,
                                 )
-                                .await
-                            {
+                                .await;
+                            match retry_result {
                                 Ok(token) => {
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                     token
+                                }
+                                Err(ref error) if !$hello_key_was_just_provisioned && is_client_request_loop(error) => {
+                                    info!("Entra stopped the Hello request loop; requesting online reauthentication");
+                                    request_reauth!($cred.clone());
+                                }
+                                Err(ref e) if is_sign_in_frequency_error(e) => {
+                                    self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                    request_reauth!($cred.clone());
                                 }
                                 Err(e) => {
                                     error!("Failed to authenticate with hello key (AADSTS fallback): {:?}", e);
@@ -3215,7 +3475,7 @@ impl IdProvider for HimmelblauProvider {
                             .await
                             .exchange_prt_for_access_token(
                                 &prt,
-                                scopes,
+                                scopes.clone(),
                                 None,
                                 client_id,
                                 tpm,
@@ -3223,6 +3483,58 @@ impl IdProvider for HimmelblauProvider {
                                 None,
                                 None,
                             ).await;
+                        // Conditional Access can refuse the Edge Browser app right after
+                        // the device join and Intune enrollment (AADSTS530003, "device is
+                        // required to be managed"). The other token paths retry with the
+                        // default app ID; without that here, the Hello PIN setup on a
+                        // first logon is denied and the user has to sign in again.
+                        // An SSPR demand or a device-removal error is not retried: it
+                        // goes to its own handling below, as in the other token paths.
+                        let retry_with_default_app = client_id == Some(EDGE_BROWSER_CLIENT_ID)
+                            && match &prt_exchange_result {
+                                Err(e) if is_sspr_required(e) || is_sign_in_frequency_error(e) => false,
+                                Err(MsalError::AcquireTokenFailed(e)) => {
+                                    !e.error_codes.contains(&CONSENT_REQUIRED)
+                                        && !is_device_removed_error(&e.error_codes)
+                                }
+                                Err(MsalError::AADSTSError(e)) => !is_device_removed_error(&[e.code]),
+                                _ => false,
+                            };
+                        let prt_exchange_result = if retry_with_default_app {
+                            info!(
+                                error = ?prt_exchange_result.as_ref().err(),
+                                "Token acquisition failed with Edge Browser app. \
+                                 Retrying with default app ID."
+                            );
+                            let retry_result = self
+                                .client
+                                .lock()
+                                .await
+                                .exchange_prt_for_access_token(
+                                    &prt,
+                                    scopes,
+                                    None,
+                                    Some(DEFAULT_APP_ID),
+                                    tpm,
+                                    machine_key,
+                                    None,
+                                    None,
+                                ).await;
+                            match retry_result {
+                                // A transport failure on the retry must not turn the Edge
+                                // denial into an offline success: keep the original result.
+                                Err(MsalError::RequestFailed(_)) => {
+                                    warn!(
+                                        "Retry with default app ID did not reach Entra. \
+                                         Keeping the Edge Browser app result."
+                                    );
+                                    prt_exchange_result
+                                }
+                                other => other,
+                            }
+                        } else {
+                            prt_exchange_result
+                        };
                         // The MutexGuard from .lock() above is dropped here
                         // (before the match), so we can re-lock inside the
                         // match arms without deadlocking.
@@ -3304,6 +3616,15 @@ impl IdProvider for HimmelblauProvider {
                                         AuthCacheAction::None,
                                     ));
                                 }
+                                Err(ref e) if is_sign_in_frequency_error(e) => {
+                                    keystore.delete_tagged_hsm_key(&hello_prt_tag).map_err(|err| {
+                                        error!("Failed to delete expired hello PRT: {:?}", err);
+                                        IdpError::Tpm
+                                    })?;
+                                    self.refresh_cache.remove_prt(account_id).await;
+                                    self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                    request_reauth!($cred.clone());
+                                }
                                 Err(MsalError::AcquireTokenFailed(e)) => {
                                     if e.error_codes.contains(&CONSENT_REQUIRED) {
                                         /* Consent has not been granted for the application
@@ -3312,22 +3633,23 @@ impl IdProvider for HimmelblauProvider {
                                          * names will not be resolved. */
                                         warn!("Consent not granted for Graph API access. \
                                                Retrying token exchange without Graph API scopes.");
-                                        match self
+                                        let retry_result = self
                                             .client
                                             .lock()
                                             .await
                                             .exchange_prt_for_access_token(
                                                 &prt,
                                                 vec![],
-                                                None,
+                                                Some(graph_resource.clone()),
                                                 None,
                                                 tpm,
                                                 machine_key,
                                                 None,
                                                 None,
-                                            ).await {
+                                            ).await;
+                                        match retry_result {
                                                 Ok(mut token) => {
-                                                    if let Ok(new_prt) = self
+                                                    let renewal_result = self
                                                         .client
                                                         .lock()
                                                         .await
@@ -3336,11 +3658,21 @@ impl IdProvider for HimmelblauProvider {
                                                             tpm,
                                                             machine_key,
                                                             true,
-                                                        ).await {
+                                                        ).await;
+                                                    if let Ok(new_prt) = renewal_result {
                                                             token.prt = Some(new_prt);
                                                         };
                                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                                     token
+                                                }
+                                                Err(ref e) if is_sign_in_frequency_error(e) => {
+                                                    keystore.delete_tagged_hsm_key(&hello_prt_tag).map_err(|err| {
+                                                        error!("Failed to delete expired hello PRT: {:?}", err);
+                                                        IdpError::Tpm
+                                                    })?;
+                                                    self.refresh_cache.remove_prt(account_id).await;
+                                                    self.bad_pin_counter.reset_bad_pin_count(account_id).await;
+                                                    request_reauth!($cred.clone());
                                                 }
                                                 Err(e) => {
                                                     error!("Failed to exchange PRT (retry): {:?}", e);
@@ -3366,6 +3698,7 @@ impl IdProvider for HimmelblauProvider {
                                             error!("Failed to delete hello prt: {:?}", e);
                                             IdpError::Tpm
                                         })?;
+                                    self.refresh_cache.remove_prt(account_id).await;
                                     self.bad_pin_counter.reset_bad_pin_count(account_id).await;
                                     request_reauth!($cred.clone());
                                 }
@@ -3393,7 +3726,7 @@ impl IdProvider for HimmelblauProvider {
                         };
                         match app.acquire_token_by_refresh_token(
                             &refresh_token,
-                            vec![],
+                            graph_refresh_scopes(&graph_scope, self.is_consumer_tenant().await),
                         ).await {
                             Ok(token) => {
                                 self.bad_pin_counter.reset_bad_pin_count(account_id).await;
@@ -3769,6 +4102,125 @@ impl IdProvider for HimmelblauProvider {
             }};
         }
 
+        macro_rules! finalize_device_auth {
+            ($token:ident, $password:ident, $reauth_hello_pin:ident) => {{
+                // Check whether the token is a for the special MSA tenant,
+                // meaning we need skip device enrollment (it's a personal
+                // account).
+                let msa_tenant = $token.tenant_id().map_err(|e| {
+                    error!("{:?}", e);
+                    IdpError::NotFound {
+                        what: "tenant_id from token".to_string(),
+                        where_: "unix_user_online_auth_step".to_string(),
+                    }
+                })? == "9188040d-6c67-4c5b-b112-36a304b66dad";
+                let token2 = if msa_tenant {
+                    $token.clone()
+                } else {
+                    enroll_and_obtain_enrolled_token!($token, $password.clone())
+                };
+                match self
+                    .token_validate(account_id, &token2, None)
+                    .await
+                {
+                    Ok(AuthResult::Success { token: token3 }) => {
+                        let cache_action = match (
+                            self.config.lock().await.get_offline_breakglass_enabled(),
+                            $password.as_ref(),
+                        ) {
+                            (true, Some(cred)) => {
+                                AuthCacheAction::PasswordHashUpdate { cred: cred.clone() }
+                            }
+                            _ => AuthCacheAction::None,
+                        };
+                        reseal_prt_with_existing_hello_key_on_success!(
+                            &token2,
+                            $reauth_hello_pin,
+                            token3,
+                            cache_action
+                        );
+
+                        // Skip Hello enrollment if it is disabled by config
+                        let hello_enabled = self.config.lock().await.get_enable_hello();
+                        if !hello_enabled || no_hello_pin {
+                            info!("Skipping Hello enrollment because it is disabled");
+                            return Ok((AuthResult::Success { token: token3 }, cache_action));
+                        }
+                        let hello_key_missing = self.fetch_hello_key(account_id, keystore).is_err();
+                        if !hello_key_missing {
+                            debug!("Skipping Hello enrollment because Hello is already configured");
+                            return Ok((AuthResult::Success { token: token3 }, cache_action));
+                        }
+
+                        // Setup Windows Hello
+                        *cred_handler = AuthCredHandler::SetupPin {
+                            token: Box::new(Some($token)),
+                        };
+                        return Ok((
+                            AuthResult::Next(AuthRequest::SetupPin {
+                                msg: tr("Set up a PIN\nA Hello PIN is a fast, secure way to sign in to your device, apps, and services."),
+                            }),
+                            cache_action,
+                        ));
+                    }
+                    Ok(auth_result) => Ok((auth_result, AuthCacheAction::None)),
+                    Err(e) => Err(e),
+                }
+            }};
+        }
+
+        if let AuthCredHandler::EntraBrowser(_) = cred_handler {
+            let AuthCredHandler::EntraBrowser(browser) =
+                std::mem::replace(cred_handler, AuthCredHandler::None)
+            else {
+                return Err(IdpError::BadRequest);
+            };
+            match pam_next_req {
+                PamAuthRequest::BrowserSignIn(callback) => {
+                    if Instant::now() < browser.expires
+                        && greeter_browser::authorization_code(
+                            &callback.0,
+                            browser.flow.redirect_uri(),
+                            browser.flow.state(),
+                        )
+                        .is_some()
+                    {
+                        let result = self
+                            .client
+                            .lock()
+                            .await
+                            .acquire_token_by_authorization_code_pkce_flow(
+                                &browser.flow,
+                                &callback.0,
+                            )
+                            .await;
+                        if let Ok(token) = result {
+                            if !token.refresh_token.is_empty()
+                                && (!browser.force_mfa || token.amr_mfa().unwrap_or(false))
+                                && self
+                                    .token_matches_account(account_id, &token)
+                                    .await
+                                    .unwrap_or(false)
+                            {
+                                let password: Option<String> = None;
+                                let reauth_hello_pin = browser.reauth_hello_pin;
+                                return finalize_device_auth!(token, password, reauth_hello_pin);
+                            }
+                        }
+                    }
+                }
+                PamAuthRequest::BrowserUnavailable => (),
+                _ => return Err(IdpError::BadRequest),
+            };
+            let (request, handler) = net_down_check!(
+                self.begin_device_auth(browser.force_mfa, false, browser.reauth_hello_pin).await,
+                Ok(result) => result,
+                Err(_) => return Err(IdpError::BadRequest)
+            );
+            *cred_handler = handler;
+            return Ok((AuthResult::Next(request), AuthCacheAction::None));
+        }
+
         match (&mut *cred_handler, pam_next_req) {
             (AuthCredHandler::SetupPin { token }, PamAuthRequest::SetupPin { pin }) => {
                 let token = match token.as_ref().clone() {
@@ -3830,7 +4282,7 @@ impl IdProvider for HimmelblauProvider {
                         IdpError::Tpm
                     })?;
 
-                auth_and_validate_hello_key!(hello_key, keytype, pin, require_hello_totp)
+                auth_and_validate_hello_key!(hello_key, keytype, pin, require_hello_totp, true)
             }
             (_, PamAuthRequest::Pin { cred }) => {
                 let (hello_key, keytype) =
@@ -3839,7 +4291,7 @@ impl IdProvider for HimmelblauProvider {
                             error!("Online authentication failed. Hello key missing.");
                         })?;
 
-                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp)
+                auth_and_validate_hello_key!(hello_key, keytype, cred, require_hello_totp, false)
             }
             // Sign-in frequency optimization: Password-first flow for console logins.
             // This handler validates password via ROPC, then checks PRT for sign-in
@@ -3848,6 +4300,7 @@ impl IdProvider for HimmelblauProvider {
                 AuthCredHandler::PasswordFirst {
                     auth_options,
                     is_domain_joined,
+                    ..
                 },
                 PamAuthRequest::Password { cred },
             ) => {
@@ -3865,7 +4318,7 @@ impl IdProvider for HimmelblauProvider {
                                 account_id,
                                 &cred,
                                 vec![],
-                                Some("https://graph.microsoft.com".to_string()),
+                                Some(self.graph_token_target().await?.0),
                                 None,
                                 tpm,
                                 machine_key,
@@ -3884,10 +4337,18 @@ impl IdProvider for HimmelblauProvider {
                 let mut mfa_confirmed_required = ropc_result.is_some();
 
                 match ropc_result {
-                    Some(Ok(token)) => {
-                        // Password validated and no MFA required - return success
-                        debug!("ROPC succeeded - no MFA required");
-                        let token2 = enroll_and_obtain_enrolled_token!(token, Some(cred.clone()));
+                    Some(Ok(token)) => 'password_only: {
+                        // ROPC can succeed while the enrolled-token request still requires MFA.
+                        debug!("ROPC succeeded - checking enrolled-token requirements");
+                        let token2 = enroll_and_obtain_enrolled_token!(
+                            token,
+                            Some(cred.clone()),
+                            {
+                                info!("Enrolled-token acquisition requires MFA; continuing with ForceMFA.");
+                                // Do not validate or cache the password-only token after this demand.
+                                break 'password_only;
+                            }
+                        );
                         return match self.token_validate(account_id, &token2, None).await {
                             Ok(AuthResult::Success { token }) => {
                                 let action =
@@ -4049,24 +4510,35 @@ impl IdProvider for HimmelblauProvider {
                 let mut reauth_hello_pin: Option<Zeroizing<String>> = None;
                 if let AuthCredHandler::ReauthPassword {
                     reauth_hello_pin: pin,
+                }
+                | AuthCredHandler::ReauthChangePassword {
+                    reauth_hello_pin: pin,
+                    ..
                 } = change_password
                 {
                     reauth_hello_pin = Some(pin.clone());
                 }
 
-                if let AuthCredHandler::ChangePassword { old_cred } = change_password {
+                let old_cred = match change_password {
+                    AuthCredHandler::ChangePassword { old_cred }
+                    | AuthCredHandler::ReauthChangePassword { old_cred, .. } => {
+                        Some(old_cred.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(old_cred) = old_cred {
                     // If the password change fails, show the provider error and
                     // prompt for another new password while keeping the old password.
                     let _ = net_down_check!(
                         self.client
                             .lock()
                             .await
-                            .handle_password_change(account_id, old_cred, &cred)
+                            .handle_password_change(account_id, &old_cred, &cred)
                             .await,
                         Ok(_) => {},
                         Err(e) => {
                             error!("Failed to change user password: {:?}", e);
-                            *cred_handler = AuthCredHandler::ChangePassword { old_cred: old_cred.to_string() };
+                            *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                             // The provider's own reason (the tenant's password policy, for one), not the generic refusal.
                             let reason = match &e {
                                 MsalError::GeneralFailure(msg) => msg.to_string(),
@@ -4154,6 +4626,15 @@ impl IdProvider for HimmelblauProvider {
                 let resp = net_down_check!(mresp,
                     Ok(resp) => resp,
                     Err(e) => {
+                        if matches!(e, MsalError::ChangePassword) && reauth_hello_pin.is_some() {
+                            *cred_handler = password_change_handler(cred, reauth_hello_pin.clone());
+                            return Ok((
+                                AuthResult::Next(AuthRequest::ChangePassword {
+                                    msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
+                                }),
+                                AuthCacheAction::None,
+                            ));
+                        }
                         // If SFA is disabled, we need to skip the SFA fallback.
                         let mtoken = if sfa_enabled {
                             // If we got an AADSTSError, then we don't want to
@@ -4193,7 +4674,7 @@ impl IdProvider for HimmelblauProvider {
                                         account_id,
                                         &cred,
                                         vec![],
-                                        Some("https://graph.microsoft.com".to_string()),
+                                        Some(self.graph_token_target().await?.0),
                                         None,
                                         tpm,
                                         machine_key,
@@ -4271,9 +4752,7 @@ impl IdProvider for HimmelblauProvider {
                         if let MsalError::ChangePassword = e {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -4365,9 +4844,7 @@ impl IdProvider for HimmelblauProvider {
                         MsalError::ChangePassword => {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -4401,69 +4878,17 @@ impl IdProvider for HimmelblauProvider {
                         }
                     }
                 );
-                // Check whether the token is a for the special MSA tenant,
-                // meaning we need skip device enrollment (it's a personal
-                // account).
-                let msa_tenant = token.tenant_id().map_err(|e| {
-                    error!("{:?}", e);
-                    IdpError::NotFound {
-                        what: "tenant_id from token".to_string(),
-                        where_: "unix_user_online_auth_step".to_string(),
-                    }
-                })? == "9188040d-6c67-4c5b-b112-36a304b66dad";
-                let token2 = if msa_tenant {
-                    token.clone()
-                } else {
-                    enroll_and_obtain_enrolled_token!(token, password.clone())
-                };
-                match self.token_validate(account_id, &token2, None).await {
-                    Ok(AuthResult::Success { token: token3 }) => {
-                        let cache_action = match (
-                            self.config.lock().await.get_offline_breakglass_enabled(),
-                            password.as_ref(),
-                        ) {
-                            (true, Some(cred)) => {
-                                AuthCacheAction::PasswordHashUpdate { cred: cred.clone() }
-                            }
-                            _ => AuthCacheAction::None,
-                        };
-                        reseal_prt_with_existing_hello_key_on_success!(
-                            &token2,
-                            reauth_hello_pin,
-                            token3,
-                            cache_action
-                        );
-
-                        // Skip Hello enrollment if it is disabled by config
-                        let hello_enabled = self.config.lock().await.get_enable_hello();
-                        if !hello_enabled || no_hello_pin {
-                            info!("Skipping Hello enrollment because it is disabled");
-                            return Ok((AuthResult::Success { token: token3 }, cache_action));
-                        }
-                        let hello_key_missing = self.fetch_hello_key(account_id, keystore).is_err();
-                        if !hello_key_missing {
-                            debug!("Skipping Hello enrollment because Hello is already configured");
-                            return Ok((AuthResult::Success { token: token3 }, cache_action));
-                        }
-
-                        // Setup Windows Hello
-                        *cred_handler = AuthCredHandler::SetupPin {
-                            token: Box::new(Some(token)),
-                        };
-                        return Ok((
-                            AuthResult::Next(AuthRequest::SetupPin {
-                                msg: tr("Set up a PIN\nA Hello PIN is a fast, secure way to sign in to your device, apps, and services."),
-                            }),
-                            cache_action,
-                        ));
-                    }
-                    Ok(auth_result) => Ok((auth_result, AuthCacheAction::None)),
-                    Err(e) => Err(e),
-                }
+                finalize_device_auth!(token, password, reauth_hello_pin)
             }
-            (AuthCredHandler::MFA { .. }, PamAuthRequest::FidoUnavailable) => {
+            (
+                AuthCredHandler::MFA {
+                    ref reauth_hello_pin,
+                    ..
+                },
+                PamAuthRequest::FidoUnavailable,
+            ) => {
                 debug!("FIDO hardware unavailable on client, falling back to password");
-                *cred_handler = AuthCredHandler::None;
+                *cred_handler = fido_unavailable_handler(reauth_hello_pin.clone());
                 Ok((
                     AuthResult::Next(AuthRequest::Password {
                         prompt: None,
@@ -4493,9 +4918,7 @@ impl IdProvider for HimmelblauProvider {
                         if let MsalError::ChangePassword = e {
                             if let Some(old_cred) = password {
                                 // The user needs to set a new password.
-                                *cred_handler = AuthCredHandler::ChangePassword {
-                                    old_cred: old_cred.to_string(),
-                                };
+                                *cred_handler = password_change_handler(old_cred.to_string(), reauth_hello_pin.clone());
                                 return Ok((
                                     AuthResult::Next(AuthRequest::ChangePassword {
                                         msg: tr("Update your password\nYou need to update your password because this is\nthe first time you are signing in, or because your\npassword has expired."),
@@ -4825,13 +5248,12 @@ impl HimmelblauProvider {
         };
 
         // Try PRT exchange to check sign-in frequency
+        let (graph_resource, graph_scope) = self.graph_token_target().await.ok()?;
+        let group_scope = format!("{graph_resource}/GroupMember.Read.All");
         let (client_id, scopes) = if self.config.lock().await.get_app_id(&self.domain).is_some() {
-            (None, vec!["GroupMember.Read.All"])
+            (None, vec![group_scope.as_str()])
         } else {
-            (
-                Some(EDGE_BROWSER_CLIENT_ID),
-                vec!["https://graph.microsoft.com/.default"],
-            )
+            (Some(EDGE_BROWSER_CLIENT_ID), vec![graph_scope.as_str()])
         };
         let prt_result = self
             .client
@@ -4886,7 +5308,7 @@ impl HimmelblauProvider {
                         .exchange_prt_for_access_token(
                             &prt,
                             vec![],
-                            None,
+                            Some(graph_resource.clone()),
                             None,
                             tpm,
                             machine_key,
@@ -5004,38 +5426,13 @@ impl HimmelblauProvider {
             .unwrap_or_else(|_| "unknown".to_string());
         match &token.access_token {
             Some(_) => {
-                /* Fixes bug#37: MFA can respond with different user than requested.
-                 * Azure resource names are case insensitive.
-                 */
-                let spn = token.spn().map_err(|e| {
-                    error!("Failed fetching user spn: {:?}", e);
-                    IdpError::BadRequest
-                })?;
-                if account_id.to_string().to_lowercase() != spn.to_string().to_lowercase() {
-                    /* Fixes bug#801: The authenticated user might have a mis-matched
-                     * response because the domains are aliases of one another.
-                     * Both the local part AND the domains must match — otherwise a
-                     * different user authenticating in the same tenant would be
-                     * silently accepted (e.g. user2 unlocking user1's locked screen
-                     * via a passkey QR scan).
-                     */
-                    let (local1, domain1) = split_username(account_id).ok_or_else(|| {
-                        error!("Failed splitting account_id username");
-                        IdpError::BadRequest
-                    })?;
-                    let (local2, domain2) = split_username(&spn).ok_or_else(|| {
-                        error!("Failed splitting spn username");
-                        IdpError::BadRequest
-                    })?;
-                    let domains_match = self.domains_are_aliases(domain1, domain2).await;
-                    if local1.to_lowercase() != local2.to_lowercase() || !domains_match {
-                        let msg = tr_fmt(
-                            "Authenticated user {user} does not match requested user",
-                            &[("user", uuid.to_string())],
-                        );
-                        error!("{}", msg);
-                        return Ok(AuthResult::Denied(msg));
-                    }
+                if !self.token_matches_account(account_id, token).await? {
+                    let msg = tr_fmt(
+                        "Authenticated user {user} does not match requested user",
+                        &[("user", uuid.to_string())],
+                    );
+                    error!("{}", msg);
+                    return Ok(AuthResult::Denied(msg));
                 }
                 info!("Authentication successful for user '{}'", uuid);
                 // If an encrypted PRT is present, store it in the mem cache
@@ -5576,13 +5973,14 @@ impl HimmelblauProvider {
         // Enrolling the device in Intune
         let apply_policy = self.config.lock().await.get_apply_policy();
         if apply_policy {
+            let (_, graph_scope) = self.graph_token_target().await?;
             let graph_token = match self
                 .client
                 .lock()
                 .await
                 .acquire_token_by_refresh_token(
                     &token.refresh_token,
-                    vec!["00000003-0000-0000-c000-000000000000/.default"],
+                    vec![graph_scope.as_str()],
                     None,
                     Some(DEFAULT_APP_ID),
                     tpm,
@@ -5778,9 +6176,11 @@ impl HimmelblauProvider {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic, clippy::unreachable, clippy::unwrap_used)]
 mod tests {
     use super::{
-        cached_prt_or_refresh_token, is_mfa_required_for_enrollment, is_sspr_required,
+        cached_prt_or_refresh_token, enrollment_error_to_user_message,
+        is_mfa_required_for_enrollment, is_mfa_required_for_token, is_sspr_required,
         is_unavailable_mfa_method_error, mfa_flow_uses_push_hint, password_change_required,
         seal_refresh_token_with_loaded_hello_key, unexpired_prt_entry,
         unseal_refresh_token_with_loaded_hello_key, CONSENT_REQUIRED,
@@ -5808,7 +6208,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 4096];
-                socket.read(&mut request).await.unwrap();
+                assert!(socket.read(&mut request).await.unwrap() > 0);
                 // Following the redirect would fail like the blocked host in #1733.
                 let response = format!(
                     "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:0/blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -5904,6 +6304,42 @@ mod tests {
         )));
         assert!(!mfa_flow_uses_push_hint(&mfa_flow_with_method("OneWaySMS")));
         assert!(!mfa_flow_uses_push_hint(&MFAAuthContinue::default()));
+    }
+
+    #[test]
+    fn device_removed_classifier_excludes_ordinary_auth_failures() {
+        assert!(super::is_device_removed_error(&[135011]));
+        assert!(super::is_device_removed_error(&[DEVICE_AUTH_FAIL]));
+        assert!(super::is_device_removed_error(&[50034, DEVICE_AUTH_FAIL]));
+        for codes in [
+            vec![],
+            vec![CONSENT_REQUIRED],
+            vec![530003],
+            vec![PASSWORD_RESET_REGISTRATION_REQUIRED],
+        ] {
+            assert!(!super::is_device_removed_error(&codes));
+        }
+    }
+
+    #[test]
+    fn enrollment_device_cap_uses_a_safe_specific_message() {
+        let response = r#"{"code":"invalid_request","subcode":"error_directory_quota_exceeded","message":"User 'private-id' is not eligible to enroll a device of type 'Linux'. Reason 'DeviceCapReached'."}"#;
+        let result = enrollment_error_to_user_message(&MsalError::GeneralFailure(response.into()));
+        assert_eq!(result, crate::i18n::tr("Your account has reached the Microsoft Entra device registration limit. Contact your administrator."));
+        assert!(!result.contains("private-id"));
+    }
+
+    #[test]
+    fn other_enrollment_errors_keep_the_generic_message() {
+        let generic = crate::i18n::tr("Failed to join domain. Please contact your administrator.");
+        for error in [
+            MsalError::GeneralFailure("Reason 'DeviceCapNotReached'".into()),
+            MsalError::GeneralFailure("unrelated DeviceCapReached detail".into()),
+            MsalError::RequestFailed("Reason 'DeviceCapReached'".into()),
+            MsalError::TPMFail("hardware error".into()),
+        ] {
+            assert_eq!(enrollment_error_to_user_message(&error), generic);
+        }
     }
 
     #[test]
@@ -6071,6 +6507,314 @@ mod tests {
             AuthCacheAction::PasswordHashUpdate { .. } => {
                 panic!("password change prompt must not update auth cache")
             }
+        }
+    }
+
+    #[test]
+    fn sign_in_frequency_recognizes_both_sdk_error_formats() {
+        for code in [70043, 70044, 135011, DEVICE_AUTH_FAIL, CONSENT_REQUIRED] {
+            let error = MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![code],
+            });
+            assert_eq!(super::is_sign_in_frequency_error(&error), code == 70043);
+            assert_eq!(
+                super::is_sign_in_frequency_error(&MsalError::AADSTSError(AADSTSError::new(
+                    code, None
+                ))),
+                code == 70043
+            );
+        }
+        assert!(!super::is_sign_in_frequency_error(
+            &MsalError::RequestFailed("network down".to_string())
+        ));
+    }
+
+    #[test]
+    fn sign_in_frequency_expiration_is_narrowly_classified() {
+        assert!(super::is_sign_in_frequency_expired(&[70043]));
+        assert!(super::is_sign_in_frequency_expired(&[
+            70043,
+            super::CONSENT_REQUIRED
+        ]));
+        assert!(!super::is_sign_in_frequency_expired(&[]));
+        assert!(!super::is_sign_in_frequency_expired(&[70044]));
+        assert!(!super::is_sign_in_frequency_expired(&[70043, 135011]));
+    }
+
+    #[test]
+    fn reauth_mfa_dispatches_and_retains_pin() {
+        for method in [
+            "AccessPass",
+            "PhoneAppOTP",
+            "PhoneAppNotification",
+            "FidoKey",
+        ] {
+            let mut flow = mfa_flow_with_method(method);
+            flow.msg = "enter code".to_string();
+            if method == "FidoKey" {
+                flow.fido_challenge = Some("challenge".to_string());
+                flow.fido_allow_list = Some(vec!["credential".to_string()]);
+            }
+            let (request, handler) =
+                super::reauth_mfa_response(flow, Zeroizing::new("123456".to_string())).unwrap();
+            match method {
+                "AccessPass" | "PhoneAppOTP" => {
+                    assert!(matches!(request, AuthRequest::Input { .. }))
+                }
+                "PhoneAppNotification" => assert!(matches!(request, AuthRequest::MFAPoll { .. })),
+                "FidoKey" => assert!(matches!(request, AuthRequest::Fido { .. })),
+                _ => unreachable!(),
+            }
+            match handler {
+                AuthCredHandler::MFA {
+                    reauth_hello_pin: Some(pin),
+                    ..
+                } => assert_eq!(pin.as_str(), "123456"),
+                _ => panic!("reauthentication PIN not retained"),
+            }
+        }
+    }
+
+    #[test]
+    fn password_change_retains_hello_pin_when_reauthenticating() {
+        let handler = super::password_change_handler(
+            "old-password".to_string(),
+            Some(Zeroizing::new("123456".to_string())),
+        );
+        match handler {
+            AuthCredHandler::ReauthChangePassword {
+                old_cred,
+                reauth_hello_pin,
+            } => {
+                assert_eq!(old_cred, "old-password");
+                assert_eq!(reauth_hello_pin.as_str(), "123456");
+            }
+            _ => panic!("reauthentication PIN not retained"),
+        }
+        assert!(matches!(
+            super::password_change_handler("old".to_string(), None),
+            AuthCredHandler::ChangePassword { .. }
+        ));
+    }
+
+    #[test]
+    fn fido_unavailable_keeps_reauth_pin_for_password_fallback() {
+        let handler = super::fido_unavailable_handler(Some(Zeroizing::new("123456".to_string())));
+        match handler {
+            AuthCredHandler::ReauthPassword { reauth_hello_pin } => {
+                assert_eq!(reauth_hello_pin.as_str(), "123456")
+            }
+            _ => panic!("reauthentication PIN not retained"),
+        }
+        assert!(matches!(
+            super::fido_unavailable_handler(None),
+            AuthCredHandler::None
+        ));
+    }
+
+    #[test]
+    fn client_request_loop_matches_structured_entra_errors() {
+        for code in [50196, 135010, 50034] {
+            let error = MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: String::new(),
+                suberror: None,
+                error_codes: vec![code],
+            });
+            assert_eq!(super::is_client_request_loop(&error), code == 50196);
+            assert_eq!(
+                super::is_client_request_loop(&MsalError::AADSTSError(AADSTSError::new(
+                    code, None
+                ))),
+                code == 50196
+            );
+        }
+        assert!(!super::is_client_request_loop(&MsalError::RequestFailed(
+            "network down".to_string()
+        )));
+    }
+
+    #[test]
+    fn graph_token_targets_follow_the_cloud_endpoint() {
+        for endpoint in [
+            "https://graph.microsoft.com",
+            "https://graph.microsoft.us",
+            "https://dod-graph.microsoft.us",
+            "https://microsoftgraph.chinacloudapi.cn",
+        ] {
+            for suffix in ["", "/", "//"] {
+                let (resource, scope) = super::graph_token_target(&format!("{endpoint}{suffix}"));
+                assert_eq!(resource, endpoint);
+                assert_eq!(scope, format!("{endpoint}/.default"));
+                assert!(super::graph_refresh_scopes(&scope, true).is_empty());
+                assert_eq!(super::graph_refresh_scopes(&scope, false), [scope.as_str()]);
+            }
+        }
+    }
+
+    fn token_mfa_demands() -> Vec<MsalError> {
+        let mut demands = vec![MsalError::MFARequired];
+        for code in [50072, 50074, 50076] {
+            demands.push(MsalError::AADSTSError(AADSTSError::new(code, None)));
+            demands.push(MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: "MFA required".to_string(),
+                suberror: None,
+                error_codes: vec![code],
+            }));
+        }
+        demands
+    }
+
+    #[test]
+    fn token_mfa_demand_escapes_password_only_before_success() {
+        for demand in token_mfa_demands() {
+            let mut reached_success = false;
+            let escaped = 'password_only: {
+                let _: Result<(), MsalError> = on_token_mfa_required!(Err(demand), {
+                    break 'password_only true;
+                });
+                reached_success = true;
+                false
+            };
+            assert!(escaped);
+            assert!(!reached_success);
+        }
+    }
+
+    #[test]
+    fn token_mfa_callback_preserves_success_and_unrelated_errors() {
+        let token = on_token_mfa_required!(Ok::<_, MsalError>("token"), {
+            panic!("Successful token must not trigger MFA");
+        });
+        assert!(matches!(token, Ok("token")));
+
+        let mut errors = vec![
+            MsalError::RequestFailed("network down".to_string()),
+            MsalError::ChangePassword,
+            MsalError::AADSTSError(AADSTSError::new(50126, None)),
+            MsalError::AADSTSError(AADSTSError::new(53003, None)),
+        ];
+        for codes in [
+            vec![],
+            vec![50126],
+            vec![53003],
+            vec![DEVICE_AUTH_FAIL],
+            vec![CONSENT_REQUIRED],
+            vec![50076, DEVICE_AUTH_FAIL],
+            vec![50076, 53003],
+        ] {
+            errors.push(MsalError::AcquireTokenFailed(ErrorResponse {
+                error: "invalid_grant".to_string(),
+                error_description: "authentication failed".to_string(),
+                suberror: None,
+                error_codes: codes,
+            }));
+        }
+        for error in errors {
+            let expected = format!("{error:?}");
+            let result: Result<(), MsalError> = on_token_mfa_required!(Err(error), {
+                panic!("Unrelated failure must not trigger MFA");
+            });
+            assert_eq!(format!("{:?}", result.unwrap_err()), expected);
+        }
+    }
+
+    #[test]
+    fn token_mfa_demand_after_transition_remains_an_error() {
+        let mut transitions = 0;
+        'password_only: {
+            let _: Result<(), MsalError> = on_token_mfa_required!(Err(MsalError::MFARequired), {
+                transitions += 1;
+                break 'password_only;
+            });
+            panic!("Password-only authentication must not complete");
+        }
+
+        // MFA completion uses the default, empty callback. The same demand on
+        // its refresh (or a retry) must reach denial rather than restart MFA.
+        for demand in token_mfa_demands() {
+            let expected = format!("{demand:?}");
+            let result: Result<(), MsalError> = on_token_mfa_required!(Err(demand), {});
+            let error = result.unwrap_err();
+            assert!(is_mfa_required_for_token(&error));
+            assert_eq!(format!("{error:?}"), expected);
+        }
+        assert_eq!(transitions, 1);
+    }
+
+    #[tokio::test]
+    async fn cached_user_refresh_precedes_app_lookup() {
+        use super::{
+            try_app_lookup, IdpError, RefreshCache, SealedData, UserToken, UserTokenState,
+        };
+        use std::cell::Cell;
+
+        let account = "user@example.com";
+        let app = async || {
+            Ok(Some(UserToken {
+                name: account.into(),
+                spn: account.into(),
+                uuid: uuid::Uuid::nil(),
+                real_gidnumber: None,
+                gidnumber: 2000,
+                displayname: String::new(),
+                shell: None,
+                groups: vec![],
+                tenant_id: None,
+                valid: true,
+            }))
+        };
+        let cache = RefreshCache::new();
+        let missing = cache.refresh_token(account).await;
+        let broken = Err(IdpError::BadRequest);
+        for refresh in [&missing, &broken] {
+            for cached in [false, true] {
+                assert!(matches!(
+                    try_app_lookup(cached, refresh, app()).await,
+                    Ok(Some(UserTokenState::LookupOnly(_)))
+                ));
+            }
+        }
+        let failed = async { Err(IdpError::BadRequest) };
+        assert!(matches!(
+            try_app_lookup(false, &missing, failed).await,
+            Err(IdpError::BadRequest)
+        ));
+
+        let prt = SealedData::SoftV1 {
+            data: Zeroizing::new(vec![1]),
+            tag: [1; 16],
+            iv: [1; 16],
+        };
+        for entry in [
+            RefreshCacheEntry::RefreshToken("refresh".into()),
+            RefreshCacheEntry::Prt(prt),
+        ] {
+            cache.add(account, &entry).await;
+            let refresh = cache.refresh_token(account).await;
+            let app_polled = Cell::new(false);
+            let selected = try_app_lookup(true, &refresh, async {
+                app_polled.set(true);
+                app().await
+            })
+            .await
+            .unwrap();
+            assert!(selected.is_none());
+            assert!(
+                !app_polled.get(),
+                "cached user refresh must skip app lookup"
+            );
+            assert!(matches!(
+                try_app_lookup(false, &refresh, app()).await,
+                Ok(Some(UserTokenState::LookupOnly(_)))
+            ));
+            let failed = async { Err(IdpError::BadRequest) };
+            let fallback = try_app_lookup(false, &refresh, failed).await.unwrap();
+            assert!(fallback.is_none());
         }
     }
 }

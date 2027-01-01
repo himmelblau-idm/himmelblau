@@ -5,7 +5,7 @@
 msgid ""
 msgstr "Project-Id-Version: himmelblau\n"
 "POT-Creation-Date: 2026-07-22 22:33+0000\n"
-"PO-Revision-Date: 2026-07-23 14:40+0000\n"
+"PO-Revision-Date: 2026-12-08 22:16+0000\n"
 "Last-Translator: Automated via Codex <noreply@himmelblau-idm.org>\n"
 "Language-Team: Romanian\n"
 "Language: ro\n"
@@ -402,6 +402,9 @@ msgid_plural "You have {attempts} attempts left."
 msgstr[0] "Mai aveți {attempts} încercare rămasă."
 msgstr[1] "Mai aveți {attempts} încercări rămase."
 msgstr[2] "Mai aveți {attempts} de încercări rămase."
+
+msgid "Your account has reached the Microsoft Entra device registration limit. Contact your administrator."
+msgstr "Contul dvs. a atins limita de înregistrare a dispozitivelor în Microsoft Entra. Contactați administratorul."
 
 msgid "Your session has expired. Please sign in again."
 msgstr "Sesiunea dvs. a expirat. Vă rugăm să vă conectați din nou."

@@ -100,6 +100,9 @@ pub struct UserToken {
 }
 
 pub enum AuthCredHandler {
+    GdmBrowserPin,
+    EntraBrowser(Box<super::himmelblau::EntraBrowserFlow>),
+    OidcBrowser(Box<super::openidconnect::OidcBrowserFlow>),
     MFA {
         flow: Box<MFAAuthContinue>,
         password: Option<String>,
@@ -128,6 +131,11 @@ pub enum AuthCredHandler {
     ChangePassword {
         old_cred: String,
     },
+    /// Password change during Hello reauthentication must retain the validated PIN.
+    ReauthChangePassword {
+        old_cred: String,
+        reauth_hello_pin: Zeroizing<String>,
+    },
     /// Password-first authentication for console_password_only mode. Providers
     /// first try to validate the password, then either complete auth or continue
     /// into their provider-specific MFA/device flow.
@@ -138,6 +146,8 @@ pub enum AuthCredHandler {
         /// Whether the device is domain joined for Entra ROPC/MFA behavior.
         /// Generic OIDC providers ignore this field.
         is_domain_joined: bool,
+        /// Whether the local greeter can replace device authorization.
+        gdm_browser: bool,
     },
     None,
 }
@@ -145,18 +155,26 @@ pub enum AuthCredHandler {
 impl fmt::Debug for AuthCredHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            AuthCredHandler::EntraBrowser(_) | AuthCredHandler::OidcBrowser(_) => {
+                f.write_str("BrowserSignIn { .. }")
+            }
             AuthCredHandler::MFA { .. } => f.write_str("MFA { .. }"),
             AuthCredHandler::ReauthPassword { .. } => f.write_str("ReauthPassword { .. }"),
             AuthCredHandler::SetupPin { .. } => f.write_str("SetupPin { .. }"),
             AuthCredHandler::HelloTOTP { .. } => f.write_str("HelloTOTP { .. }"),
             AuthCredHandler::ChangePassword { .. } => f.write_str("ChangePassword { .. }"),
+            AuthCredHandler::ReauthChangePassword { .. } => {
+                f.write_str("ReauthChangePassword { .. }")
+            }
             AuthCredHandler::PasswordFirst { .. } => f.write_str("PasswordFirst { .. }"),
+            AuthCredHandler::GdmBrowserPin => f.write_str("GdmBrowserPin"),
             AuthCredHandler::None => f.write_str("None"),
         }
     }
 }
 
 pub enum AuthRequest {
+    BrowserSignIn(greeter_browser::Challenge),
     Password {
         prompt: Option<String>,
         long_prompt: Option<String>,
@@ -202,6 +220,7 @@ pub enum AuthRequest {
 impl Into<PamAuthResponse> for AuthRequest {
     fn into(self) -> PamAuthResponse {
         match self {
+            AuthRequest::BrowserSignIn(challenge) => PamAuthResponse::BrowserSignIn(challenge),
             AuthRequest::Password {
                 prompt,
                 long_prompt,
@@ -335,6 +354,7 @@ pub trait IdProvider {
         _service: &str,
         _no_hello_pin: bool,
         _force_reauth: bool,
+        _gdm_browser: bool,
         _keystore: &mut D,
         _tpm: &mut tpm::provider::BoxedDynTpm,
         _machine_key: &tpm::structures::StorageKey,

@@ -1,0 +1,118 @@
+name: Install a cached Cargo tool
+description: Cache a pinned tool's binaries by source, architecture, OS, and exact compiler.
+
+inputs:
+  tool:
+    description: Cargo binary crate to install.
+    required: true
+  version:
+    description: Exact crates.io version; mutually exclusive with git and rev.
+    default: ''
+  git:
+    description: Git repository for a tool that needs an unreleased fix.
+    default: ''
+  rev:
+    description: Full commit SHA when installing from git.
+    default: ''
+  toolchain:
+    description: Already-installed rustup toolchain; empty uses the active toolchain.
+    default: ''
+  firewall:
+    description: Prefix the installation with Socket Firewall (sfw).
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Identify pinned tool and compiler
+      id: identity
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        TOOL_VERSION: ${{ inputs.version }}
+        TOOL_GIT: ${{ inputs.git }}
+        TOOL_REV: ${{ inputs.rev }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        FIREWALL: ${{ inputs.firewall }}
+      run: |
+        [[ "$TOOL" =~ ^cargo-[a-z0-9_-]+$ ]] || { echo 'Invalid Cargo tool name' >&2; exit 1; }
+        if [[ -n "$TOOL_GIT" ]]; then
+          [[ -z "$TOOL_VERSION" && "$TOOL_REV" =~ ^[0-9a-f]{40}$ ]] || {
+            echo 'Git tools require a full revision and no version' >&2; exit 1;
+          }
+        else
+          [[ -z "$TOOL_REV" && "$TOOL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || {
+            echo 'Registry tools require an exact version' >&2; exit 1;
+          }
+        fi
+        [[ "$FIREWALL" == true || "$FIREWALL" == false ]] || { echo 'Invalid firewall setting' >&2; exit 1; }
+        compiler=(rustc)
+        if [[ -n "$TOOLCHAIN" ]]; then compiler+=("+$TOOLCHAIN"); fi
+        compiler_info="$("${compiler[@]}" -vV)"
+        fingerprint="$({
+          printf '%s\n' "$compiler_info"
+          cat /etc/os-release
+          printf '%s\n' "$TOOL" "$TOOL_VERSION" "$TOOL_GIT" "$TOOL_REV" \
+            "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}"
+          env | LC_ALL=C sort | sed -n '/^CARGO_PROFILE_/p'
+        } | sha256sum | cut -d ' ' -f 1)"
+        echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+        echo "root=$RUNNER_TEMP/ci-cargo-tools/$TOOL" >> "$GITHUB_OUTPUT"
+
+    - name: Restore installed tool
+      id: cache
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Only binaries: never Cargo credentials or the project's target tree.
+        path: ${{ steps.identity.outputs.root }}/bin
+        key: ci-cargo-tool-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tool }}-${{ steps.identity.outputs.fingerprint }}
+
+    - name: Install pinned tool on cache miss
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        TOOL_VERSION: ${{ inputs.version }}
+        TOOL_GIT: ${{ inputs.git }}
+        TOOL_REV: ${{ inputs.rev }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        FIREWALL: ${{ inputs.firewall }}
+        TOOL_ROOT: ${{ steps.identity.outputs.root }}
+        RUSTC_WRAPPER: ''
+      run: |
+        installer=()
+        if [[ "$FIREWALL" == true ]]; then installer+=(sfw); fi
+        installer+=(cargo)
+        if [[ -n "$TOOLCHAIN" ]]; then installer+=("+$TOOLCHAIN"); fi
+        installer+=(install "$TOOL" --locked --root "$TOOL_ROOT")
+        if [[ -n "$TOOL_GIT" ]]; then
+          installer+=(--git "$TOOL_GIT" --rev "$TOOL_REV")
+        else
+          installer+=(--version "$TOOL_VERSION")
+        fi
+        # Keep tool build artifacts out of the project's target cache.
+        CARGO_TARGET_DIR="$RUNNER_TEMP/ci-cargo-tool-build/$TOOL" "${installer[@]}"
+
+    - name: Add tool to PATH
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        TOOL_ROOT: ${{ steps.identity.outputs.root }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
+      run: |
+        test -x "$TOOL_ROOT/bin/$TOOL"
+        echo "$TOOL_ROOT/bin" >> "$GITHUB_PATH"
+        version_command=(cargo)
+        if [[ -n "$TOOLCHAIN" ]]; then version_command+=("+$TOOLCHAIN"); fi
+        version_command+=("${TOOL#cargo-}" --version)
+        PATH="$TOOL_ROOT/bin:$PATH" "${version_command[@]}"
+
+    # Preserve a successful installation even if a later project check fails.
+    - name: Save installed tool
+      if: steps.cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.identity.outputs.root }}/bin
+        key: ci-cargo-tool-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tool }}-${{ steps.identity.outputs.fingerprint }}

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+case "${1:-}" in
+    remove|0)
+        if [ -d /run/systemd/system ]; then
+            if command -v deb-systemd-invoke >/dev/null 2>&1; then
+                deb-systemd-invoke stop himmelblau-greeter-browser.socket >/dev/null || true
+            else
+                systemctl disable --now himmelblau-greeter-browser.socket || true
+            fi
+        fi
+        ;;
+esac

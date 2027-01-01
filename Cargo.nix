@@ -83,6 +83,26 @@ rec {
       # File a bug if you depend on any for non-debug work!
       debug = internal.debugCrate { inherit packageId; };
     };
+    "chrono" = rec {
+      packageId = "chrono";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "chrono";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
+    "greeter-browser" = rec {
+      packageId = "greeter-browser";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "greeter-browser";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
     "himmelblau-fuzz" = rec {
       packageId = "himmelblau-fuzz";
       build = internal.buildRustCrateWithFeatures {
@@ -253,7 +273,7 @@ rec {
     crates = {
       "aad-tool" = rec {
         crateName = "aad-tool";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         crateBin = [
           {
@@ -332,6 +352,10 @@ rec {
             name = "uuid";
             packageId = "uuid";
             features = [ "v4" "v5" ];
+          }
+          {
+            name = "zeroize";
+            packageId = "zeroize";
           }
         ];
         features = {
@@ -784,7 +808,7 @@ rec {
       };
       "apparmor" = rec {
         crateName = "apparmor";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/apparmor; };
         authors = [
@@ -2106,9 +2130,9 @@ rec {
       };
       "binrw" = rec {
         crateName = "binrw";
-        version = "0.15.0";
+        version = "0.15.2";
         edition = "2021";
-        sha256 = "0c1gf35ff8qbwid6d2m0v4sysv3pb442j9gily90mlbfkvrryhc1";
+        sha256 = "13s5fp7f9isf91cb51gw2dpq0x5xp1d1c9bx070qc8i7apaj1lba";
         authors = [
           "jam1garner <jam@jam1.re>"
           "Colin Snover <github.com@zetafleet.com>"
@@ -2137,9 +2161,9 @@ rec {
       };
       "binrw_derive" = rec {
         crateName = "binrw_derive";
-        version = "0.15.0";
+        version = "0.15.2";
         edition = "2021";
-        sha256 = "1m5dr6jnwfza0xr9mkzhhzclp5c7ggwg6zabidphs3f4bvjh8r1p";
+        sha256 = "02s1h34jjp2al0pbymwhadqmq2hclif73mxsqy1drr5akc72xybd";
         procMacro = true;
         authors = [
           "jam1garner <jam@jam1.re>"
@@ -2669,7 +2693,7 @@ rec {
       };
       "broker" = rec {
         crateName = "broker";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         crateBin = [
           {
@@ -2729,7 +2753,7 @@ rec {
       };
       "broker-client" = rec {
         crateName = "broker-client";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/broker-client; };
         libName = "broker_client";
@@ -2923,9 +2947,9 @@ rec {
       };
       "bytes" = rec {
         crateName = "bytes";
-        version = "1.12.1";
+        version = "1.12.2";
         edition = "2021";
-        sha256 = "017z19dpg4f942h051m7bpnzcgng042hhcpd7bmg7bjjqd42lrgw";
+        sha256 = "0z6xjs7a66qmhag9nlvv8m4wnk370c8cg8l4qqr8fbay06yzwvbp";
         authors = [
           "Carl Lerche <me@carllerche.com>"
           "Sean McArthur <sean@seanmonstar.com>"
@@ -3265,6 +3289,12 @@ rec {
             packageId = "serde";
             optional = true;
             features = [ "derive" ];
+          }
+        ];
+        devDependencies = [
+          {
+            name = "serde_json";
+            packageId = "serde_json";
           }
         ];
         features = {
@@ -4438,7 +4468,7 @@ rec {
           }
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             features = [ "digest" "der" "pem" ];
           }
           {
@@ -4516,7 +4546,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
           }
           {
             name = "signature";
@@ -5963,11 +5993,11 @@ rec {
         };
         resolvedDefaultFeatures = [ "alloc" "arithmetic" "default" "der" "digest" "hazmat" "pem" "pkcs8" "rfc6979" "serde" "serdect" "signing" "spki" "std" "verifying" ];
       };
-      "ecdsa 0.17.0" = rec {
+      "ecdsa 0.17.1" = rec {
         crateName = "ecdsa";
-        version = "0.17.0";
+        version = "0.17.1";
         edition = "2024";
-        sha256 = "1q3alixk3kpqlk610ima509gk6lmpbgxha4p6a2p0xjcq97ils60";
+        sha256 = "0lrdhcf4cnf7bjhqvs3pq75gahbnc4mkdxqlqqfbxf5nbs23a5mk";
         authors = [
           "RustCrypto Developers"
         ];
@@ -6026,7 +6056,7 @@ rec {
           "alloc" = [ "elliptic-curve/alloc" "signature/alloc" "spki/alloc" ];
           "default" = [ "digest" ];
           "der" = [ "dep:der" ];
-          "dev" = [ "algorithm" "digest/dev" "elliptic-curve/dev" ];
+          "dev" = [ "algorithm" "der" "digest/dev" "elliptic-curve/dev" ];
           "digest" = [ "dep:digest" "elliptic-curve/digest" "signature/digest" ];
           "getrandom" = [ "elliptic-curve/getrandom" ];
           "pem" = [ "elliptic-curve/pem" "pkcs8" ];
@@ -7594,6 +7624,47 @@ rec {
         ];
 
       };
+      "greeter-browser" = rec {
+        crateName = "greeter-browser";
+        version = "4.0.12";
+        edition = "2021";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/greeter-browser; };
+        libName = "greeter_browser";
+        authors = [
+          "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "tempfile";
+            packageId = "tempfile";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "url";
+            packageId = "url";
+          }
+          {
+            name = "zeroize";
+            packageId = "zeroize";
+          }
+        ];
+
+      };
       "group 0.13.0" = rec {
         crateName = "group";
         version = "0.13.0";
@@ -7809,7 +7880,7 @@ rec {
           }
           {
             name = "hashbrown";
-            packageId = "hashbrown 0.17.1";
+            packageId = "hashbrown 0.17.2";
           }
         ];
         features = {
@@ -7819,11 +7890,11 @@ rec {
         };
         resolvedDefaultFeatures = [ "default-hasher" "foldhash" "inline-more" ];
       };
-      "hashbrown 0.17.1" = rec {
+      "hashbrown 0.17.2" = rec {
         crateName = "hashbrown";
-        version = "0.17.1";
+        version = "0.17.2";
         edition = "2024";
-        sha256 = "0jmqz7i4yl6cm7rbn0i2ffkfrmwi6xkmzkaldr2v8bcsx2v0jngd";
+        sha256 = "1g1194xfmdlc8wl098vwg4cqxfh51jwsxyk28glb5zx5lqhslpkk";
         dependencies = [
           {
             name = "allocator-api2";
@@ -8141,7 +8212,7 @@ rec {
       };
       "himmelblau-fuzz" = rec {
         crateName = "himmelblau-fuzz";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         crateBin = [
           {
@@ -8190,7 +8261,7 @@ rec {
       };
       "himmelblau-orchestrator" = rec {
         crateName = "himmelblau-orchestrator";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         crateBin = [
           {
@@ -8267,7 +8338,7 @@ rec {
       };
       "himmelblau_policies" = rec {
         crateName = "himmelblau_policies";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/policies; };
         authors = [
@@ -8338,7 +8409,7 @@ rec {
       };
       "himmelblau_unix_common" = rec {
         crateName = "himmelblau_unix_common";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/common; };
         authors = [
@@ -8390,8 +8461,12 @@ rec {
             features = [ "gettext-system" ];
           }
           {
+            name = "greeter-browser";
+            packageId = "greeter-browser";
+          }
+          {
             name = "hashbrown";
-            packageId = "hashbrown 0.17.1";
+            packageId = "hashbrown 0.17.2";
             features = [ "serde" "inline-more" ];
           }
           {
@@ -8480,7 +8555,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
           }
           {
             name = "sketching";
@@ -8540,7 +8615,7 @@ rec {
       };
       "himmelblaud" = rec {
         crateName = "himmelblaud";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         crateBin = [
           {
@@ -9780,7 +9855,7 @@ rec {
       };
       "idmap" = rec {
         crateName = "idmap";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/idmap; };
         authors = [
@@ -10532,7 +10607,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
           }
           {
             name = "tracing";
@@ -10827,9 +10902,9 @@ rec {
       };
       "libhimmelblau" = rec {
         crateName = "libhimmelblau";
-        version = "0.8.47";
+        version = "0.8.51";
         edition = "2021";
-        sha256 = "1qkl6ic9g6gxjgn973098y6d5pnkg92dxnn366bj83iycr1m8w3w";
+        sha256 = "1x4vbn29v8vqnlml3n4ylfpwzhfxswibg8dk1z4pxyh0id8ac9ki";
         libName = "himmelblau";type = [ "rlib" "cdylib" ];
         authors = [
           "David Mulder <dmulder@suse.com>"
@@ -10882,10 +10957,6 @@ rec {
           {
             name = "os-release";
             packageId = "os-release";
-          }
-          {
-            name = "pastey";
-            packageId = "pastey 0.2.1";
           }
           {
             name = "pem-rfc7468";
@@ -10970,12 +11041,14 @@ rec {
         ];
         features = {
           "broker" = [ "dep:compact_jwt" "compact_jwt/msextensions" "dep:kanidm-hsm-crypto" ];
-          "capi" = [ "broker" "on_behalf_of" ];
+          "bulk_enrollment" = [ "broker" "reqwest/query" ];
+          "capi" = [ "broker" "dep:pastey" "on_behalf_of" ];
           "default" = [ "broker" ];
           "developer" = [ "broker" "proxyable" "custom_oidc_discovery_url" ];
+          "interactive" = [ "dep:gtk" "dep:webkit2gtk" ];
           "on_behalf_of" = [ "broker" ];
           "pop_support" = [ "broker" ];
-          "pyapi" = [ "broker" "dep:pyo3" ];
+          "pyapi" = [ "broker" "dep:pastey" "dep:pyo3" ];
           "redirect_uri" = [ "broker" ];
           "tpm" = [ "broker" "kanidm-hsm-crypto/tpm" ];
         };
@@ -11747,7 +11820,7 @@ rec {
         dependencies = [
           {
             name = "hashbrown";
-            packageId = "hashbrown 0.17.1";
+            packageId = "hashbrown 0.17.2";
             optional = true;
             usesDefaultFeatures = false;
             features = [ "default-hasher" "inline-more" ];
@@ -12189,7 +12262,7 @@ rec {
           "user" = [ "feature" ];
           "zerocopy" = [ "fs" "uio" ];
         };
-        resolvedDefaultFeatures = [ "ioctl" ];
+        resolvedDefaultFeatures = [ "default" "fs" "ioctl" ];
       };
       "nom 7.1.3" = rec {
         crateName = "nom";
@@ -12393,7 +12466,7 @@ rec {
       };
       "nss_himmelblau" = rec {
         crateName = "nss_himmelblau";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/nss; };type = [ "cdylib" ];
         authors = [
@@ -12640,7 +12713,7 @@ rec {
       };
       "o365" = rec {
         crateName = "o365";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/o365; };
         authors = [
@@ -13798,7 +13871,7 @@ rec {
         dependencies = [
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             rename = "ecdsa-core";
             optional = true;
             usesDefaultFeatures = false;
@@ -13822,7 +13895,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -13830,7 +13903,7 @@ rec {
         devDependencies = [
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             rename = "ecdsa-core";
             usesDefaultFeatures = false;
             features = [ "dev" ];
@@ -13950,7 +14023,7 @@ rec {
         dependencies = [
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             rename = "ecdsa-core";
             optional = true;
             usesDefaultFeatures = false;
@@ -13980,7 +14053,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -13988,7 +14061,7 @@ rec {
         devDependencies = [
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             rename = "ecdsa-core";
             usesDefaultFeatures = false;
             features = [ "dev" ];
@@ -14026,9 +14099,9 @@ rec {
       };
       "p521" = rec {
         crateName = "p521";
-        version = "0.14.0";
+        version = "0.14.1";
         edition = "2024";
-        sha256 = "0j9lnkkw4p9rw2nyzrqzmfg9y58zwr9mivhjghqndi1d5k1lrmja";
+        sha256 = "026wb5blkzlia5pwsmpmqdhfqw60r43gpzhzdm3kxqf1hg6k8rlf";
         authors = [
           "RustCrypto Developers"
         ];
@@ -14039,7 +14112,7 @@ rec {
           }
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             rename = "ecdsa-core";
             optional = true;
             usesDefaultFeatures = false;
@@ -14063,7 +14136,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -14071,7 +14144,7 @@ rec {
         devDependencies = [
           {
             name = "ecdsa";
-            packageId = "ecdsa 0.17.0";
+            packageId = "ecdsa 0.17.1";
             rename = "ecdsa-core";
             usesDefaultFeatures = false;
             features = [ "dev" ];
@@ -14108,7 +14181,7 @@ rec {
       };
       "pam_himmelblau" = rec {
         crateName = "pam_himmelblau";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         links = "pam";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/pam; };type = [ "cdylib" ];
@@ -15024,7 +15097,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -15766,12 +15839,45 @@ rec {
       };
       "qr-greeter" = rec {
         crateName = "qr-greeter";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
+        crateBin = [
+          {
+            name = "himmelblau-greeter-browser";
+            path = "src/bin/himmelblau-greeter-browser.rs";
+            requiredFeatures = [ ];
+          }
+        ];
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/qr-greeter; };
         libName = "qr_greeter";
         authors = [
           "David Mulder <dmulder@suse.com>"
+        ];
+        dependencies = [
+          {
+            name = "greeter-browser";
+            packageId = "greeter-browser";
+          }
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "libloading";
+            packageId = "libloading";
+            target = { target, features }: ("linux" == target."os" or null);
+          }
+          {
+            name = "nix";
+            packageId = "nix";
+            target = { target, features }: ("linux" == target."os" or null);
+            features = [ "fs" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
         ];
 
       };
@@ -16832,7 +16938,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             usesDefaultFeatures = false;
             features = [ "oid" "zeroize" ];
           }
@@ -17797,7 +17903,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             usesDefaultFeatures = false;
           }
         ];
@@ -18070,7 +18176,7 @@ rec {
       };
       "selinux" = rec {
         crateName = "selinux";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/selinux; };
         authors = [
@@ -18114,9 +18220,9 @@ rec {
       };
       "serde" = rec {
         crateName = "serde";
-        version = "1.0.229";
+        version = "1.0.230";
         edition = "2021";
-        sha256 = "1fp04fq4a79bpm61xz1zy0pbz4kpc7d771zii1k3inmszq55jj21";
+        sha256 = "1agphjlp1ay4cakcyjnniwpyc3kn3k980d3p1k771rqyc2sahdw4";
         authors = [
           "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           "David Tolnay <dtolnay@gmail.com>"
@@ -18360,9 +18466,9 @@ rec {
       };
       "serde_core" = rec {
         crateName = "serde_core";
-        version = "1.0.229";
+        version = "1.0.230";
         edition = "2021";
-        sha256 = "0j1ajiha76h3nmd976il9li6975k121xa7jb39ws8n0yqp4s5p37";
+        sha256 = "0a4xgplrx7pi5c4bhr68cgkfw90n9xg6jscnv78kin5hv7sbil8h";
         authors = [
           "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           "David Tolnay <dtolnay@gmail.com>"
@@ -18387,9 +18493,9 @@ rec {
       };
       "serde_derive" = rec {
         crateName = "serde_derive";
-        version = "1.0.229";
+        version = "1.0.230";
         edition = "2021";
-        sha256 = "0j4k63i7h1bikxwz2c89ig0hrwbnl9mz1czn85xx99x5cc9dg9g7";
+        sha256 = "0pmqrwi79ni485v1cm8pai5qyvg9kcydapahy2qij7rx9akprbmh";
         procMacro = true;
         authors = [
           "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
@@ -19005,11 +19111,11 @@ rec {
         };
         resolvedDefaultFeatures = [ "default" "oid" "std" ];
       };
-      "sha2 0.11.1" = rec {
+      "sha2 0.11.3" = rec {
         crateName = "sha2";
-        version = "0.11.1";
+        version = "0.11.3";
         edition = "2024";
-        sha256 = "06ddr559jvwx17d7847l6i1g4hrlwy39j0yimjwwfskxxfdhdms7";
+        sha256 = "072jwg7zdqv4b9v2mlprss2idxmwijcgq8s4hfzn8a6563a86042";
         authors = [
           "RustCrypto Developers"
         ];
@@ -19380,7 +19486,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -19534,7 +19640,7 @@ rec {
           }
           {
             name = "sha2";
-            packageId = "sha2 0.11.1";
+            packageId = "sha2 0.11.3";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -19553,7 +19659,7 @@ rec {
       };
       "sshd-config" = rec {
         crateName = "sshd-config";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/sshd-config; };
         libName = "sshd_config";
@@ -19564,7 +19670,7 @@ rec {
       };
       "sso" = rec {
         crateName = "sso";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         crateBin = [
           {
@@ -19611,7 +19717,7 @@ rec {
       };
       "sso-policies" = rec {
         crateName = "sso-policies";
-        version = "4.0.10";
+        version = "4.0.12";
         edition = "2021";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./src/sso-policies; };
         libName = "sso_policies";
@@ -22396,9 +22502,9 @@ rec {
       };
       "walkdir" = rec {
         crateName = "walkdir";
-        version = "2.5.0";
+        version = "2.5.1";
         edition = "2018";
-        sha256 = "0jsy7a710qv8gld5957ybrnc07gavppp963gs32xk4ag8130jy99";
+        sha256 = "00sl8ykyfwcpr9xwdjh1nawdkjhz0238a398h94n1i2jfidjjbml";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
         ];

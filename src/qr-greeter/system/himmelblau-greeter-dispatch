@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+# A systemd socket instance can be longer than the dynamic username limit.
+# Keep the username short and in Himmelblau NSS's local-only GDM namespace.
+id=$(/usr/bin/systemd-id128 new)
+user="gdm-greeter-$(printf '%.16s' "$id")"
+
+# --pipe passes the original, connected PAM socket as stdin. The worker still
+# checks its peer credentials. The launcher exits after the transient unit.
+# Disable Xvfb's repeat timer because GDM already sends repeat events.
+exec /usr/bin/systemd-run --quiet --wait --pipe --collect \
+    --unit="himmelblau-greeter-worker-$id.service" --uid="$user" \
+    /usr/bin/xvfb-run -a -s '-screen 0 800x560x24 -nolisten tcp -nolisten local -noreset -r' \
+    /usr/libexec/himmelblau-greeter-browser
