@@ -268,7 +268,12 @@ fn install_home_alias_without_exchange(
             create_missing_home_alias(alias_path, target)
         }
         HomeAliasState::StaleSymlink => {
-            fs::rename(prepared.path(), alias_path).map_err(|e| format!("{:?}", e))
+            fs::rename(prepared.path(), alias_path).map_err(|e| format!("{:?}", e))?;
+            // The tracked temporary path no longer exists after a successful
+            // rename. Do not let NamedTempFile unlink a new entry that might
+            // subsequently appear at that path.
+            std::mem::forget(prepared);
+            Ok(())
         }
     }
 }
