@@ -124,6 +124,18 @@ post_upgrade() {
 
 pre_remove() {
     _deconfigure_nss
+
+    # pacman's daemon-reload does not stop processes using deleted binaries.
+    # Stop the listeners and services together, without changing enablement.
+    # Upgrades use post_upgrade instead and retain the manual restart policy.
+    if [ -d /run/systemd/system ] && [ "${SYSTEMD_OFFLINE:-0}" != 1 ] &&
+        command -v systemctl >/dev/null 2>&1 &&
+        command -v systemd-detect-virt >/dev/null 2>&1 && ! systemd-detect-virt --chroot; then
+        systemctl stop himmelblau-greeter-browser.socket \
+            himmelblaud.socket himmelblaud-tasks.socket himmelblaud-broker.socket \
+            himmelblaud-tasks.service himmelblaud.service himmelblau-hsm-pin-init.service ||
+            echo "warning: could not stop all Himmelblau system services and sockets" >&2
+    fi
 }
 
 post_remove() {
