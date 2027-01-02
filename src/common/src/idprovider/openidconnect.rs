@@ -1288,6 +1288,53 @@ async fn oidc_cache_refresh_token(
     }
 }
 
+/// Private polling state for one device grant. Only the response is used to
+/// construct the user-facing prompt. Never decode this type from the network.
+#[derive(Serialize, Deserialize)]
+pub struct OidcDeviceFlow {
+    #[serde(flatten)]
+    response: DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields>,
+    // Older in-flight sessions stored just the device response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pkce: Option<PkceCodeVerifier>,
+}
+
+#[derive(Serialize)]
+struct DeviceAuthorizationRequestBody<'a> {
+    client_id: &'a str,
+    scope: &'a str,
+    code_challenge: &'a str,
+    code_challenge_method: &'a str,
+}
+
+#[derive(Serialize)]
+struct DeviceAccessTokenRequest<'a> {
+    grant_type: &'static str,
+    device_code: &'a str,
+    client_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code_verifier: Option<&'a str>,
+}
+
+impl OidcDeviceFlow {
+    pub fn response(&self) -> &DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields> {
+        &self.response
+    }
+
+    fn poll_request<'a>(&'a self, client_id: &'a str) -> DeviceAccessTokenRequest<'a> {
+        DeviceAccessTokenRequest {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            device_code: self.response.device_code().secret(),
+            client_id,
+            code_verifier: self.pkce.as_ref().map(|v| v.secret().as_str()),
+        }
+    }
+
+    fn poll_state(&self) -> Result<String, IdpError> {
+        serde_json::to_string(self).map_err(|_| IdpError::BadRequest)
+    }
+}
+
 pub struct OidcBrowserFlow {
     redirect: RedirectUrl,
     csrf: CsrfToken,
@@ -1420,9 +1467,7 @@ impl OidcApplication {
     }
 
     #[instrument(level = "debug", skip_all)]
-    pub async fn initiate_device_flow(
-        &self,
-    ) -> Result<DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields>, MsalError> {
+    pub async fn initiate_device_flow(&self) -> Result<OidcDeviceFlow, MsalError> {
         let scopes = [
             Scope::new("openid".to_string()),
             Scope::new("profile".to_string()),
@@ -1439,15 +1484,12 @@ impl OidcApplication {
                 .collect::<Vec<_>>()
                 .join(" ");
 
-            #[derive(Serialize)]
-            struct DeviceAuthorizationRequestBody<'a> {
-                client_id: &'a str,
-                scope: &'a str,
-            }
-
+            let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
             let body = DeviceAuthorizationRequestBody {
                 client_id,
                 scope: &scope,
+                code_challenge: challenge.as_str(),
+                code_challenge_method: challenge.method().as_str(),
             };
 
             let resp = delayed_init
@@ -1469,9 +1511,13 @@ impl OidcApplication {
             })?;
 
             if status.is_success() {
-                parse_device_authorization_response(&bytes).map_err(|e| {
+                let response = parse_device_authorization_response(&bytes).map_err(|e| {
                     error!(?e, "Error parsing device authorization response");
                     e
+                })?;
+                Ok(OidcDeviceFlow {
+                    response,
+                    pkce: Some(verifier),
                 })
             } else {
                 #[derive(Deserialize)]
@@ -1640,7 +1686,7 @@ impl OidcApplication {
     #[instrument(level = "debug", skip_all)]
     pub async fn acquire_token_by_device_flow(
         &self,
-        flow: &DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields>,
+        flow: &OidcDeviceFlow,
     ) -> Result<OidcTokenResponse, MsalError> {
         if let Some(delayed_init) = &*self.client.lock().await {
             // Try to get the token endpoint URL from the oauth2 Client
@@ -1652,22 +1698,7 @@ impl OidcApplication {
                     MsalError::GeneralFailure("OIDC client missing token endpoint URL".to_string())
                 })?;
 
-            // Pull the device_code + client_id out in string form
-            let device_code = flow.device_code().secret().clone();
-            let client_id = delayed_init.client.client_id().as_str().to_owned();
-
-            #[derive(Serialize)]
-            struct DeviceAccessTokenRequest<'a> {
-                grant_type: &'static str,
-                device_code: &'a str,
-                client_id: &'a str,
-            }
-
-            let body = DeviceAccessTokenRequest {
-                grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-                device_code: &device_code,
-                client_id: &client_id,
-            };
+            let body = flow.poll_request(delayed_init.client.client_id().as_str());
 
             // Single HTTP POST – no polling or sleeping.
             let resp = delayed_init
@@ -2094,7 +2125,7 @@ impl OidcProvider {
     async fn maybe_start_orchestrator_flow(
         &self,
         account_id: &str,
-        dag_details: &OauthDeviceAuthResponse<EmptyExtraDeviceAuthorizationFields>,
+        device_flow: &OidcDeviceFlow,
     ) -> Result<Option<(AuthRequest, AuthCredHandler)>, IdpError> {
         let cfg = self.orchestrator_config().await;
         if !cfg.enabled {
@@ -2102,12 +2133,13 @@ impl OidcProvider {
             return Ok(None);
         }
 
+        let dag_details = device_flow.response();
         let dag_auth_url = dag_details
             .verification_uri_complete()
             .map(|complete| complete.secret().to_string())
             .unwrap_or_else(|| dag_details.verification_uri().to_string());
         let dag_user_code = Some(dag_details.user_code().secret().to_string());
-        let (_, dag_json) = mfa_from_oidc_device(dag_details)?;
+        let dag_json = device_flow.poll_state()?;
         debug!(
             account_id = %account_id,
             provider = ?cfg.provider,
@@ -2196,10 +2228,10 @@ impl OidcProvider {
             return Ok(orchestrator_flow);
         }
 
-        let (flow, extra_data) = mfa_from_oidc_device(&device_flow)?;
+        let (flow, _) = mfa_from_oidc_device(device_flow.response())?;
 
         let extra_data = serialize_oidc_mfa_extra_data(&OidcMfaExtraData::DeviceFlow {
-            dag_json: extra_data,
+            dag_json: device_flow.poll_state()?,
         })?;
 
         let polling_interval = flow.polling_interval.unwrap_or(5000);
@@ -3198,23 +3230,18 @@ impl IdProvider for OidcProvider {
                             _ => None,
                         };
                         let dag_flow = match state.dag_json.as_deref() {
-                            Some(raw) => {
-                                match serde_json::from_str::<
-                                    OauthDeviceAuthResponse<EmptyExtraDeviceAuthorizationFields>,
-                                >(raw)
-                                {
-                                    Ok(flow_state) => Some(flow_state),
-                                    Err(e) => {
-                                        error!(?e, "Failed to deserialize orchestrator DAG state");
-                                        return Ok((
-                                            AuthResult::Denied(
-                                                tr("Authentication session corrupted. Please try again."),
-                                            ),
-                                            AuthCacheAction::None,
-                                        ));
-                                    }
+                            Some(raw) => match serde_json::from_str::<OidcDeviceFlow>(raw) {
+                                Ok(flow_state) => Some(flow_state),
+                                Err(e) => {
+                                    error!(?e, "Failed to deserialize orchestrator DAG state");
+                                    return Ok((
+                                        AuthResult::Denied(tr(
+                                            "Authentication session corrupted. Please try again.",
+                                        )),
+                                        AuthCacheAction::None,
+                                    ));
                                 }
-                            }
+                            },
                             None => None,
                         };
 
@@ -4205,6 +4232,44 @@ mod tests {
 
         assert!(mfa.msg.contains("https://login.example/device"));
         assert!(mfa.msg.contains("USER-CODE"));
+    }
+
+    #[test]
+    fn device_pkce_survives_repeated_polls_and_stays_out_of_prompt() {
+        let raw = br#"{"device_code":"fixture","user_code":"TEST","verification_uri":"https://login.example/device","expires_in":900,"pkce":"untrusted"}"#;
+        let mut challenges = Vec::new();
+        for _ in 0..2 {
+            let (challenge, verifier) = super::PkceCodeChallenge::new_random_sha256();
+            let flow = super::OidcDeviceFlow {
+                response: super::parse_device_authorization_response(raw).unwrap(),
+                pkce: Some(verifier),
+            };
+            let (prompt, public_response) = mfa_from_oidc_device(flow.response()).unwrap();
+            let state = flow.poll_state().unwrap();
+            for _ in 0..2 {
+                let resumed: super::OidcDeviceFlow = serde_json::from_str(&state).unwrap();
+                let poll = resumed.poll_request("fixture-client");
+                let secret = poll.code_verifier.unwrap();
+                assert!(!prompt.msg.contains(secret));
+                assert!(!public_response.contains(secret));
+                let verifier = super::PkceCodeVerifier::new(secret.to_owned());
+                let actual = super::PkceCodeChallenge::from_code_verifier_sha256(&verifier);
+                assert_eq!(actual.as_str(), challenge.as_str());
+                assert_eq!(poll.device_code, "fixture");
+            }
+            challenges.push(challenge.as_str().to_owned());
+        }
+        assert_ne!(challenges[0], challenges[1]);
+    }
+
+    #[test]
+    fn device_pkce_legacy_poll_omits_verifier() {
+        let state = json!({"device_code":"fixture","user_code":"TEST",
+            "verification_uri":"https://login.example/device","expires_in":900});
+        let flow: super::OidcDeviceFlow = serde_json::from_value(state).unwrap();
+        let body = serde_json::to_value(flow.poll_request("fixture-client")).unwrap();
+        assert!(body.get("code_verifier").is_none());
+        assert_eq!(body["client_id"], "fixture-client");
     }
 
     #[test]
