@@ -136,7 +136,11 @@ pamconfig_optout_self_managed_common() {
 # 3) Final fallback: aad-tool configure-pam --really
 # Only do this if neither authselect nor pam-config was used successfully.
 if [ "$authselect_ok" -ne 1 ] && [ "$pam_config_ok" -ne 1 ]; then
-    if command -v aad-tool >/dev/null 2>&1; then
+    if ! command -v authselect >/dev/null 2>&1 && ! command -v pam-config >/dev/null 2>&1 &&
+        [ -f /etc/pam.d/system-auth ] && [ -f /etc/pam.d/password-auth ]; then
+        # The daemon RPM providing aad-tool can be installed later in this transaction.
+        touch /run/himmelblau-rpm-direct-pam
+    elif command -v aad-tool >/dev/null 2>&1; then
         # Opt out of pam-config-managed common-*-pc so future pam-config runs
         # don’t overwrite the configuration we’re about to install.
         pamconfig_optout_self_managed_common >/dev/null 2>&1 || :
@@ -157,6 +161,7 @@ if [ -f "$GDM_PAM" ]; then
     fi
 fi
 '''
+post_trans_script = "scripts/rpm-posttrans"
 post_uninstall_script = '''
 if [ "${1:-1}" = "0" ]; then
     # Only remove a symlink if it exists and is a symlink
@@ -171,20 +176,7 @@ if [ "${1:-1}" = "0" ]; then
     fi
 fi
 '''
-pre_uninstall_script='''
-# $1 is set by RPM: 0=uninstall, 1=upgrade. If your packager doesn’t pass it, we default to 0.
-if [ "${1:-0}" -ne 0 ]; then exit 0; fi   # don’t switch on upgrade
-if command -v authselect >/dev/null 2>&1; then
-    if authselect current 2>/dev/null | grep -qE "^Profile ID:\s+himmelblau$"; then
-        if   [ -d /usr/share/authselect/default/local   ]; then base=local
-        elif [ -d /usr/share/authselect/default/minimal ]; then base=minimal
-        else base=sssd; fi
-        feats="$(authselect current 2>/dev/null | awk '/Enabled features:/{f=1;next} f && /^-/{print $2}')"
-        authselect select "$base" $feats --force >/dev/null 2>&1 || :
-        authselect apply-changes >/dev/null 2>&1 || :
-    fi
-fi
-'''
+pre_uninstall_script = "scripts/rpm-preun"
 
 [package.metadata.generate-rpm.provides]
 libpam-aad = ""
