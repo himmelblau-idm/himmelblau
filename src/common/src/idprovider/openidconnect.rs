@@ -1288,6 +1288,25 @@ async fn oidc_cache_refresh_token(
     }
 }
 
+enum BrowserCodeError {
+    Fallback,
+    OfflineAccessDenied,
+}
+
+fn browser_token_error(response: &oauth2::basic::BasicErrorResponse) -> BrowserCodeError {
+    // Keycloak also uses `not_allowed` for unrelated policy decisions. Never
+    // display or log provider-supplied text, or infer the cause from the code alone.
+    match (
+        response.error().as_ref(),
+        response.error_description().map(String::as_str),
+    ) {
+        ("not_allowed", Some("Offline tokens not allowed for the user or client")) => {
+            BrowserCodeError::OfflineAccessDenied
+        }
+        _ => BrowserCodeError::Fallback,
+    }
+}
+
 pub struct OidcBrowserFlow {
     redirect: RedirectUrl,
     csrf: CsrfToken,
@@ -1551,32 +1570,37 @@ impl OidcApplication {
         &self,
         flow: OidcBrowserFlow,
         callback: &greeter_browser::Callback,
-    ) -> Option<(OidcTokenResponse, SubjectIdentifier)> {
+    ) -> Result<(OidcTokenResponse, SubjectIdentifier), BrowserCodeError> {
         if Instant::now() >= flow.expires {
-            return None;
+            return Err(BrowserCodeError::Fallback);
         }
         let code = greeter_browser::authorization_code(
             &callback.0,
             flow.redirect.as_str(),
             flow.csrf.secret(),
-        )?;
+        )
+        .ok_or(BrowserCodeError::Fallback)?;
         let initialized = self.client.lock().await;
-        let initialized = initialized.as_ref()?;
+        let initialized = initialized.as_ref().ok_or(BrowserCodeError::Fallback)?;
         let token = initialized
             .client
             .exchange_code(AuthorizationCode::new(code))
-            .ok()?
+            .map_err(|_| BrowserCodeError::Fallback)?
             .set_redirect_uri(std::borrow::Cow::Borrowed(&flow.redirect))
             .set_pkce_verifier(flow.pkce)
             .request_async(&initialized.http_client)
             .await
-            .ok()?;
+            .map_err(|err| match err {
+                RequestTokenError::ServerResponse(response) => browser_token_error(&response),
+                _ => BrowserCodeError::Fallback,
+            })?;
         let claims = token
-            .id_token()?
+            .id_token()
+            .ok_or(BrowserCodeError::Fallback)?
             .claims(&initialized.client.id_token_verifier(), &flow.nonce)
-            .ok()?;
+            .map_err(|_| BrowserCodeError::Fallback)?;
         let subject = claims.subject().clone();
-        Some((token, subject))
+        Ok((token, subject))
     }
 
     /// Whether the provider advertises the OAuth2 `password` (ROPC) grant.
@@ -2960,20 +2984,29 @@ impl IdProvider for OidcProvider {
             };
             match pam_next_req {
                 PamAuthRequest::BrowserSignIn(callback) => {
-                    if let Some((token, subject)) =
-                        self.client.redeem_browser_code(*flow, &callback).await
-                    {
-                        return self
-                            .finalize_mfa_success(
-                                account_id,
-                                no_hello_pin,
-                                cred_handler,
-                                keystore,
-                                token,
-                                None,
-                                Some(&subject),
-                            )
-                            .await;
+                    match self.client.redeem_browser_code(*flow, &callback).await {
+                        Ok((token, subject)) => {
+                            return self
+                                .finalize_mfa_success(
+                                    account_id,
+                                    no_hello_pin,
+                                    cred_handler,
+                                    keystore,
+                                    token,
+                                    None,
+                                    Some(&subject),
+                                )
+                                .await
+                        }
+                        // The device flow requests the same offline_access scope.
+                        // Do not obscure an explicit policy denial with a second grant.
+                        Err(BrowserCodeError::OfflineAccessDenied) => {
+                            return Ok((
+                                AuthResult::Denied(tr("Your identity provider denied offline access. Ask your administrator to check offline access for your account and this client.")),
+                                AuthCacheAction::None,
+                            ));
+                        }
+                        Err(BrowserCodeError::Fallback) => (),
                     }
                 }
                 PamAuthRequest::BrowserUnavailable => (),
@@ -3771,6 +3804,36 @@ mod tests {
     use himmelblau::error::{ErrorResponse, MsalError};
     use oauth2::DeviceAuthorizationResponse;
     use serde_json::json;
+
+    #[test]
+    fn browser_offline_denial_requires_both_keycloak_fields() {
+        use super::{browser_token_error, BrowserCodeError};
+        let reason = "Offline tokens not allowed for the user or client";
+        for (code, description, denied) in [
+            ("not_allowed", Some(reason), true),
+            ("not_allowed", None, false),
+            ("not_allowed", Some("Other policy"), false),
+            ("invalid_grant", Some(reason), false),
+            (
+                "not_allowed",
+                Some("Offline tokens not allowed for the user or client: extra"),
+                false,
+            ),
+        ] {
+            let mut value = json!({"error": code});
+            if let Some(text) = description {
+                value["error_description"] = json!(text);
+            }
+            let response = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                matches!(
+                    browser_token_error(&response),
+                    BrowserCodeError::OfflineAccessDenied
+                ),
+                denied
+            );
+        }
+    }
 
     #[test]
     fn oidc_device_endpoint_metadata_is_optional() {
