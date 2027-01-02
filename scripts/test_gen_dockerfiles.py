@@ -183,6 +183,20 @@ class PackagingToolTests(unittest.TestCase):
                     else:
                         self.assertNotIn("cargo install", dockerfile)
 
+    def test_rawhide_patches_the_pinned_scanner_consumer_only(self):
+        for arch in gen_dockerfiles.ARCH_MAP:
+            for name, config in gen_dockerfiles.DISTS.items():
+                with self.subTest(arch=arch, distro=name):
+                    recipe = gen_dockerfiles.render(name, config, False, arch=arch)
+                    if name != "rawhide":
+                        self.assertNotIn("rawhide-glibc.patch", recipe)
+                        continue
+                    self.assertIn("COPY scripts/rawhide-glibc.patch", recipe)
+                    self.assertLess(recipe.index("sha256sum -c -"), recipe.index("tar xzf /tmp/tool.crate"))
+                    self.assertLess(recipe.index("git apply --no-index"),
+                                    recipe.index("cargo install cargo-generate-rpm --path . --locked"))
+                    self.assertNotIn("--auto-req disabled", recipe)
+
     def test_rpm_release_defaults_to_one_and_can_be_overridden(self):
         dockerfile = gen_dockerfiles.render(
             "rocky9",

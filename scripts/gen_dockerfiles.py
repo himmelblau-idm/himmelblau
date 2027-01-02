@@ -633,6 +633,14 @@ ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \\
 {final_cmd}
 """
 
+RAWHIDE_RPM_INSTALL = """\
+    curl -fsS https://static.crates.io/crates/cargo-generate-rpm/cargo-generate-rpm-0.21.1.crate -o /tmp/tool.crate && \\
+    echo '94d79151322105715a0daaf2440a42eb5fd8a7793f04e92571ed910c4bd3f632  /tmp/tool.crate' | sha256sum -c - && \\
+    tar xzf /tmp/tool.crate -C /tmp && cd /tmp/cargo-generate-rpm-0.21.1 && \\
+    git apply --no-index /tmp/rawhide-glibc.patch && \\
+    cargo install cargo-generate-rpm --path . --locked && \\
+    cd / && rm -rf /tmp/cargo-generate-rpm-0.21.1 /tmp/tool.crate"""
+
 # Rust install: native (amd64) — compile cargo-deb/cargo-generate-rpm from source
 RUST_INSTALL_NATIVE = """\
 RUN --mount=type=cache,target=/root/.cargo/registry curl https://sh.rustup.rs -sSf | sh -s -- -y && echo 1.96.0 && \\
@@ -834,6 +842,12 @@ def render(
         # amd64: compile packaging tools natively
         rust_install = RUST_INSTALL_NATIVE.format(packaging_tool=fam["packaging_tool"])
         tooling_stage = ""
+
+    if dist_name == "rawhide":
+        # Preserve the minimum EVR from glibc-devel's snapshot scanner until
+        # cargo-generate-rpm handles versioned find-requires lines upstream.
+        rust_install = 'COPY scripts/rawhide-glibc.patch /tmp/\n' + rust_install.replace(
+            "cargo install cargo-generate-rpm", RAWHIDE_RPM_INSTALL)
 
     # Use minimal template for ebuild generation
     if dist_cfg["family"] == "ebuild":
