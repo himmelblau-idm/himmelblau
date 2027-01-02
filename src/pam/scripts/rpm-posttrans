@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+umask 077
+pending=/run/himmelblau-rpm-direct-pam
+state=/var/lib/pam-himmelblau
+stacks='/etc/pam.d/system-auth /etc/pam.d/password-auth'
+
+regular() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %h "$1")" = 1 ]
+}
+
+digest() {
+    sum=$(sha256sum < "$1") || return 1
+    echo "${sum%% *}"
+}
+
+[ -f "$pending" ] || exit 0
+rm -f "$pending"
+for manager in authselect pam-config; do
+    if command -v "$manager" >/dev/null 2>&1; then exit 0; fi
+done
+# Retain configure-pam's normal include detection, but never have it
+# edit a third stack whose contents we cannot account for.
+for other in /etc/pam.d/common-auth /etc/pam.d/common-account /etc/pam.d/common-password /etc/pam.d/common-session /etc/pam.d/system-login; do
+    if [ -e "$other" ]; then
+        echo "Unexpected PAM stack $other; review aad-tool configure-pam" >&2
+        exit 0
+    fi
+done
+# Leave existing module settings and managed files alone.
+for file in $stacks; do
+    if ! regular "$file" || grep -Fq pam_himmelblau.so "$file"; then
+        echo "Not configuring $file automatically; review aad-tool configure-pam" >&2
+        exit 0
+    fi
+done
+[ ! -L "$state" ] || exit 1
+install -d -m 0700 "$state"
+for file in $stacks; do
+    digest "$file" > "$state/${file##*/}.before"
+done
+rc=0
+aad-tool configure-pam --really || rc=$?
+for file in $stacks; do
+    regular "$file" || continue
+    digest "$file" > "$state/${file##*/}.after"
+done
+exit "$rc"

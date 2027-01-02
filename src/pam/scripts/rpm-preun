@@ -1,0 +1,70 @@
+#!/bin/sh
+# $1 is set by RPM: 0=uninstall, 1=upgrade. If your packager doesn’t pass it, we default to 0.
+if [ "${1:-0}" -ne 0 ]; then exit 0; fi   # don’t switch on upgrade
+if command -v authselect >/dev/null 2>&1; then
+    if authselect current 2>/dev/null | grep -qE "^Profile ID:\s+himmelblau$"; then
+        if   [ -d /usr/share/authselect/default/local   ]; then base=local
+        elif [ -d /usr/share/authselect/default/minimal ]; then base=minimal
+        else base=sssd; fi
+        feats="$(authselect current 2>/dev/null | awk '/Enabled features:/{f=1;next} f && /^-/{print $2}')"
+        authselect select "$base" $feats --force >/dev/null 2>&1 || :
+        authselect apply-changes >/dev/null 2>&1 || :
+    fi
+fi
+
+# Never infer ownership from a module name alone: removing a rule can
+# change the target of a PAM jump. Only undo verified insertions.
+set -eu
+umask 077
+pending=/run/himmelblau-rpm-direct-pam
+state=/var/lib/pam-himmelblau
+stacks='/etc/pam.d/system-auth /etc/pam.d/password-auth'
+
+regular() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %h "$1")" = 1 ]
+}
+
+digest() {
+    sum=$(sha256sum < "$1") || return 1
+    echo "${sum%% *}"
+}
+
+rm -f "$pending"
+if [ ! -d "$state" ] || [ -L "$state" ]; then
+    # Upgrades from older RPMs have no record of which rules were ours.
+    # Warn on active references, but never guess which ones to delete.
+    for file in $stacks; do
+        if regular "$file" && grep -Eq '^[[:space:]]*-?(auth|account|password|session)[[:space:]]+[^#]*[[:space:]]pam_himmelblau[.]so([[:space:]]|$)' "$file"; then
+            echo "Warning: $file still references pam_himmelblau.so; no ownership record. Review these rules and PAM jumps before closing your recovery session." >&2
+        fi
+    done
+    exit 0
+fi
+tmp=
+trap 'if [ -n "$tmp" ]; then rm -f -- "$tmp"; fi' EXIT
+for file in $stacks; do
+    record=$state/${file##*/}
+    if regular "$file" && [ -f "$record.before" ] && [ -f "$record.after" ] &&
+        [ "$(digest "$file")" = "$(cat "$record.after")" ]; then
+        if [ "$(cat "$record.before")" = "$(cat "$record.after")" ]; then
+            rm -f "$record.before" "$record.after"
+            continue
+        fi
+        tmp=$(mktemp "$file.XXXXXXXX")
+        cp --preserve=all "$file" "$tmp"
+        sed '/pam_himmelblau\.so/d' "$file" > "$tmp"
+        # Only undo a pure insertion, never replace an administrator edit.
+        if [ "$(digest "$tmp")" = "$(cat "$record.before")" ] &&
+            regular "$file" && [ "$(digest "$file")" = "$(cat "$record.after")" ]; then
+            mv -fT "$tmp" "$file"
+        else
+            echo "Cannot safely undo PAM changes in $file; review manually" >&2
+            rm -f "$tmp"
+        fi
+        tmp=
+    else
+        echo "Leaving changed or managed PAM stack $file for manual review" >&2
+    fi
+    rm -f "$record.before" "$record.after"
+done
+rmdir "$state" 2>/dev/null || :
