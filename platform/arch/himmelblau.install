@@ -112,8 +112,28 @@ daemons:
 EOF
 }
 
+# Older configure-pam versions added the same rule to both Arch stacks.
+# Do not rewrite PAM on upgrade: local controls and numeric jumps may depend
+# on the exact placement of these lines.
+_warn_legacy_pam() {
+    local login=/etc/pam.d/system-login auth=/etc/pam.d/system-auth
+    local rule='^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_himmelblau\.so[[:space:]]+ignore_unknown_user[[:space:]]+set_authtok[[:space:]]*$'
+    [ -f "$login" ] && [ -f "$auth" ] || return 0
+    grep -Eq '^[[:space:]]*auth[[:space:]]+include[[:space:]]+system-auth[[:space:]]*$' "$login" || return 0
+    grep -Eq "$rule" "$login" && grep -Eq "$rule" "$auth" || return 0
+
+    cat >&2 <<'EOF'
+warning: system-login includes system-auth and both contain the legacy
+pam_himmelblau.so auth rule. A login may invoke Himmelblau twice.
+Run 'sudo aad-tool configure-pam' without --really to review the old entries.
+Keep a recovery session open, back up /etc/pam.d and check PAM jumps before
+removing the redundant rule from system-login. Keep the system-auth rule.
+EOF
+}
+
 post_upgrade() {
     # PAM is not reconfigured here, to preserve local edits to /etc/pam.d.
+    _warn_legacy_pam
     _configure_nss
     _configure_keyring
     _enable_greeter
