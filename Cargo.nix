@@ -7338,8 +7338,19 @@ rec {
             target = { target, features }: ("linux" == target."os" or null);
           }
           {
+            name = "tokio";
+            packageId = "tokio";
+            target = { target, features }: ("linux" == target."os" or null);
+            features = [ "rt" "macros" "sync" "time" "net" "io-util" "signal" "rt-multi-thread" ];
+          }
+          {
             name = "url";
             packageId = "url";
+          }
+          {
+            name = "zbus";
+            packageId = "zbus";
+            target = { target, features }: ("linux" == target."os" or null);
           }
           {
             name = "zeroize";

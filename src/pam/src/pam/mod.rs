@@ -160,15 +160,20 @@ pam_hooks!(PamKanidm);
 
 pub struct PamConvMessagePrinter {
     conv: Arc<Mutex<PamConv>>,
+    seat: Option<String>,
 }
 
 impl PamConvMessagePrinter {
     pub fn new(conv: Arc<Mutex<PamConv>>) -> Self {
-        Self { conv }
+        Self { conv, seat: None }
     }
 }
 
 impl MessagePrinter for PamConvMessagePrinter {
+    fn gdm_seat(&self) -> Option<&str> {
+        self.seat.as_deref()
+    }
+
     fn supports_gdm_browser(&self) -> bool {
         true
     }
@@ -220,6 +225,10 @@ impl KeyringCaptureMessagePrinter {
 }
 
 impl MessagePrinter for KeyringCaptureMessagePrinter {
+    fn gdm_seat(&self) -> Option<&str> {
+        self.inner.gdm_seat()
+    }
+
     fn supports_gdm_browser(&self) -> bool {
         self.inner.supports_gdm_browser()
     }
@@ -664,7 +673,14 @@ impl PamHooks for PamKanidm {
 
         let set_authtok = opts.set_authtok;
         let keyring_secret = Arc::new(Mutex::new(authtok.clone()));
-        let base_printer: Arc<dyn MessagePrinter> = Arc::new(PamConvMessagePrinter::new(conv));
+        let base_printer: Arc<dyn MessagePrinter> = Arc::new(PamConvMessagePrinter {
+            conv,
+            seat: if service == "gdm-password" {
+                pamh.gdm_seat()
+            } else {
+                None
+            },
+        });
         let daemon_client =
             match wait_for_daemon_client(cfg.get_socket_path().as_str(), &base_printer) {
                 Ok(client) => client,

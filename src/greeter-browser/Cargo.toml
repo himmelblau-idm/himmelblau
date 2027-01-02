@@ -16,3 +16,5 @@ zeroize.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+tokio.workspace = true
+zbus.workspace = true

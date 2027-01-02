@@ -51,6 +51,7 @@ pub enum PamDataT {}
 
 #[link(name = "pam")]
 extern "C" {
+    fn pam_getenv(pamh: *const PamHandle, name: *const c_char) -> *const c_char;
     fn pam_get_data(
         pamh: *const PamHandle,
         module_data_name: *const c_char,
@@ -135,6 +136,16 @@ pub trait PamItem {
 }
 
 impl PamHandle {
+    /// GDM supplies the seat through pam_putenv, not the process environment.
+    pub fn gdm_seat(&self) -> Option<String> {
+        // SAFETY: the live PAM transaction owns this NUL-terminated value.
+        // Copy it before any other PAM call can change the environment.
+        unsafe {
+            let seat = pam_getenv(self, c"XDG_SEAT".as_ptr());
+            (!seat.is_null()).then(|| CStr::from_ptr(seat).to_string_lossy().into_owned())
+        }
+    }
+
     /// # Safety
     ///
     /// Gets some value, identified by `key`, that has been set by the module

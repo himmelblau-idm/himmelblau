@@ -73,6 +73,9 @@ macro_rules! auth_handle_mfa_resp {
 }
 
 pub trait MessagePrinter: Send + Sync {
+    fn gdm_seat(&self) -> Option<&str> {
+        None
+    }
     fn supports_gdm_browser(&self) -> bool {
         false
     }
@@ -1480,11 +1483,15 @@ fn authenticate_request_response(
         PamAuthResponse::Success => handle_pam_auth_response_success(),
         PamAuthResponse::BrowserSignIn(challenge) => {
             #[cfg(target_os = "linux")]
-            let request = match greeter_browser::transport::open(challenge, |path| {
-                state
-                    .msg_printer
-                    .print_sensitive(&format!("[GDM_BROWSER] {path}"));
-            }) {
+            let request = match greeter_browser::transport::open(
+                challenge,
+                state.msg_printer.gdm_seat(),
+                |path| {
+                    state
+                        .msg_printer
+                        .print_sensitive(&format!("[GDM_BROWSER] {path}"));
+                },
+            ) {
                 Ok(greeter_browser::transport::BrowserResult::Callback(callback)) => {
                     PamAuthRequest::BrowserSignIn(callback)
                 }
